@@ -36,7 +36,7 @@ To keep the model practical and intuitive, we bake in the physical realities of 
 ## Running the App & Tests
 
 ### Graphical Piano UI (GTK4)
-Launch the interactive 88-key piano desktop application with Start/Stop controls, pedal & free-finger telemetry, audio synthesis, and the live `opencode/jev-1.13-free` decision trace:
+Launch the interactive 88-key piano desktop application with Start/Stop controls, clef, pedal, free-finger, and queue-depth telemetry, audio synthesis, a threaded producer-consumer playback queue (driven by a persistent keep-alive HTTP/TLS client), and the live `opencode/jev-1.13-free` decision trace:
 
 ```bash
 python3 main.py
@@ -53,7 +53,7 @@ python3 main.py --render-preview /tmp/piano_preview.png
 ```
 
 ### Configuration
-Runtime settings live in `.config` (gitignored, `0600` permissions; see [`.config.example`](./.config.example) for the schema). By default, `.config` is bootstrapped from `~/.local/share/opencode/auth.json` (`bootstrap_config_from_opencode()`) targeting `opencode/jev-1.13-free` via OpenCode System One (`https://opencode.ai/inference/systemone/v1`). Pass `--config <path>` to `main.py` to use an alternate config file.
+Runtime settings live in `.config` (gitignored, `0600` permissions; see [`.config.example`](./.config.example) for the schema). By default, `.config` is bootstrapped from `~/.local/share/opencode/auth.json` (`bootstrap_config_from_opencode()`) targeting `opencode/jev-1.13-free` via OpenCode System One (`https://opencode.ai/inference/systemone/v1`). Optional lookahead queue settings `prebuffer_events` (default `3`, min `1`) and `queue_maxsize` (default `8`, min `prebuffer_events`) control how many events the decision producer pre-buffers before playback begins and the maximum lookahead queue depth. Pass `--config <path>` to `main.py` to use an alternate config file.
 
 ### Running Tests
 ```bash

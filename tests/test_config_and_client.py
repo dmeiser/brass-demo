@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
+import socket
 import stat
 import tempfile
 import threading
@@ -12,10 +14,11 @@ import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
 
 from piano_demo.config import (
     DEFAULT_API_BASE_URL,
+    DEFAULT_PREBUFFER_EVENTS,
+    DEFAULT_QUEUE_MAXSIZE,
     AppConfig,
     bootstrap_config_from_opencode,
     load_config,
@@ -25,6 +28,7 @@ from piano_demo.decision_client import (
     DecisionModelError,
     DecisionQuestion,
     SystemOneDecisionClient,
+    httpx,
 )
 
 
@@ -77,7 +81,58 @@ class TestConfig(unittest.TestCase):
         self.assertTrue(cfg.audio_enabled)
         self.assertEqual(cfg.default_bpm, 100)
         self.assertEqual(cfg.max_measures, 16)
+        self.assertEqual(cfg.prebuffer_events, DEFAULT_PREBUFFER_EVENTS)
+        self.assertEqual(cfg.queue_maxsize, DEFAULT_QUEUE_MAXSIZE)
         self.assertNotIn(cfg.api_key, repr(cfg))
+
+    def test_prebuffer_and_queue_maxsize_defaults_loading_and_clamping(self) -> None:
+        default_cfg = AppConfig()
+        self.assertEqual(default_cfg.prebuffer_events, 3)
+        self.assertEqual(default_cfg.queue_maxsize, 8)
+
+        clamped_cfg = AppConfig(prebuffer_events=0, queue_maxsize=2)
+        self.assertEqual(clamped_cfg.prebuffer_events, 1)
+        self.assertEqual(clamped_cfg.queue_maxsize, 2)
+
+        clamped_queue = AppConfig(prebuffer_events=5, queue_maxsize=2)
+        self.assertEqual(clamped_queue.prebuffer_events, 5)
+        self.assertEqual(clamped_queue.queue_maxsize, 5)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            legacy_cfg_path = tmp / ".config.legacy"
+            legacy_cfg_path.write_text(
+                json.dumps({"model": "opencode/jev-1.13-free", "api_key": "k"}),
+                encoding="utf-8",
+            )
+            legacy_cfg = load_config(legacy_cfg_path)
+            self.assertEqual(legacy_cfg.prebuffer_events, 3)
+            self.assertEqual(legacy_cfg.queue_maxsize, 8)
+
+            custom_cfg_path = tmp / ".config.custom"
+            custom_cfg_path.write_text(
+                json.dumps(
+                    {
+                        "model": "opencode/jev-1.13-free",
+                        "api_key": "k",
+                        "prebuffer_events": 4,
+                        "queue_maxsize": 12,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            custom_cfg = load_config(custom_cfg_path)
+            self.assertEqual(custom_cfg.prebuffer_events, 4)
+            self.assertEqual(custom_cfg.queue_maxsize, 12)
+            self.assertEqual(custom_cfg.to_dict()["prebuffer_events"], 4)
+            self.assertEqual(custom_cfg.to_dict()["queue_maxsize"], 12)
+
+    def test_config_example_has_queue_fields_and_placeholder_key(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        example_data = json.loads((repo_root / ".config.example").read_text(encoding="utf-8"))
+        self.assertEqual(example_data["prebuffer_events"], 3)
+        self.assertEqual(example_data["queue_maxsize"], 8)
+        self.assertEqual(example_data["api_key"], "YOUR_OPENCODE_API_KEY")
 
     def test_load_config_normalizes_typo_model(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -208,6 +263,7 @@ class TestSystemOneDecisionClient(unittest.TestCase):
             timeout_seconds=5.0,
         )
         client = SystemOneDecisionClient(cfg)
+        self.addCleanup(client.close)
 
         questions_list = [
             DecisionQuestion("q1", "choice", "Pick option", {"opt_a": "first", "opt_b": None}),
@@ -251,6 +307,7 @@ class TestSystemOneDecisionClient(unittest.TestCase):
             api_key="",
         )
         public_client = SystemOneDecisionClient(public_cfg)
+        self.addCleanup(public_client.close)
         questions_dict = {
             "q1": DecisionQuestion("q1", "choice", "Pick again", {"opt_a": None, "opt_b": None}),
         }
@@ -262,6 +319,7 @@ class TestSystemOneDecisionClient(unittest.TestCase):
     def test_build_request_includes_opencode_headers(self) -> None:
         cfg = AppConfig(api_base_url="https://opencode.ai/inference/systemone/v1", api_key="tok")
         client = SystemOneDecisionClient(cfg)
+        self.addCleanup(client.close)
         req = client._build_request({"model": "jev-1.13-free", "state": "s", "questions": {}})
         headers = {k.lower(): v for k, v in req.header_items()}
         self.assertEqual(headers["authorization"], "Bearer tok")
@@ -272,86 +330,255 @@ class TestSystemOneDecisionClient(unittest.TestCase):
 
     def test_http_and_network_error_wrapping(self) -> None:
         cfg = AppConfig(api_base_url="http://127.0.0.1:9", api_key="secret")
-        client = SystemOneDecisionClient(cfg)
         q = [DecisionQuestion("q1", "choice", "Pick", {"a": None, "b": None})]
 
         http_err = urllib.error.HTTPError(
-            url=client.endpoint,
+            url=f"{cfg.api_base_url}/systemone",
             code=503,
             msg="Service Unavailable",
             hdrs=None,  # type: ignore[arg-type]
             fp=None,
         )
         try:
-            with patch("urllib.request.urlopen", side_effect=http_err):
-                with self.assertRaises(DecisionModelError) as ctx:
-                    client.decide("state", q)
-                self.assertIn("503", str(ctx.exception))
-                self.assertNotIn("secret", str(ctx.exception))
+            def raise_http(_req: Any) -> bytes:
+                raise http_err
+
+            client = SystemOneDecisionClient(cfg, transport=raise_http)
+            self.addCleanup(client.close)
+            with self.assertRaises(DecisionModelError) as ctx:
+                client.decide("state", q)
+            self.assertIn("503", str(ctx.exception))
+            self.assertNotIn("secret", str(ctx.exception))
         finally:
             http_err.close()
 
-        with patch(
-            "urllib.request.urlopen",
-            side_effect=urllib.error.URLError("connection refused"),
-        ):
-            with self.assertRaises(DecisionModelError):
-                client.decide("state", q)
+        status_client = SystemOneDecisionClient(
+            cfg,
+            transport=lambda _req: (502, b"bad gateway upstream"),
+        )
+        self.addCleanup(status_client.close)
+        with self.assertRaises(DecisionModelError) as ctx2:
+            status_client.decide("state", q)
+        self.assertIn("502", str(ctx2.exception))
+        self.assertNotIn("secret", str(ctx2.exception))
+
+        def raise_url(_req: Any) -> bytes:
+            raise urllib.error.URLError("connection refused")
+
+        net_client = SystemOneDecisionClient(cfg, transport=raise_url)
+        self.addCleanup(net_client.close)
+        with self.assertRaises(DecisionModelError):
+            net_client.decide("state", q)
 
     def test_invalid_json_and_missing_answers_raise(self) -> None:
-        class BadResp:
-            def __init__(self, payload: bytes) -> None:
-                self._payload = payload
-
-            def read(self) -> bytes:
-                return self._payload
-
-            def __enter__(self) -> BadResp:
-                return self
-
-            def __exit__(self, *args: Any) -> None:
-                return None
-
         cfg = AppConfig(api_base_url="http://localhost/v1", api_key="k")
-        client = SystemOneDecisionClient(cfg)
         q = [DecisionQuestion("q1", "choice", "Pick", {"a": None})]
 
-        with patch("urllib.request.urlopen", return_value=BadResp(b"not-json")):
+        for payload in (
+            b"not-json",
+            b'{"error": "bad model"}',
+            b'{"model": "jev-1.13-free"}',
+        ):
+            client = SystemOneDecisionClient(cfg, transport=lambda _req, p=payload: p)
             with self.assertRaises(DecisionModelError):
                 client.decide("s", q)
+            client.close()
 
-        with patch("urllib.request.urlopen", return_value=BadResp(b'{"error": "bad model"}')):
-            with self.assertRaises(DecisionModelError):
-                client.decide("s", q)
-
-        with patch("urllib.request.urlopen", return_value=BadResp(b'{"model": "jev-1.13-free"}')):
-            with self.assertRaises(DecisionModelError):
-                client.decide("s", q)
-
+        empty_client = SystemOneDecisionClient(cfg)
+        self.addCleanup(empty_client.close)
         with self.assertRaises(DecisionModelError):
-            client.decide("s", [])
+            empty_client.decide("s", [])
+
+    def test_keepalive_connection_reuse_httpx_and_stdlib(self) -> None:
+        backends = [False]
+        if httpx is not None:
+            backends.insert(0, True)
+
+        for use_httpx in backends:
+            with self.subTest(use_httpx=use_httpx):
+                connection_count = 0
+                request_count = 0
+                captured_headers: list[dict[str, str | None]] = []
+
+                class KeepAliveHandler(BaseHTTPRequestHandler):
+                    protocol_version = "HTTP/1.1"
+
+                    def setup(self) -> None:
+                        nonlocal connection_count
+                        connection_count += 1
+                        super().setup()
+
+                    def do_POST(self) -> None:  # noqa: N802
+                        nonlocal request_count
+                        request_count += 1
+                        length = int(self.headers.get("Content-Length", "0"))
+                        _ = self.rfile.read(length)
+                        captured_headers.append(
+                            {
+                                "auth": self.headers.get("Authorization"),
+                                "ua": self.headers.get("User-Agent"),
+                                "ts": self.headers.get("TypeSafe-Danger-Zone-Images"),
+                                "conn": self.headers.get("Connection"),
+                            }
+                        )
+                        body = json.dumps(
+                            {
+                                "model": "jev-1.13-free",
+                                "answers": {"q1": {"type": "choice", "choice": "opt_a"}},
+                            }
+                        ).encode("utf-8")
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+
+                    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+                        return
+
+                server = self._start_server(KeepAliveHandler)
+                cfg = AppConfig(
+                    api_base_url=f"http://127.0.0.1:{server.server_port}/v1",
+                    api_key="keepalive-tok",
+                    timeout_seconds=5.0,
+                )
+                client = SystemOneDecisionClient(cfg, use_httpx=use_httpx)
+                q = [DecisionQuestion("q1", "choice", "Pick", {"opt_a": None})]
+
+                for idx in range(3):
+                    res = client.decide(state=f"step-{idx}", questions=q)
+                    self.assertEqual(res.answers["q1"].choice, "opt_a")
+
+                self.assertEqual(request_count, 3)
+                self.assertEqual(connection_count, 1)
+                self.assertEqual(captured_headers[0]["auth"], "Bearer keepalive-tok")
+                self.assertEqual(captured_headers[0]["ua"], "opencode/latest/2.3.0/opencode")
+                self.assertEqual(captured_headers[0]["ts"], "true")
+
+                client.close()
+                with self.assertRaises(DecisionModelError):
+                    client.decide(state="after-close", questions=q)
+
+    def test_stale_keepalive_socket_retries_once_and_recovers(self) -> None:
+        cfg = AppConfig(api_base_url="http://localhost/v1", api_key="k")
+        q = [DecisionQuestion("q1", "choice", "Pick", {"a": None})]
+
+        # 1) Transport-seam stale error assertions (RemoteDisconnected, BrokenPipeError, ConnectionResetError)
+        for stale_exc in (
+            http.client.RemoteDisconnected("peer closed"),
+            BrokenPipeError("broken pipe"),
+            ConnectionResetError("reset by peer"),
+        ):
+            with self.subTest(exc=type(stale_exc).__name__):
+                attempts = 0
+
+                def flaky_transport(_req: Any, err: BaseException = stale_exc) -> bytes:
+                    nonlocal attempts
+                    attempts += 1
+                    if attempts == 1:
+                        raise err
+                    return b'{"model":"jev-1.13-free","answers":{"q1":{"type":"choice","choice":"a"}}}'
+
+                client = SystemOneDecisionClient(cfg, transport=flaky_transport)
+                self.addCleanup(client.close)
+                res = client.decide("s", q)
+                self.assertEqual(attempts, 2)
+                self.assertEqual(res.answers["q1"].choice, "a")
+
+        # 2) Persistent stale disconnects fail cleanly after 1 retry (2 total attempts)
+        persistent_attempts = 0
+
+        def always_stale(_req: Any) -> bytes:
+            nonlocal persistent_attempts
+            persistent_attempts += 1
+            raise http.client.RemoteDisconnected("always closed")
+
+        failing_client = SystemOneDecisionClient(cfg, transport=always_stale)
+        self.addCleanup(failing_client.close)
+        with self.assertRaises(DecisionModelError):
+            failing_client.decide("s", q)
+        self.assertEqual(persistent_attempts, 2)
+
+        # 3) Real socket test for stdlib keep-alive pool dropping mid-request and recovering on retry
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(5)
+        port = srv.getsockname()[1]
+        self.addCleanup(srv.close)
+
+        def serve_drop_then_recover() -> None:
+            ok_body = b'{"model":"jev-1.13-free","answers":{"q1":{"type":"choice","choice":"a"}}}'
+            resp = (
+                b"HTTP/1.1 200 OK\r\n"
+                b"Content-Type: application/json\r\n"
+                + f"Content-Length: {len(ok_body)}\r\n\r\n".encode("ascii")
+                + ok_body
+            )
+            c1, _ = srv.accept()
+            c1.recv(4096)
+            c1.sendall(resp)
+            # Read 2nd request on same pooled socket, then abruptly drop without replying
+            c1.recv(4096)
+            c1.close()
+
+            c2, _ = srv.accept()
+            c2.recv(4096)
+            c2.sendall(resp)
+            c2.close()
+
+        thread = threading.Thread(target=serve_drop_then_recover, daemon=True)
+        thread.start()
+
+        stdlib_client = SystemOneDecisionClient(
+            AppConfig(api_base_url=f"http://127.0.0.1:{port}/v1", api_key="k", timeout_seconds=3.0),
+            use_httpx=False,
+        )
+        self.addCleanup(stdlib_client.close)
+        r1 = stdlib_client.decide("first", q)
+        r2 = stdlib_client.decide("second", q)
+        self.assertEqual(r1.answers["q1"].choice, "a")
+        self.assertEqual(r2.answers["q1"].choice, "a")
 
     def test_cancellation_before_and_during_request(self) -> None:
         cfg = AppConfig(api_base_url="http://localhost/v1", api_key="k", timeout_seconds=5.0)
-        client = SystemOneDecisionClient(cfg)
         q = [DecisionQuestion("q1", "choice", "Pick", {"a": None})]
+
+        called = False
+
+        def fail_if_called(_req: Any) -> bytes:
+            nonlocal called
+            called = True
+            return b"{}"
+
+        client = SystemOneDecisionClient(cfg, transport=fail_if_called)
+        self.addCleanup(client.close)
 
         pre_cancel = threading.Event()
         pre_cancel.set()
-        with patch("urllib.request.urlopen") as mock_open:
-            with self.assertRaises(DecisionModelError):
-                client.decide("s", q, cancel_event=pre_cancel)
-            mock_open.assert_not_called()
+        with self.assertRaises(DecisionModelError):
+            client.decide("s", q, cancel_event=pre_cancel)
+        self.assertFalse(called)
 
         # Mid-flight cancellation against slow server
         release_server = threading.Event()
 
         class SlowHandler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
             def do_POST(self) -> None:  # noqa: N802
+                length = int(self.headers.get("Content-Length", "0"))
+                _ = self.rfile.read(length)
                 release_server.wait(timeout=3.0)
-                self.send_response(200)
-                self.end_headers()
-                self.wfile.write(b'{"model":"jev-1.13-free","answers":{}}')
+                self.close_connection = True
+                body = b'{"model":"jev-1.13-free","answers":{}}'
+                try:
+                    self.send_response(200)
+                    self.send_header("Connection", "close")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                except OSError:
+                    pass
 
             def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
                 return
@@ -364,6 +591,7 @@ class TestSystemOneDecisionClient(unittest.TestCase):
                 timeout_seconds=5.0,
             )
         )
+        self.addCleanup(slow_client.close)
         mid_cancel = threading.Event()
         timer = threading.Timer(0.08, mid_cancel.set)
         timer.start()
@@ -373,6 +601,92 @@ class TestSystemOneDecisionClient(unittest.TestCase):
         finally:
             timer.cancel()
             release_server.set()
+
+    def test_concurrent_thread_safety_and_httpx_mock_transport(self) -> None:
+        q = [DecisionQuestion("q1", "choice", "Pick", {"opt_a": None})]
+
+        class ConcurrentHandler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_POST(self) -> None:  # noqa: N802
+                length = int(self.headers.get("Content-Length", "0"))
+                req_json = json.loads(self.rfile.read(length).decode("utf-8"))
+                body = json.dumps(
+                    {
+                        "model": "jev-1.13-free",
+                        "answers": {
+                            "q1": {"type": "choice", "choice": str(req_json["state"])}
+                        },
+                    }
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+                return
+
+        server = self._start_server(ConcurrentHandler)
+        for use_httpx in ([True, False] if httpx is not None else [False]):
+            with self.subTest(use_httpx=use_httpx):
+                client = SystemOneDecisionClient(
+                    AppConfig(
+                        api_base_url=f"http://127.0.0.1:{server.server_port}/v1",
+                        api_key="thread-tok",
+                        timeout_seconds=5.0,
+                    ),
+                    use_httpx=use_httpx,
+                )
+                self.addCleanup(client.close)
+                results: dict[int, str | None] = {}
+                errors: list[BaseException] = []
+                lock = threading.Lock()
+
+                def worker(idx: int) -> None:
+                    try:
+                        res = client.decide(state=f"s-{idx}", questions=q)
+                        with lock:
+                            results[idx] = res.answers["q1"].choice
+                    except BaseException as exc:  # noqa: BLE001
+                        with lock:
+                            errors.append(exc)
+
+                threads = [threading.Thread(target=worker, args=(i,)) for i in range(6)]
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join(timeout=5.0)
+
+                self.assertEqual(errors, [])
+                self.assertEqual(results, {i: f"s-{i}" for i in range(6)})
+
+        if httpx is not None:
+            mock_calls = 0
+
+            def handler(request: Any) -> Any:
+                nonlocal mock_calls
+                mock_calls += 1
+                self.assertEqual(request.headers["authorization"], "Bearer mock-tok")
+                self.assertEqual(request.headers["user-agent"], "opencode/latest/2.3.0/opencode")
+                self.assertEqual(request.headers["typesafe-danger-zone-images"], "true")
+                return httpx.Response(
+                    200,
+                    json={
+                        "model": "jev-1.13-free",
+                        "answers": {"q1": {"type": "choice", "choice": "opt_a"}},
+                    },
+                )
+
+            mock_client = SystemOneDecisionClient(
+                AppConfig(api_base_url="https://opencode.ai/inference/systemone/v1", api_key="mock-tok"),
+                transport=httpx.MockTransport(handler),
+            )
+            self.addCleanup(mock_client.close)
+            res = mock_client.decide("mock-state", q)
+            self.assertEqual(mock_calls, 1)
+            self.assertEqual(res.answers["q1"].choice, "opt_a")
 
 
 if __name__ == "__main__":

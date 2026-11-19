@@ -143,8 +143,27 @@ def run_headless(config_path: Optional[str], max_steps: int) -> int:
             + (f" [{probs}]" if probs else "")
         )
 
+    last_buffer_progress: Optional[tuple[int, int]] = None
+
     def _on_state(snap: PianoStateSnapshot) -> None:
-        if snap.status == "playing":
+        nonlocal last_buffer_progress
+        rh_clef = str(getattr(snap, "rh_clef", "Treble") or "Treble")
+        lh_clef = str(getattr(snap, "lh_clef", "Bass") or "Bass")
+        raw_queued = getattr(snap, "queued_events", 0)
+        queued = 0 if raw_queued is None else int(raw_queued)
+        raw_target = getattr(snap, "prebuffer_target", 3)
+        target = 3 if raw_target is None else int(raw_target)
+
+        if snap.status == "buffering":
+            progress = (queued, target)
+            if progress != last_buffer_progress:
+                last_buffer_progress = progress
+                print(
+                    f"[Buffering {queued}/{target} | "
+                    f"Clefs=RH:{rh_clef}/LH:{lh_clef} | Queue={queued}]"
+                )
+        elif snap.status == "playing":
+            last_buffer_progress = None
             chord = ", ".join(
                 f"{n.note_name}({n.hand}:f{n.finger})"
                 + ("*" if n.sustained_by_pedal else "")
@@ -153,11 +172,15 @@ def run_headless(config_path: Optional[str], max_steps: int) -> int:
             print(
                 f"[State M{snap.measure} B{snap.beat:.1f} | {snap.key_signature} "
                 f"{snap.time_signature} @ {snap.bpm} BPM | "
+                f"Clefs=RH:{rh_clef}/LH:{lh_clef} | Queue={queued} | "
                 f"Sustain={'ON' if snap.pedals.sustain else 'OFF'} "
                 f"Soft={'ON' if snap.pedals.soft else 'OFF'}] {chord}"
             )
         elif snap.status == "error":
+            last_buffer_progress = None
             print(f"[Error] {snap.error_message}", file=sys.stderr)
+        else:
+            last_buffer_progress = None
 
     engine = PianoDecisionEngine(
         client=client,

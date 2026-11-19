@@ -19,7 +19,7 @@ from piano_demo.decision_tree import PianoDecisionEngine
 from piano_demo.models import DecisionTraceEntry, PianoStateSnapshot
 from piano_demo.piano_canvas import PianoCanvas
 
-RUNNING_STATUSES = frozenset({"starting", "thinking", "playing", "stopping"})
+RUNNING_STATUSES = frozenset({"starting", "thinking", "buffering", "playing", "stopping"})
 TERMINAL_OR_IDLE_STATUSES = frozenset({"idle", "done", "error"})
 
 FLOWCHART_STAGES: List[Tuple[str, str]] = [
@@ -36,6 +36,7 @@ STATUS_LABELS: Dict[str, str] = {
     "idle": "Idle",
     "starting": "Starting...",
     "thinking": "Thinking...",
+    "buffering": "Buffering...",
     "playing": "Playing",
     "stopping": "Stopping...",
     "done": "Done",
@@ -128,6 +129,11 @@ button.btn-stop:disabled {
     background-color: #172554;
     color: #93c5fd;
     border: 1px solid #3b82f6;
+}
+.status-buffering {
+    background-color: #2e1065;
+    color: #d8b4fe;
+    border: 1px solid #a855f7;
 }
 .status-playing {
     background-color: #064e3b;
@@ -230,10 +236,42 @@ button.btn-stop:disabled {
 """
 
 
-def status_display_text(status: str) -> str:
+def status_display_text(
+    status: str,
+    queued_events: Optional[int] = None,
+    prebuffer_target: Optional[int] = None,
+) -> str:
     """Return a user-friendly status badge label."""
     key = (status or "idle").strip().lower()
+    if (
+        key == "buffering"
+        and queued_events is not None
+        and prebuffer_target is not None
+        and prebuffer_target > 0
+    ):
+        return f"Buffering ({max(0, int(queued_events))}/{int(prebuffer_target)})"
     return STATUS_LABELS.get(key, key.capitalize())
+
+
+def format_clefs_text(rh_clef: str = "Treble", lh_clef: str = "Bass") -> str:
+    """Format right-hand and left-hand clefs for the telemetry strip."""
+    rh = (rh_clef or "Treble").strip() or "Treble"
+    lh = (lh_clef or "Bass").strip() or "Bass"
+    return f"RH {rh} / LH {lh}"
+
+
+def format_queue_text(
+    status: str = "idle",
+    queued_events: int = 0,
+    prebuffer_target: int = 3,
+) -> str:
+    """Format playback queue depth or pre-buffer progress for the telemetry strip."""
+    norm = (status or "idle").strip().lower()
+    queued = max(0, int(queued_events))
+    target = max(1, int(prebuffer_target))
+    if norm == "buffering":
+        return f"Buffer: {queued}/{target}"
+    return f"Queue: {queued} ready"
 
 
 def match_flowchart_stage(stage_text: str) -> str:
@@ -241,7 +279,10 @@ def match_flowchart_stage(stage_text: str) -> str:
     s = (stage_text or "").strip().lower()
     if not s or "idle" in s:
         return ""
-    if any(tok in s for tok in ("setup", "prep", "start", "init", "key", "tempo")):
+    if any(
+        tok in s
+        for tok in ("setup", "prep", "start", "init", "key", "tempo", "clef", "dynamic", "pickup", "buffer")
+    ):
         return "setup"
     if any(tok in s for tok in ("count", "rest", "event")):
         return "count"
@@ -560,10 +601,20 @@ class PianoDemoWindow(Gtk.ApplicationWindow):
         key_pill, self.key_label = self._make_telemetry_pill("KEY", "C major")
         meter_pill, self.meter_label = self._make_telemetry_pill("METER", "4/4")
         bpm_pill, self.bpm_label = self._make_telemetry_pill("TEMPO", f"{self.config.default_bpm} BPM")
+        clef_pill, self.clef_label = self._make_telemetry_pill("CLEFS", "RH Treble / LH Bass")
         measure_pill, self.measure_label = self._make_telemetry_pill("POS", "M1 · B1.0")
+        queue_pill, self.queue_label = self._make_telemetry_pill("QUEUE", "Queue: 0 ready")
         model_pill, self.model_label = self._make_telemetry_pill("MODEL", self.config.model)
 
-        for pill in (key_pill, meter_pill, bpm_pill, measure_pill, model_pill):
+        for pill in (
+            key_pill,
+            meter_pill,
+            bpm_pill,
+            clef_pill,
+            measure_pill,
+            queue_pill,
+            model_pill,
+        ):
             header.append(pill)
 
         # Audio toggle
@@ -652,11 +703,19 @@ class PianoDemoWindow(Gtk.ApplicationWindow):
     def _render_snapshot(self, snapshot: PianoStateSnapshot) -> None:
         self.piano_canvas.update_snapshot(snapshot)
 
+        rh_clef = str(getattr(snapshot, "rh_clef", "Treble") or "Treble")
+        lh_clef = str(getattr(snapshot, "lh_clef", "Bass") or "Bass")
+        raw_queued = getattr(snapshot, "queued_events", 0)
+        queued_events = 0 if raw_queued is None else int(raw_queued)
+        raw_target = getattr(snapshot, "prebuffer_target", 3)
+        prebuffer_target = 3 if raw_target is None else int(raw_target)
+
         # Update status badge
         for cls in (
             "status-idle",
             "status-starting",
             "status-thinking",
+            "status-buffering",
             "status-playing",
             "status-stopping",
             "status-done",
@@ -665,13 +724,19 @@ class PianoDemoWindow(Gtk.ApplicationWindow):
             self.status_badge.remove_css_class(cls)
         norm_status = (snapshot.status or "idle").strip().lower()
         self.status_badge.add_css_class(f"status-{norm_status}")
-        self.status_badge.set_text(status_display_text(norm_status))
+        self.status_badge.set_text(
+            status_display_text(norm_status, queued_events, prebuffer_target)
+        )
 
         # Update telemetry labels
         self.key_label.set_text(snapshot.key_signature or "C major")
         self.meter_label.set_text(snapshot.time_signature or "4/4")
         self.bpm_label.set_text(f"{snapshot.bpm} BPM")
+        self.clef_label.set_text(format_clefs_text(rh_clef, lh_clef))
         self.measure_label.set_text(f"M{snapshot.measure} · B{snapshot.beat:.1f}")
+        self.queue_label.set_text(
+            format_queue_text(norm_status, queued_events, prebuffer_target)
+        )
         self.stage_detail_label.set_text(f"Stage: {snapshot.current_stage or 'Idle'}")
 
         # Highlight active flowchart stage

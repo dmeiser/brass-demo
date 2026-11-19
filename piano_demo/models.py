@@ -147,3 +147,38 @@ class PianoStateSnapshot:
     current_stage: str = "Idle"
     last_decision: DecisionTraceEntry | None = None
     error_message: str | None = None
+    lh_clef: str = "Bass"
+    rh_clef: str = "Treble"
+    opening_dynamic: str = "mp"
+    pickup_measure: bool = False
+    queued_events: int = 0
+    prebuffer_target: int = 3
+
+
+@dataclass
+class ScheduledEvent:
+    """Pre-planned musical event passed from the decision producer to the playback consumer."""
+
+    event_index: int = 0
+    key_signature: str = "C major"
+    time_signature: str = "4/4"
+    bpm: int = 100
+    lh_clef: str = "Bass"
+    rh_clef: str = "Treble"
+    opening_dynamic: str = "mp"
+    pickup_measure: bool = False
+    measure: int = 1
+    beat: float = 1.0
+    next_measure: int = 1
+    next_beat: float = 1.0
+    is_rest: bool = False
+    step_beats: float = 1.0
+    newly_struck: list[ActiveNote] = field(default_factory=list)
+    active_notes_on_strike: list[ActiveNote] = field(default_factory=list)
+    active_notes_after_release: list[ActiveNote] = field(default_factory=list)
+    pedals: PedalState = field(default_factory=PedalState)
+    lh_free_on_strike: int = 5
+    rh_free_on_strike: int = 5
+    lh_free_after_release: int = 5
+    rh_free_after_release: int = 5
+    is_ending: bool = False

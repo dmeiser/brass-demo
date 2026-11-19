@@ -34,7 +34,9 @@ from piano_demo.ui import (
     PianoDemoWindow,
     PianoUIController,
     compute_button_states,
+    format_clefs_text,
     format_probabilities,
+    format_queue_text,
     match_flowchart_stage,
     status_display_text,
 )
@@ -209,7 +211,13 @@ class TestPianoUIController(unittest.TestCase):
 
     def test_helper_functions(self) -> None:
         self.assertEqual(status_display_text("thinking"), "Thinking...")
+        self.assertEqual(status_display_text("buffering"), "Buffering...")
+        self.assertEqual(status_display_text("buffering", 2, 3), "Buffering (2/3)")
         self.assertEqual(status_display_text("playing"), "Playing")
+        self.assertEqual(format_clefs_text("Treble", "Bass"), "RH Treble / LH Bass")
+        self.assertEqual(format_clefs_text("Bass", "Treble"), "RH Bass / LH Treble")
+        self.assertEqual(format_queue_text("buffering", 2, 3), "Buffer: 2/3")
+        self.assertEqual(format_queue_text("playing", 3, 3), "Queue: 3 ready")
         self.assertEqual(match_flowchart_stage("Setup & Tempo"), "setup")
         self.assertEqual(match_flowchart_stage("Event Count (0-10)"), "count")
         self.assertEqual(match_flowchart_stage("Hand-Span Adaptation"), "span")
@@ -221,6 +229,8 @@ class TestPianoUIController(unittest.TestCase):
             "quarter: 72% · eighth: 20% · half: 8%",
         )
         self.assertEqual(compute_button_states("idle", False), (True, False))
+        self.assertEqual(compute_button_states("buffering", False), (False, True))
+        self.assertEqual(compute_button_states("buffering", True), (False, True))
         self.assertEqual(compute_button_states("playing", True), (False, True))
         self.assertEqual(compute_button_states("done", False), (True, False))
         self.assertEqual(compute_button_states("error", False), (True, False))
@@ -261,6 +271,23 @@ class TestPianoUIController(unittest.TestCase):
         self.assertFalse(controller.start_enabled)
         self.assertTrue(controller.stop_enabled)
         self.assertEqual(controller.active_stage_key, "count")
+
+        controller.on_engine_state(
+            PianoStateSnapshot(
+                status="buffering",
+                current_stage="Buffering",
+                lh_clef="Treble",
+                rh_clef="Treble",
+                queued_events=2,
+                prebuffer_target=3,
+                measure=1,
+                beat=1.0,
+            )
+        )
+        self.assertFalse(controller.start_enabled)
+        self.assertTrue(controller.stop_enabled)
+        self.assertEqual(controller.snapshot.queued_events, 2)
+        self.assertEqual(controller.snapshot.lh_clef, "Treble")
 
         entry = DecisionTraceEntry(
             step_id=1,
@@ -361,17 +388,50 @@ class TestLiveGtkWidgets(unittest.TestCase):
         self.assertIsInstance(win.piano_canvas, PianoCanvas)
         self.assertTrue(win.start_button.get_sensitive())
         self.assertFalse(win.stop_button.get_sensitive())
+        self.assertEqual(win.clef_label.get_text(), "RH Treble / LH Bass")
+        self.assertEqual(win.queue_label.get_text(), "Queue: 0 ready")
 
         win.start_button.emit("clicked")
         self.assertEqual(engine.start_calls, 1)
         self.assertFalse(win.start_button.get_sensitive())
         self.assertTrue(win.stop_button.get_sensitive())
 
+        buffering_snap = PianoStateSnapshot(
+            status="buffering",
+            key_signature="D major",
+            time_signature="3/4",
+            bpm=120,
+            lh_clef="Treble",
+            rh_clef="Treble",
+            queued_events=2,
+            prebuffer_target=3,
+            measure=1,
+            beat=1.0,
+            current_stage="Buffering",
+        )
+        win.controller.on_engine_state(buffering_snap)
+        ctx = GLib.MainContext.default()
+        for _ in range(30):
+            if win.controller.snapshot.status == "buffering":
+                break
+            ctx.iteration(False)
+
+        self.assertEqual(win.status_badge.get_text(), "Buffering (2/3)")
+        self.assertTrue(win.status_badge.has_css_class("status-buffering"))
+        self.assertFalse(win.start_button.get_sensitive())
+        self.assertTrue(win.stop_button.get_sensitive())
+        self.assertEqual(win.clef_label.get_text(), "RH Treble / LH Treble")
+        self.assertEqual(win.queue_label.get_text(), "Buffer: 2/3")
+
         playing_snap = PianoStateSnapshot(
             status="playing",
             key_signature="D major",
             time_signature="3/4",
             bpm=120,
+            lh_clef="Bass",
+            rh_clef="Treble",
+            queued_events=3,
+            prebuffer_target=3,
             measure=2,
             beat=1.0,
             active_notes=[
@@ -399,15 +459,19 @@ class TestLiveGtkWidgets(unittest.TestCase):
                 probabilities={"D4": 0.91, "A4": 0.09},
             )
         )
-        ctx = GLib.MainContext.default()
         for _ in range(30):
             if win.piano_canvas.snapshot.status == "playing" and len(win.controller.decision_history) == 1:
                 break
             ctx.iteration(False)
 
         self.assertEqual(win.piano_canvas.snapshot.status, "playing")
+        self.assertEqual(win.status_badge.get_text(), "Playing")
+        self.assertTrue(win.status_badge.has_css_class("status-playing"))
+        self.assertFalse(win.status_badge.has_css_class("status-buffering"))
         self.assertEqual(win.key_label.get_text(), "D major")
         self.assertEqual(win.bpm_label.get_text(), "120 BPM")
+        self.assertEqual(win.clef_label.get_text(), "RH Treble / LH Bass")
+        self.assertEqual(win.queue_label.get_text(), "Queue: 3 ready")
         self.assertIsNotNone(win.decision_feed_box.get_first_child())
 
         win.audio_switch.set_active(True)
@@ -422,6 +486,99 @@ class TestLiveGtkWidgets(unittest.TestCase):
         win.emit("close-request")
         self.assertEqual(engine.stop_calls, 2)
         win.destroy()
+
+
+class TestHeadlessCliOutput(unittest.TestCase):
+    def test_run_headless_logs_clefs_queue_and_deduplicates_buffering(self) -> None:
+        import io
+
+        cfg = AppConfig(
+            provider="opencode",
+            model="opencode/jev-1.13-free",
+            api_model="jev-1.13-free",
+            api_base_url="https://opencode.ai/inference/systemone/v1",
+            api_key="",
+            timeout_seconds=10.0,
+            audio_enabled=False,
+            default_bpm=100,
+            max_measures=2,
+        )
+
+        class _StubEngine:
+            def __init__(self, client, audio, config, on_state, on_decision) -> None:
+                self._on_state = on_state
+
+            def run_sync(self, max_steps: int = 12) -> PianoStateSnapshot:
+                self._on_state(
+                    PianoStateSnapshot(
+                        status="buffering",
+                        lh_clef="Bass",
+                        rh_clef="Treble",
+                        queued_events=1,
+                        prebuffer_target=3,
+                    )
+                )
+                self._on_state(
+                    PianoStateSnapshot(
+                        status="buffering",
+                        lh_clef="Bass",
+                        rh_clef="Treble",
+                        queued_events=1,
+                        prebuffer_target=3,
+                    )
+                )
+                self._on_state(
+                    PianoStateSnapshot(
+                        status="buffering",
+                        lh_clef="Bass",
+                        rh_clef="Treble",
+                        queued_events=2,
+                        prebuffer_target=3,
+                    )
+                )
+                final = PianoStateSnapshot(
+                    status="playing",
+                    key_signature="G major",
+                    time_signature="4/4",
+                    bpm=108,
+                    lh_clef="Bass",
+                    rh_clef="Treble",
+                    queued_events=3,
+                    prebuffer_target=3,
+                    measure=1,
+                    beat=1.0,
+                    active_notes=[
+                        ActiveNote(
+                            midi=67,
+                            note_name="G4",
+                            hand="RH",
+                            finger=2,
+                            duration_beats=1.0,
+                            remaining_beats=1.0,
+                            velocity=88,
+                            articulation="legato",
+                        )
+                    ],
+                )
+                self._on_state(final)
+                return PianoStateSnapshot(status="done", measure=1)
+
+        buf = io.StringIO()
+        with (
+            mock.patch.object(main_mod, "load_config", return_value=cfg),
+            mock.patch.object(main_mod, "SystemOneDecisionClient"),
+            mock.patch.object(main_mod, "PianoAudioSynth"),
+            mock.patch.object(main_mod, "PianoDecisionEngine", _StubEngine),
+            mock.patch.object(sys, "stdout", buf),
+        ):
+            rc = main_mod.run_headless(None, max_steps=4)
+
+        self.assertEqual(rc, 0)
+        out = buf.getvalue()
+        self.assertEqual(out.count("[Buffering 1/3"), 1)
+        self.assertEqual(out.count("[Buffering 2/3"), 1)
+        self.assertIn("Clefs=RH:Treble/LH:Bass", out)
+        self.assertIn("Queue=3", out)
 
 
 if __name__ == "__main__":

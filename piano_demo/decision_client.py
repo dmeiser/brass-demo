@@ -2,16 +2,69 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
 from piano_demo.config import AppConfig
+
+try:
+    import httpx
+except ImportError:  # pragma: no cover - exercised in environments without httpx
+    httpx = None  # type: ignore[assignment]
+
+
+_STALE_STDLIB_ERRORS: tuple[type[BaseException], ...] = (
+    http.client.RemoteDisconnected,
+    BrokenPipeError,
+    ConnectionResetError,
+    ConnectionAbortedError,
+    http.client.CannotSendRequest,
+    http.client.ResponseNotReady,
+)
+
+if httpx is not None:
+    _STALE_HTTPX_ERRORS: tuple[type[BaseException], ...] = (
+        httpx.RemoteProtocolError,
+        httpx.ReadError,
+        httpx.WriteError,
+    )
+    _NETWORK_ERRORS: tuple[type[BaseException], ...] = (
+        urllib.error.URLError,
+        http.client.HTTPException,
+        TimeoutError,
+        OSError,
+        httpx.HTTPError,
+    )
+else:
+    _STALE_HTTPX_ERRORS = ()
+    _NETWORK_ERRORS = (
+        urllib.error.URLError,
+        http.client.HTTPException,
+        TimeoutError,
+        OSError,
+    )
+
+
+def _is_stale_connection_error(exc: BaseException) -> bool:
+    """Return True if *exc* indicates a dropped/stale keep-alive socket."""
+    if isinstance(exc, _STALE_STDLIB_ERRORS):
+        return True
+    if _STALE_HTTPX_ERRORS and isinstance(exc, _STALE_HTTPX_ERRORS):
+        return True
+    cause = getattr(exc, "__cause__", None)
+    if isinstance(cause, (http.client.RemoteDisconnected, BrokenPipeError, ConnectionResetError)):
+        if httpx is not None and isinstance(exc, (httpx.ConnectError, httpx.TimeoutException)):
+            return False
+        return True
+    return False
 
 
 class DecisionModelError(RuntimeError):
@@ -150,27 +203,230 @@ def _parse_answer(key: str, raw_answer: Any, default_qtype: str) -> DecisionAnsw
 
 
 class SystemOneDecisionClient:
-    """Stdlib HTTP client for the OpenCode System One decision endpoint."""
+    """Persistent keep-alive HTTP/TLS client for the OpenCode System One endpoint."""
 
-    def __init__(self, config: AppConfig) -> None:
+    _MAX_POOL_SIZE = 4
+
+    def __init__(
+        self,
+        config: AppConfig,
+        *,
+        use_httpx: bool | None = None,
+        transport: Any = None,
+    ) -> None:
         self.config = config
         self.endpoint = f"{config.api_base_url.rstrip('/')}/systemone"
+        self._parsed_endpoint = urllib.parse.urlsplit(self.endpoint)
+        self._lock = threading.Lock()
+        self._closed = False
+        self._transport = transport
+        self._use_httpx = (
+            (httpx is not None) if use_httpx is None else bool(use_httpx and httpx is not None)
+        )
+        self._httpx_client: Any = None
+        self._stdlib_pool: list[http.client.HTTPConnection] = []
+
+    def __enter__(self) -> SystemOneDecisionClient:
+        return self
+
+    def __exit__(self, *args: Any) -> None:
+        self.close()
+
+    def close(self) -> None:
+        """Close all pooled HTTP/TLS connections held by this client."""
+        with self._lock:
+            self._closed = True
+            httpx_client = self._httpx_client
+            self._httpx_client = None
+            conns = self._stdlib_pool[:]
+            self._stdlib_pool.clear()
+
+        if httpx_client is not None:
+            try:
+                httpx_client.close()
+            except Exception:
+                pass
+        for conn in conns:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def _build_headers(self) -> dict[str, str]:
+        token = self.config.api_key.strip() or "public"
+        return {
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": "opencode/latest/2.3.0/opencode",
+            "TypeSafe-Danger-Zone-Images": "true",
+        }
 
     def _build_request(self, payload: dict[str, Any]) -> urllib.request.Request:
-        token = self.config.api_key.strip() or "public"
         body = json.dumps(payload).encode("utf-8")
         return urllib.request.Request(
             url=self.endpoint,
             data=body,
             method="POST",
-            headers={
-                "Authorization": f"Bearer {token}",
-                "Content-Type": "application/json",
-                "Accept": "application/json",
-                "User-Agent": "opencode/latest/2.3.0/opencode",
-                "TypeSafe-Danger-Zone-Images": "true",
-            },
+            headers=self._build_headers(),
         )
+
+    def _get_httpx_client(self) -> Any:
+        with self._lock:
+            if self._closed:
+                raise DecisionModelError("Decision client is closed")
+            if self._httpx_client is None:
+                kwargs: dict[str, Any] = {
+                    "timeout": self.config.timeout_seconds,
+                    "limits": httpx.Limits(
+                        max_keepalive_connections=self._MAX_POOL_SIZE,
+                        max_connections=self._MAX_POOL_SIZE * 2,
+                    ),
+                }
+                if httpx is not None and isinstance(self._transport, httpx.BaseTransport):
+                    kwargs["transport"] = self._transport
+                self._httpx_client = httpx.Client(**kwargs)
+            return self._httpx_client
+
+    def _acquire_stdlib_conn(self) -> http.client.HTTPConnection:
+        with self._lock:
+            if self._closed:
+                raise DecisionModelError("Decision client is closed")
+            if self._stdlib_pool:
+                return self._stdlib_pool.pop()
+
+        host = self._parsed_endpoint.hostname
+        if not host:
+            raise DecisionModelError(f"Invalid System One endpoint URL: {self.endpoint!r}")
+        scheme = (self._parsed_endpoint.scheme or "https").lower()
+        timeout = self.config.timeout_seconds
+        if scheme == "https":
+            port = self._parsed_endpoint.port or 443
+            return http.client.HTTPSConnection(host, port=port, timeout=timeout)
+        if scheme == "http":
+            port = self._parsed_endpoint.port or 80
+            return http.client.HTTPConnection(host, port=port, timeout=timeout)
+        raise DecisionModelError(f"Unsupported URL scheme for System One endpoint: {scheme!r}")
+
+    def _release_stdlib_conn(self, conn: http.client.HTTPConnection) -> None:
+        keep = False
+        with self._lock:
+            if not self._closed and len(self._stdlib_pool) < self._MAX_POOL_SIZE:
+                self._stdlib_pool.append(conn)
+                keep = True
+        if not keep:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def _send_httpx(self, req: urllib.request.Request) -> bytes:
+        client = self._get_httpx_client()
+        headers = dict(req.header_items())
+        resp = client.post(
+            req.full_url,
+            content=req.data or b"",
+            headers=headers,
+        )
+        if resp.status_code >= 400:
+            detail = resp.content.decode("utf-8", errors="replace").strip()[:300]
+            raise DecisionModelError(
+                f"System One HTTP {resp.status_code}: {detail or resp.reason_phrase}"
+            )
+        return resp.content
+
+    def _send_stdlib(self, req: urllib.request.Request) -> bytes:
+        parsed = urllib.parse.urlsplit(req.full_url)
+        target = (parsed.path or "/") + (f"?{parsed.query}" if parsed.query else "")
+        headers = dict(req.header_items())
+        headers.setdefault("Connection", "keep-alive")
+
+        conn = self._acquire_stdlib_conn()
+        try:
+            conn.request("POST", target, body=req.data or b"", headers=headers)
+            resp = conn.getresponse()
+            raw_bytes = resp.read()
+        except BaseException:
+            try:
+                conn.close()
+            except OSError:
+                pass
+            raise
+
+        conn_hdr = (resp.getheader("Connection") or "").lower()
+        should_close = ("close" in conn_hdr) or (resp.version == 10 and "keep-alive" not in conn_hdr)
+
+        if resp.status >= 400:
+            if should_close or resp.status >= 500:
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+            else:
+                self._release_stdlib_conn(conn)
+            detail = raw_bytes.decode("utf-8", errors="replace").strip()[:300]
+            raise DecisionModelError(
+                f"System One HTTP {resp.status}: {detail or resp.reason}"
+            )
+
+        if should_close:
+            try:
+                conn.close()
+            except OSError:
+                pass
+        else:
+            self._release_stdlib_conn(conn)
+        return raw_bytes
+
+    def _send_custom_transport(self, req: urllib.request.Request) -> bytes:
+        result = self._transport(req)
+        if isinstance(result, tuple):
+            status, body = result
+            body_bytes = bytes(body)
+            status_code = int(status)
+            if status_code >= 400:
+                detail = body_bytes.decode("utf-8", errors="replace").strip()[:300]
+                raise DecisionModelError(
+                    f"System One HTTP {status_code}: {detail or 'HTTP error'}"
+                )
+            return body_bytes
+        return bytes(result)
+
+    def _send_once(self, req: urllib.request.Request) -> bytes:
+        with self._lock:
+            if self._closed:
+                raise DecisionModelError("Decision client is closed")
+
+        if self._transport is not None and not (
+            httpx is not None and isinstance(self._transport, httpx.BaseTransport)
+        ):
+            if callable(self._transport):
+                return self._send_custom_transport(req)
+            raise DecisionModelError("Invalid transport provided to SystemOneDecisionClient")
+
+        if self._use_httpx:
+            return self._send_httpx(req)
+        return self._send_stdlib(req)
+
+    def _send_with_retry(
+        self,
+        req: urllib.request.Request,
+        cancel_event: threading.Event | None,
+    ) -> bytes:
+        for attempt in range(2):
+            if cancel_event is not None and cancel_event.is_set():
+                raise DecisionModelError("Decision request cancelled")
+            try:
+                return self._send_once(req)
+            except DecisionModelError:
+                raise
+            except BaseException as exc:
+                if attempt == 0 and _is_stale_connection_error(exc):
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise DecisionModelError("Decision request cancelled") from exc
+                    continue
+                raise
+        raise DecisionModelError("System One request failed after retry")  # pragma: no cover
 
     def _execute_http(
         self,
@@ -178,16 +434,17 @@ class SystemOneDecisionClient:
         cancel_event: threading.Event | None,
     ) -> bytes:
         if cancel_event is None:
-            with urllib.request.urlopen(req, timeout=self.config.timeout_seconds) as resp:
-                return resp.read()
+            return self._send_with_retry(req, None)
+
+        if cancel_event.is_set():
+            raise DecisionModelError("Decision request cancelled")
 
         done_event = threading.Event()
         result: dict[str, Any] = {}
 
         def _worker() -> None:
             try:
-                with urllib.request.urlopen(req, timeout=self.config.timeout_seconds) as resp:
-                    result["body"] = resp.read()
+                result["body"] = self._send_with_retry(req, cancel_event)
             except BaseException as exc:  # noqa: BLE001 - forwarded to caller thread
                 result["error"] = exc
             finally:
@@ -240,7 +497,7 @@ class SystemOneDecisionClient:
             raise DecisionModelError(
                 f"System One HTTP {exc.code}: {detail or exc.reason}"
             ) from exc
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        except _NETWORK_ERRORS as exc:
             raise DecisionModelError(f"System One request failed: {exc}") from exc
 
         elapsed_ms = (time.monotonic() - started) * 1000.0

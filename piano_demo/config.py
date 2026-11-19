@@ -15,6 +15,8 @@ DEFAULT_TIMEOUT_SECONDS = 30.0
 DEFAULT_AUDIO_ENABLED = True
 DEFAULT_BPM = 100
 DEFAULT_MAX_MEASURES = 16
+DEFAULT_PREBUFFER_EVENTS = 3
+DEFAULT_QUEUE_MAXSIZE = 8
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG_PATH = REPO_ROOT / ".config"
@@ -74,6 +76,8 @@ class AppConfig:
     audio_enabled: bool = DEFAULT_AUDIO_ENABLED
     default_bpm: int = DEFAULT_BPM
     max_measures: int = DEFAULT_MAX_MEASURES
+    prebuffer_events: int = DEFAULT_PREBUFFER_EVENTS
+    queue_maxsize: int = DEFAULT_QUEUE_MAXSIZE
 
     def __post_init__(self) -> None:
         canonical_model, derived_api_model = normalize_model_name(self.model)
@@ -87,6 +91,8 @@ class AppConfig:
         self.audio_enabled = bool(self.audio_enabled)
         self.default_bpm = int(self.default_bpm)
         self.max_measures = int(self.max_measures)
+        self.prebuffer_events = max(1, int(self.prebuffer_events))
+        self.queue_maxsize = max(self.prebuffer_events, int(self.queue_maxsize))
 
     def to_dict(self, include_api_key: bool = True) -> dict[str, Any]:
         """Serialize configuration to a JSON-compatible dictionary."""
@@ -99,6 +105,8 @@ class AppConfig:
             "audio_enabled": self.audio_enabled,
             "default_bpm": self.default_bpm,
             "max_measures": self.max_measures,
+            "prebuffer_events": self.prebuffer_events,
+            "queue_maxsize": self.queue_maxsize,
         }
 
     def __repr__(self) -> str:
@@ -108,7 +116,8 @@ class AppConfig:
             f"api_model={self.api_model!r}, api_base_url={self.api_base_url!r}, "
             f"api_key={redacted!r}, timeout_seconds={self.timeout_seconds!r}, "
             f"audio_enabled={self.audio_enabled!r}, default_bpm={self.default_bpm!r}, "
-            f"max_measures={self.max_measures!r})"
+            f"max_measures={self.max_measures!r}, prebuffer_events={self.prebuffer_events!r}, "
+            f"queue_maxsize={self.queue_maxsize!r})"
         )
 
 
@@ -123,6 +132,15 @@ def load_config(config_path: Path | str | None = None) -> AppConfig:
     raw_model = str(data.get("model") or DEFAULT_MODEL)
     canonical_model, api_model = normalize_model_name(raw_model)
 
+    raw_prebuffer = data.get("prebuffer_events")
+    prebuffer_events = (
+        DEFAULT_PREBUFFER_EVENTS if raw_prebuffer is None else int(raw_prebuffer)
+    )
+    raw_queue_maxsize = data.get("queue_maxsize")
+    queue_maxsize = (
+        DEFAULT_QUEUE_MAXSIZE if raw_queue_maxsize is None else int(raw_queue_maxsize)
+    )
+
     return AppConfig(
         provider=_normalize_provider(data.get("provider")),
         model=canonical_model,
@@ -133,6 +151,8 @@ def load_config(config_path: Path | str | None = None) -> AppConfig:
         audio_enabled=bool(data.get("audio_enabled", DEFAULT_AUDIO_ENABLED)),
         default_bpm=int(data.get("default_bpm", DEFAULT_BPM)),
         max_measures=int(data.get("max_measures", DEFAULT_MAX_MEASURES)),
+        prebuffer_events=prebuffer_events,
+        queue_maxsize=queue_maxsize,
     )
 
 
@@ -174,6 +194,8 @@ def bootstrap_config_from_opencode(
         audio_enabled=DEFAULT_AUDIO_ENABLED,
         default_bpm=DEFAULT_BPM,
         max_measures=DEFAULT_MAX_MEASURES,
+        prebuffer_events=DEFAULT_PREBUFFER_EVENTS,
+        queue_maxsize=DEFAULT_QUEUE_MAXSIZE,
     )
 
     target_path.parent.mkdir(parents=True, exist_ok=True)

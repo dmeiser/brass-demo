@@ -25,6 +25,7 @@ from piano_demo.models import (
     DecisionTraceEntry,
     PedalState,
     PianoStateSnapshot,
+    ScheduledEvent,
     is_black_key,
     midi_to_freq,
     midi_to_note_name,
@@ -33,19 +34,22 @@ from piano_demo.models import (
 
 
 class FakeDecisionClient:
-    """Deterministic fake SystemOneDecisionClient driven by queued stage handlers."""
+    """Deterministic fake SystemOneDecisionClient driven by stage handlers."""
 
     def __init__(self, resolver) -> None:
         self._resolver = resolver
         self.calls: list[tuple[dict, list[str]]] = []
+        self._lock = threading.Lock()
 
     def decide(self, state, questions, cancel_event=None) -> DecisionResponse:
         if cancel_event is not None and cancel_event.is_set():
             raise DecisionModelError("Decision request cancelled")
 
         qlist = list(questions.values()) if isinstance(questions, dict) else list(questions)
-        self.calls.append((dict(state), [q.key for q in qlist]))
-        answers = self._resolver(state, qlist, len(self.calls), cancel_event)
+        with self._lock:
+            self.calls.append((dict(state), [q.key for q in qlist]))
+            call_no = len(self.calls)
+        answers = self._resolver(state, qlist, call_no, cancel_event)
         return DecisionResponse(model="jev-1.13-free", answers=answers, latency_ms=1.0)
 
 
@@ -103,6 +107,19 @@ class TestModels(unittest.TestCase):
         self.assertAlmostEqual(midi_to_freq(57), 220.0, places=5)
         self.assertAlmostEqual(midi_to_freq(81), 880.0, places=5)
 
+    def test_snapshot_defaults_and_scheduled_event(self) -> None:
+        snap = PianoStateSnapshot()
+        self.assertEqual(snap.lh_clef, "Bass")
+        self.assertEqual(snap.rh_clef, "Treble")
+        self.assertEqual(snap.opening_dynamic, "mp")
+        self.assertFalse(snap.pickup_measure)
+        self.assertEqual(snap.queued_events, 0)
+        self.assertEqual(snap.prebuffer_target, 3)
+
+        ev = ScheduledEvent(event_index=1, is_ending=True)
+        self.assertEqual(ev.event_index, 1)
+        self.assertTrue(ev.is_ending)
+
 
 class TestAudioSynth(unittest.TestCase):
     @staticmethod
@@ -157,49 +174,93 @@ class TestAudioSynth(unittest.TestCase):
 
 
 class TestDecisionEngine(unittest.TestCase):
-    def _fast_config(self, max_measures: int = 8) -> AppConfig:
+    def _fast_config(
+        self,
+        max_measures: int = 8,
+        prebuffer_events: int = 2,
+        queue_maxsize: int = 6,
+    ) -> AppConfig:
         # High BPM keeps cooperative timed sleeps quick in unit tests.
-        return AppConfig(default_bpm=240, max_measures=max_measures, audio_enabled=False)
+        return AppConfig(
+            default_bpm=240,
+            max_measures=max_measures,
+            audio_enabled=False,
+            prebuffer_events=prebuffer_events,
+            queue_maxsize=queue_maxsize,
+        )
 
-    def test_full_lifecycle_setup_single_chord_rest_and_done(self) -> None:
-        # Scripted sequence:
-        # Event 1: 1 note (RH C4 eighth)
-        # Event 2: 2 notes (LH C3 quarter, RH E4 quarter) with sustain down
-        # Event 3: 0 notes (Rest eighth, damp_all) -> then is_song_done = 0.95
+    def test_full_lifecycle_setup_pickup_batched_calls_rest_and_done(self) -> None:
+        # Scripted sequence (<=2 HTTP calls per event!):
+        # Setup: G major, 4/4, 124 BPM, RH Treble, LH Bass, pickup_anacrusis, opening_dynamic=mf
+        # Event 1 (M0 B4.0): 1 note (melody_only_rh -> RH C4 quarter -> advances to M1 B1.0)
+        # Event 2 (M1 B1.0): 2 notes (balanced_both_hands -> LH C3 eighth, RH E4 eighth) with sustain+soft down
+        # Event 3 (M1 B1.5): 0 notes (Rest eighth, damp_all) -> bundled with is_song_done = 0.95
         event_idx = {"n": 0}
+        setup_keys_seen: set[str] = set()
 
-        def resolver(state, questions: list[DecisionQuestion], call_no: int, _cancel):
+        def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
             keys = {q.key for q in questions}
             if "key_signature" in keys:
+                setup_keys_seen.update(keys)
                 return {
                     "key_signature": _choice("key_signature", "G major"),
                     "time_signature": _choice("time_signature", "4/4"),
-                    "tempo_bpm": _choice("tempo_bpm", "124"),  # overridden? No, 124 BPM (~0.48s/beat)
+                    "tempo_bpm": _choice("tempo_bpm", "124"),
                     "musical_style": _choice("musical_style", "classical_lyrical"),
+                    "rh_clef": _choice("rh_clef", "Treble"),
+                    "lh_clef": _choice("lh_clef", "Bass"),
+                    "pickup_measure": _choice("pickup_measure", "pickup_anacrusis"),
+                    "opening_dynamic": _choice("opening_dynamic", "mf"),
                 }
             if "note_count" in keys:
+                self.assertEqual(
+                    keys,
+                    {"note_count", "hand_balance", "sustain_pedal", "soft_pedal"},
+                )
                 event_idx["n"] += 1
                 if event_idx["n"] == 1:
-                    return {"note_count": _choice("note_count", "1")}
+                    return {
+                        "note_count": _choice("note_count", "1"),
+                        "hand_balance": _choice("hand_balance", "melody_only_rh"),
+                        "sustain_pedal": _choice("sustain_pedal", "up"),
+                        "soft_pedal": _choice("soft_pedal", "up"),
+                    }
                 if event_idx["n"] == 2:
-                    return {"note_count": _choice("note_count", "2")}
-                return {"note_count": _choice("note_count", "0")}
+                    return {
+                        "note_count": _choice("note_count", "2"),
+                        "hand_balance": _choice("hand_balance", "balanced_both_hands"),
+                        "sustain_pedal": _choice("sustain_pedal", "down"),
+                        "soft_pedal": _choice("soft_pedal", "down"),
+                    }
+                return {
+                    "note_count": _choice("note_count", "0"),
+                    "hand_balance": _choice("hand_balance", "balanced_both_hands"),
+                    "sustain_pedal": _choice("sustain_pedal", "down"),
+                    "soft_pedal": _choice("soft_pedal", "up"),
+                }
             if "rest_duration" in keys:
+                self.assertIn("is_song_done", keys)
+                self.assertIn("navigation_direction", keys)
                 return {
                     "rest_duration": _choice("rest_duration", "eighth"),
                     "rest_behavior": _choice("rest_behavior", "damp_all"),
+                    "is_song_done": _noul("is_song_done", 0.95),
+                    "navigation_direction": _choice("navigation_direction", "cadence_approach"),
                 }
-            if "hand_split" in keys:
-                if event_idx["n"] == 1:
-                    return {"hand_split": _choice("hand_split", "LH0_RH1")}
-                return {"hand_split": _choice("hand_split", "LH1_RH1")}
             if "note_1_pitch" in keys:
+                done_q = next(q for q in questions if q.key == "is_song_done")
+                self.assertEqual(done_q.qtype, "noul")
+                self.assertIsInstance(done_q.criteria, dict)
+                self.assertIn("true", done_q.criteria)
+                self.assertIn("false", done_q.criteria)
                 if event_idx["n"] == 1:
                     return {
                         "note_1_pitch": _choice("note_1_pitch", "C4"),
-                        "note_1_duration": _choice("note_1_duration", "eighth"),
+                        "note_1_duration": _choice("note_1_duration", "quarter"),
                         "note_1_articulation": _choice("note_1_articulation", "legato"),
                         "note_1_dynamic": _choice("note_1_dynamic", "mf"),
+                        "is_song_done": _noul("is_song_done", 0.1),
+                        "navigation_direction": _choice("navigation_direction", "next_beat"),
                     }
                 return {
                     "note_1_pitch": _choice("note_1_pitch", "C3"),
@@ -210,30 +271,16 @@ class TestDecisionEngine(unittest.TestCase):
                     "note_2_duration": _choice("note_2_duration", "eighth"),
                     "note_2_articulation": _choice("note_2_articulation", "legato"),
                     "note_2_dynamic": _choice("note_2_dynamic", "mf"),
+                    "is_song_done": _noul("is_song_done", 0.1),
+                    "navigation_direction": _choice("navigation_direction", "next_beat"),
                 }
-            if "sustain_pedal" in keys:
-                sustain = "down" if event_idx["n"] == 2 else "up"
-                soft = "down" if event_idx["n"] == 2 else "up"
-                return {
-                    "sustain_pedal": _choice("sustain_pedal", sustain),
-                    "soft_pedal": _choice("soft_pedal", soft),
-                }
-            if "is_song_done" in keys:
-                done_q = next(q for q in questions if q.key == "is_song_done")
-                self.assertEqual(done_q.qtype, "noul")
-                self.assertIsInstance(done_q.criteria, dict)
-                self.assertIn("true", done_q.criteria)
-                self.assertIn("false", done_q.criteria)
-                done_val = 0.95 if event_idx["n"] >= 3 else 0.1
-                return {"is_song_done": _noul("is_song_done", done_val)}
-            if "navigation_direction" in keys:
-                return {"navigation_direction": _choice("navigation_direction", "next_beat")}
             raise AssertionError(f"Unexpected question batch: {keys}")
 
+        client = FakeDecisionClient(resolver)
         snapshots: list[PianoStateSnapshot] = []
         decisions: list[DecisionTraceEntry] = []
         engine = PianoDecisionEngine(
-            client=FakeDecisionClient(resolver),
+            client=client,
             config=self._fast_config(),
             on_state=snapshots.append,
             on_decision=decisions.append,
@@ -241,16 +288,38 @@ class TestDecisionEngine(unittest.TestCase):
 
         final_snap = engine.run_sync()
 
+        self.assertEqual(
+            setup_keys_seen,
+            {
+                "key_signature",
+                "time_signature",
+                "tempo_bpm",
+                "musical_style",
+                "rh_clef",
+                "lh_clef",
+                "pickup_measure",
+                "opening_dynamic",
+            },
+        )
+        # 1 setup call + 2 calls per event * 3 events = 7 total HTTP calls!
+        self.assertEqual(len(client.calls), 7)
+
         self.assertEqual(final_snap.status, "done")
         self.assertEqual(final_snap.key_signature, "G major")
         self.assertEqual(final_snap.bpm, 124)
+        self.assertEqual(final_snap.lh_clef, "Bass")
+        self.assertEqual(final_snap.rh_clef, "Treble")
+        self.assertEqual(final_snap.opening_dynamic, "mf")
+        self.assertTrue(final_snap.pickup_measure)
         self.assertEqual(final_snap.active_notes, [])
         self.assertFalse(final_snap.pedals.sustain)
         self.assertFalse(final_snap.pedals.soft)
-        self.assertEqual(final_snap.lh_free_fingers, 5)
-        self.assertEqual(final_snap.rh_free_fingers, 5)
+        self.assertEqual(final_snap.queued_events, 0)
 
         playing_snaps = [s for s in snapshots if s.status == "playing" and s.active_notes]
+        # Verify Event 1 started on pickup measure 0, beat 4.0!
+        self.assertEqual(playing_snaps[0].measure, 0)
+        self.assertAlmostEqual(playing_snaps[0].beat, 4.0, places=2)
         self.assertTrue(any(len(s.active_notes) == 1 and s.active_notes[0].note_name == "C4" for s in playing_snaps))
         self.assertTrue(
             any(
@@ -262,8 +331,144 @@ class TestDecisionEngine(unittest.TestCase):
             )
         )
         # Verify Rest damped pedal-sustained notes cleanly.
-        self.assertTrue(any(d.stage == "Rest" for d in decisions))
-        self.assertTrue(any(d.stage == "Completion Check" for d in decisions))
+        rest_snaps = [s for s in snapshots if s.status == "playing" and not s.active_notes and not s.pedals.sustain]
+        self.assertTrue(rest_snaps)
+
+    def test_beat_1_never_offers_rest_and_no_consecutive_rests(self) -> None:
+        # Event 1 (beat 1): "0" MUST NOT be offered in note_count.criteria.
+        # Event 2 (after note): "0" IS offered -> choose rest ("0").
+        # Event 3 (after rest): "0" MUST NOT be offered again (prevents consecutive rests).
+        event_idx = {"n": 0}
+        note_count_options_per_event: list[list[str]] = []
+
+        def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
+            keys = {q.key for q in questions}
+            if "key_signature" in keys:
+                return {
+                    "key_signature": _choice("key_signature", "C major"),
+                    "time_signature": _choice("time_signature", "4/4"),
+                    "tempo_bpm": _choice("tempo_bpm", "124"),
+                    "musical_style": _choice("musical_style", "classical_lyrical"),
+                    "rh_clef": _choice("rh_clef", "Treble"),
+                    "lh_clef": _choice("lh_clef", "Bass"),
+                    "pickup_measure": _choice("pickup_measure", "beat_1"),
+                    "opening_dynamic": _choice("opening_dynamic", "mp"),
+                }
+            if "note_count" in keys:
+                nc_q = next(q for q in questions if q.key == "note_count")
+                note_count_options_per_event.append(list(nc_q.criteria.keys()))
+                event_idx["n"] += 1
+                if event_idx["n"] == 2:
+                    return {
+                        "note_count": _choice("note_count", "0"),
+                        "hand_balance": _choice("hand_balance", "balanced_both_hands"),
+                        "sustain_pedal": _choice("sustain_pedal", "up"),
+                        "soft_pedal": _choice("soft_pedal", "up"),
+                    }
+                return {
+                    "note_count": _choice("note_count", "1"),
+                    "hand_balance": _choice("hand_balance", "right_hand_lead"),
+                    "sustain_pedal": _choice("sustain_pedal", "up"),
+                    "soft_pedal": _choice("soft_pedal", "up"),
+                }
+            if "rest_duration" in keys:
+                return {
+                    "rest_duration": _choice("rest_duration", "eighth"),
+                    "rest_behavior": _choice("rest_behavior", "hold_ringing"),
+                    "is_song_done": _noul("is_song_done", 0.1),
+                    "navigation_direction": _choice("navigation_direction", "next_beat"),
+                }
+            if "note_1_pitch" in keys:
+                return {
+                    "note_1_pitch": _choice("note_1_pitch", "E4"),
+                    "note_1_duration": _choice("note_1_duration", "eighth"),
+                    "note_1_articulation": _choice("note_1_articulation", "legato"),
+                    "note_1_dynamic": _choice("note_1_dynamic", "mp"),
+                    "is_song_done": _noul("is_song_done", 0.95 if event_idx["n"] >= 3 else 0.1),
+                    "navigation_direction": _choice("navigation_direction", "next_beat"),
+                }
+            raise AssertionError(f"Unexpected batch: {keys}")
+
+        engine = PianoDecisionEngine(
+            client=FakeDecisionClient(resolver),
+            config=self._fast_config(),
+        )
+        final_snap = engine.run_sync()
+        self.assertEqual(final_snap.status, "done")
+        self.assertEqual(len(note_count_options_per_event), 3)
+        self.assertNotIn("0", note_count_options_per_event[0])
+        self.assertIn("0", note_count_options_per_event[1])
+        self.assertNotIn("0", note_count_options_per_event[2])
+
+    def test_clef_pitch_selection_treble_lh_and_bass_rh(self) -> None:
+        pitch_criteria_seen: dict[str, dict] = {}
+
+        def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
+            keys = {q.key for q in questions}
+            if "key_signature" in keys:
+                return {
+                    "key_signature": _choice("key_signature", "F major"),
+                    "time_signature": _choice("time_signature", "3/4"),
+                    "tempo_bpm": _choice("tempo_bpm", "124"),
+                    "musical_style": _choice("musical_style", "romantic_expressive"),
+                    "rh_clef": _choice("rh_clef", "Bass"),
+                    "lh_clef": _choice("lh_clef", "Treble"),
+                    "pickup_measure": _choice("pickup_measure", "beat_1"),
+                    "opening_dynamic": _choice("opening_dynamic", "f"),
+                }
+            if "note_count" in keys:
+                return {
+                    "note_count": _choice("note_count", "2"),
+                    "hand_balance": _choice("hand_balance", "balanced_both_hands"),
+                    "sustain_pedal": _choice("sustain_pedal", "up"),
+                    "soft_pedal": _choice("soft_pedal", "up"),
+                }
+            if "note_1_pitch" in keys:
+                for q in questions:
+                    if q.key.endswith("_pitch"):
+                        pitch_criteria_seen[q.key] = dict(q.criteria)
+                return {
+                    "note_1_pitch": _choice("note_1_pitch", "G5"),
+                    "note_1_duration": _choice("note_1_duration", "eighth"),
+                    "note_1_articulation": _choice("note_1_articulation", "legato"),
+                    "note_1_dynamic": _choice("note_1_dynamic", "f"),
+                    "note_2_pitch": _choice("note_2_pitch", "G2"),
+                    "note_2_duration": _choice("note_2_duration", "eighth"),
+                    "note_2_articulation": _choice("note_2_articulation", "legato"),
+                    "note_2_dynamic": _choice("note_2_dynamic", "mf"),
+                    "is_song_done": _noul("is_song_done", 0.95),
+                    "navigation_direction": _choice("navigation_direction", "next_beat"),
+                }
+            raise AssertionError(f"Unexpected batch: {keys}")
+
+        snapshots: list[PianoStateSnapshot] = []
+        engine = PianoDecisionEngine(
+            client=FakeDecisionClient(resolver),
+            config=self._fast_config(),
+            on_state=snapshots.append,
+        )
+        final_snap = engine.run_sync(max_steps=1)
+
+        self.assertEqual(final_snap.status, "done")
+        self.assertEqual(final_snap.lh_clef, "Treble")
+        self.assertEqual(final_snap.rh_clef, "Bass")
+        self.assertEqual(final_snap.opening_dynamic, "f")
+        self.assertFalse(final_snap.pickup_measure)
+
+        # LH in Treble clef -> C4..C6
+        self.assertIn("G5", pitch_criteria_seen["note_1_pitch"])
+        self.assertIn("C6", pitch_criteria_seen["note_1_pitch"])
+        self.assertNotIn("C2", pitch_criteria_seen["note_1_pitch"])
+
+        # RH in Bass clef -> C2..C4
+        self.assertIn("C2", pitch_criteria_seen["note_2_pitch"])
+        self.assertIn("G2", pitch_criteria_seen["note_2_pitch"])
+        self.assertNotIn("C6", pitch_criteria_seen["note_2_pitch"])
+
+        playing = [s for s in snapshots if s.status == "playing" and len(s.active_notes) == 2]
+        self.assertTrue(playing)
+        by_hand = {n.hand: n.note_name for n in playing[0].active_notes}
+        self.assertEqual(by_hand, {"LH": "G5", "RH": "G2"})
 
     def test_hand_span_adaptation_borrow_other_hand(self) -> None:
         span_triggered = {"called": False}
@@ -276,12 +481,19 @@ class TestDecisionEngine(unittest.TestCase):
                     "time_signature": _choice("time_signature", "4/4"),
                     "tempo_bpm": _choice("tempo_bpm", "124"),
                     "musical_style": _choice("musical_style", "romantic_expressive"),
+                    "rh_clef": _choice("rh_clef", "Treble"),
+                    "lh_clef": _choice("lh_clef", "Bass"),
+                    "pickup_measure": _choice("pickup_measure", "beat_1"),
+                    "opening_dynamic": _choice("opening_dynamic", "mp"),
                 }
             if "note_count" in keys:
-                return {"note_count": _choice("note_count", "2")}
-            if "hand_split" in keys:
-                # Put both notes in LH so span C2..C4 = 24 semitones (>12)!
-                return {"hand_split": _choice("hand_split", "LH2_RH0")}
+                # Put both notes in LH via bass_only_lh so span C2..C4 = 24 semitones (>12)!
+                return {
+                    "note_count": _choice("note_count", "2"),
+                    "hand_balance": _choice("hand_balance", "bass_only_lh"),
+                    "sustain_pedal": _choice("sustain_pedal", "up"),
+                    "soft_pedal": _choice("soft_pedal", "up"),
+                }
             if "note_1_pitch" in keys:
                 return {
                     "note_1_pitch": _choice("note_1_pitch", "C2"),
@@ -292,17 +504,12 @@ class TestDecisionEngine(unittest.TestCase):
                     "note_2_duration": _choice("note_2_duration", "eighth"),
                     "note_2_articulation": _choice("note_2_articulation", "legato"),
                     "note_2_dynamic": _choice("note_2_dynamic", "mf"),
+                    "is_song_done": _noul("is_song_done", 0.95),
+                    "navigation_direction": _choice("navigation_direction", "next_beat"),
                 }
             if "hand_span_adaptation" in keys:
                 span_triggered["called"] = True
                 return {"hand_span_adaptation": _choice("hand_span_adaptation", "borrow_other_hand")}
-            if "sustain_pedal" in keys:
-                return {
-                    "sustain_pedal": _choice("sustain_pedal", "up"),
-                    "soft_pedal": _choice("soft_pedal", "up"),
-                }
-            if "is_song_done" in keys:
-                return {"is_song_done": _noul("is_song_done", 0.95)}
             raise AssertionError(f"Unexpected question batch: {keys}")
 
         snapshots: list[PianoStateSnapshot] = []
@@ -336,17 +543,29 @@ class TestDecisionEngine(unittest.TestCase):
                     "time_signature": _choice("time_signature", "4/4"),
                     "tempo_bpm": _choice("tempo_bpm", "124"),
                     "musical_style": _choice("musical_style", "classical_lyrical"),
+                    "rh_clef": _choice("rh_clef", "Treble"),
+                    "lh_clef": _choice("lh_clef", "Bass"),
+                    "pickup_measure": _choice("pickup_measure", "beat_1"),
+                    "opening_dynamic": _choice("opening_dynamic", "mp"),
                 }
             if "note_count" in keys:
                 event_idx["n"] += 1
-                return {"note_count": _choice("note_count", "2" if event_idx["n"] == 1 else "1")}
-            if "hand_split" in keys:
                 if event_idx["n"] == 1:
-                    return {"hand_split": _choice("hand_split", "LH1_RH1")}
+                    return {
+                        "note_count": _choice("note_count", "2"),
+                        "hand_balance": _choice("hand_balance", "balanced_both_hands"),
+                        "sustain_pedal": _choice("sustain_pedal", "up"),
+                        "soft_pedal": _choice("soft_pedal", "up"),
+                    }
                 # On event 2, LH has 4 free fingers, RH has 5 free fingers!
                 self.assertEqual(state["lh_free_fingers"], 4)
                 self.assertEqual(state["rh_free_fingers"], 5)
-                return {"hand_split": _choice("hand_split", "LH0_RH1")}
+                return {
+                    "note_count": _choice("note_count", "1"),
+                    "hand_balance": _choice("hand_balance", "melody_only_rh"),
+                    "sustain_pedal": _choice("sustain_pedal", "down"),
+                    "soft_pedal": _choice("soft_pedal", "up"),
+                }
             if "note_1_pitch" in keys:
                 if event_idx["n"] == 1:
                     return {
@@ -358,22 +577,17 @@ class TestDecisionEngine(unittest.TestCase):
                         "note_2_duration": _choice("note_2_duration", "eighth"),
                         "note_2_articulation": _choice("note_2_articulation", "legato"),
                         "note_2_dynamic": _choice("note_2_dynamic", "mf"),
+                        "is_song_done": _noul("is_song_done", 0.1),
+                        "navigation_direction": _choice("navigation_direction", "next_beat"),
                     }
                 return {
                     "note_1_pitch": _choice("note_1_pitch", "G4"),
                     "note_1_duration": _choice("note_1_duration", "eighth"),
                     "note_1_articulation": _choice("note_1_articulation", "legato"),
                     "note_1_dynamic": _choice("note_1_dynamic", "mf"),
+                    "is_song_done": _noul("is_song_done", 0.95),
+                    "navigation_direction": _choice("navigation_direction", "next_beat"),
                 }
-            if "sustain_pedal" in keys:
-                return {
-                    "sustain_pedal": _choice("sustain_pedal", "down" if event_idx["n"] == 2 else "up"),
-                    "soft_pedal": _choice("soft_pedal", "up"),
-                }
-            if "is_song_done" in keys:
-                return {"is_song_done": _noul("is_song_done", 0.95 if event_idx["n"] >= 2 else 0.1)}
-            if "navigation_direction" in keys:
-                return {"navigation_direction": _choice("navigation_direction", "next_beat")}
             raise AssertionError(f"Unexpected question batch: {keys}")
 
         snapshots: list[PianoStateSnapshot] = []
@@ -385,7 +599,6 @@ class TestDecisionEngine(unittest.TestCase):
         final_snap = engine.run_sync()
         self.assertEqual(final_snap.status, "done")
 
-        # After event 1 release, C3 should still be held with 1.5 beats remaining and rh_free == 5.
         poly_release_snaps = [
             s
             for s in snapshots
@@ -398,7 +611,6 @@ class TestDecisionEngine(unittest.TestCase):
         self.assertEqual(poly_release_snaps[0].lh_free_fingers, 4)
         self.assertEqual(poly_release_snaps[0].rh_free_fingers, 5)
 
-        # After event 2 release with sustain down, G4 should be sustained_by_pedal=True and RH finger free!
         pedal_sustained_snaps = [
             s
             for s in snapshots
@@ -408,7 +620,89 @@ class TestDecisionEngine(unittest.TestCase):
         self.assertTrue(pedal_sustained_snaps)
         self.assertEqual(pedal_sustained_snaps[0].rh_free_fingers, 5)
 
-    def test_stop_mid_play_cancels_cleanly(self) -> None:
+    def test_producer_consumer_prebuffer_and_gapless_queued_playback(self) -> None:
+        # Prebuffer 3 events; inject a 0.28s delay on Event #4's HTTP decision.
+        # Verify buffering completes with 3 pre-decided events, Event 1..3 play in tempo
+        # without waiting for Event #4's slow decision, and queued_events populates!
+        event_idx = {"n": 0}
+        strike_times: list[float] = []
+
+        def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
+            keys = {q.key for q in questions}
+            if "key_signature" in keys:
+                return {
+                    "key_signature": _choice("key_signature", "C major"),
+                    "time_signature": _choice("time_signature", "4/4"),
+                    "tempo_bpm": _choice("tempo_bpm", "124"),  # sixteenth = 0.121s
+                    "musical_style": _choice("musical_style", "minimalist_pulse"),
+                    "rh_clef": _choice("rh_clef", "Treble"),
+                    "lh_clef": _choice("lh_clef", "Bass"),
+                    "pickup_measure": _choice("pickup_measure", "beat_1"),
+                    "opening_dynamic": _choice("opening_dynamic", "mp"),
+                }
+            if "note_count" in keys:
+                event_idx["n"] += 1
+                if event_idx["n"] <= 3:
+                    time.sleep(0.03)
+                elif event_idx["n"] == 4:
+                    time.sleep(0.28)
+                return {
+                    "note_count": _choice("note_count", "1"),
+                    "hand_balance": _choice("hand_balance", "melody_only_rh"),
+                    "sustain_pedal": _choice("sustain_pedal", "up"),
+                    "soft_pedal": _choice("soft_pedal", "up"),
+                }
+            if "note_1_pitch" in keys:
+                return {
+                    "note_1_pitch": _choice("note_1_pitch", "C4"),
+                    "note_1_duration": _choice("note_1_duration", "sixteenth"),
+                    "note_1_articulation": _choice("note_1_articulation", "staccato"),
+                    "note_1_dynamic": _choice("note_1_dynamic", "mp"),
+                    "is_song_done": _noul("is_song_done", 0.95 if event_idx["n"] >= 4 else 0.1),
+                    "navigation_direction": _choice("navigation_direction", "next_beat"),
+                }
+            raise AssertionError(f"Unexpected batch: {keys}")
+
+        snapshots: list[PianoStateSnapshot] = []
+
+        def on_state(snap: PianoStateSnapshot) -> None:
+            snapshots.append(snap)
+            if snap.status == "playing" and snap.current_stage == "Playing":
+                strike_times.append(time.monotonic())
+
+        cfg = AppConfig(
+            default_bpm=124,
+            max_measures=8,
+            audio_enabled=False,
+            prebuffer_events=3,
+            queue_maxsize=8,
+        )
+        engine = PianoDecisionEngine(
+            client=FakeDecisionClient(resolver),
+            config=cfg,
+            on_state=on_state,
+        )
+        final_snap = engine.run_sync()
+
+        self.assertEqual(final_snap.status, "done")
+        self.assertEqual(len(strike_times), 4)
+
+        buffering_snaps = [s for s in snapshots if s.status == "buffering"]
+        self.assertTrue(buffering_snaps)
+        self.assertTrue(any(s.prebuffer_target == 3 for s in buffering_snaps))
+
+        # When Event 1 strikes, Events 2 and 3 are already queued ahead (>= 2)!
+        playing_strikes = [
+            s for s in snapshots if s.status == "playing" and s.current_stage == "Playing"
+        ]
+        self.assertGreaterEqual(playing_strikes[0].queued_events, 2)
+
+        # Consecutive pre-buffered events 1 -> 2 -> 3 play cleanly in ~0.121s each (total < 0.35s),
+        # completely unaffected by Event 4's 0.28s HTTP delay!
+        gap_1_to_3 = strike_times[2] - strike_times[0]
+        self.assertLess(gap_1_to_3, 0.35)
+
+    def test_stop_mid_play_cancels_both_threads_and_drains_queue(self) -> None:
         playing_started = threading.Event()
 
         def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
@@ -419,24 +713,28 @@ class TestDecisionEngine(unittest.TestCase):
                     "time_signature": _choice("time_signature", "4/4"),
                     "tempo_bpm": _choice("tempo_bpm", "72"),  # Whole note = 3.33 seconds
                     "musical_style": _choice("musical_style", "classical_lyrical"),
+                    "rh_clef": _choice("rh_clef", "Treble"),
+                    "lh_clef": _choice("lh_clef", "Bass"),
+                    "pickup_measure": _choice("pickup_measure", "beat_1"),
+                    "opening_dynamic": _choice("opening_dynamic", "mp"),
                 }
             if "note_count" in keys:
-                return {"note_count": _choice("note_count", "1")}
-            if "hand_split" in keys:
-                return {"hand_split": _choice("hand_split", "LH0_RH1")}
+                return {
+                    "note_count": _choice("note_count", "1"),
+                    "hand_balance": _choice("hand_balance", "melody_only_rh"),
+                    "sustain_pedal": _choice("sustain_pedal", "down"),
+                    "soft_pedal": _choice("soft_pedal", "up"),
+                }
             if "note_1_pitch" in keys:
                 return {
                     "note_1_pitch": _choice("note_1_pitch", "C4"),
                     "note_1_duration": _choice("note_1_duration", "whole"),
                     "note_1_articulation": _choice("note_1_articulation", "legato"),
                     "note_1_dynamic": _choice("note_1_dynamic", "mf"),
+                    "is_song_done": _noul("is_song_done", 0.0),
+                    "navigation_direction": _choice("navigation_direction", "next_beat"),
                 }
-            if "sustain_pedal" in keys:
-                return {
-                    "sustain_pedal": _choice("sustain_pedal", "down"),
-                    "soft_pedal": _choice("soft_pedal", "up"),
-                }
-            return {"is_song_done": _noul("is_song_done", 0.0)}
+            raise AssertionError(f"Unexpected batch: {keys}")
 
         snapshots: list[PianoStateSnapshot] = []
 
@@ -449,7 +747,13 @@ class TestDecisionEngine(unittest.TestCase):
         engine = PianoDecisionEngine(
             client=FakeDecisionClient(resolver),
             audio=synth,
-            config=AppConfig(default_bpm=72, max_measures=16, audio_enabled=False),
+            config=AppConfig(
+                default_bpm=72,
+                max_measures=16,
+                audio_enabled=False,
+                prebuffer_events=2,
+                queue_maxsize=6,
+            ),
             on_state=on_state,
         )
 
@@ -461,9 +765,11 @@ class TestDecisionEngine(unittest.TestCase):
 
         self.assertLess(elapsed, 0.5)
         self.assertFalse(engine.is_running())
+        self.assertEqual(engine._event_queue.qsize(), 0)
         self.assertEqual(snapshots[-1].status, "idle")
         self.assertEqual(snapshots[-1].active_notes, [])
         self.assertFalse(snapshots[-1].pedals.sustain)
+        self.assertEqual(snapshots[-1].queued_events, 0)
 
     def test_client_error_transitions_to_error_state(self) -> None:
         class FailingClient:
@@ -487,11 +793,19 @@ class TestDecisionEngine(unittest.TestCase):
                     "time_signature": _choice("time_signature", "4/4"),
                     "tempo_bpm": _choice("tempo_bpm", "124"),
                     "musical_style": _choice("musical_style", "classical_lyrical"),
+                    "rh_clef": _choice("rh_clef", "Treble"),
+                    "lh_clef": _choice("lh_clef", "Bass"),
+                    "pickup_measure": _choice("pickup_measure", "beat_1"),
+                    "opening_dynamic": _choice("opening_dynamic", "mf"),
                 }
             if "note_count" in keys:
-                return {"note_count": _choice("note_count", "3")}
-            if "hand_split" in keys:
-                return {"hand_split": _choice("hand_split", "LH2_RH1")}
+                # 3 notes with left_hand_accompaniment -> LH=2, RH=1!
+                return {
+                    "note_count": _choice("note_count", "3"),
+                    "hand_balance": _choice("hand_balance", "left_hand_accompaniment"),
+                    "sustain_pedal": _choice("sustain_pedal", "up"),
+                    "soft_pedal": _choice("soft_pedal", "up"),
+                }
             if "note_1_pitch" in keys:
                 for q in questions:
                     if q.key.endswith("_pitch"):
@@ -510,22 +824,22 @@ class TestDecisionEngine(unittest.TestCase):
                     "note_3_duration": _choice("note_3_duration", "eighth"),
                     "note_3_articulation": _choice("note_3_articulation", "legato"),
                     "note_3_dynamic": _choice("note_3_dynamic", "f"),
+                    "is_song_done": _noul("is_song_done", 0.95),
+                    "navigation_direction": _choice("navigation_direction", "next_beat"),
                 }
-            if "sustain_pedal" in keys:
-                return {
-                    "sustain_pedal": _choice("sustain_pedal", "up"),
-                    "soft_pedal": _choice("soft_pedal", "up"),
-                }
-            return {"is_song_done": _noul("is_song_done", 0.95)}
+            raise AssertionError(f"Unexpected batch: {keys}")
 
+        client = FakeDecisionClient(resolver)
         snapshots: list[PianoStateSnapshot] = []
         engine = PianoDecisionEngine(
-            client=FakeDecisionClient(resolver),
+            client=client,
             config=self._fast_config(),
             on_state=snapshots.append,
         )
         final_snap = engine.run_sync(max_steps=1)
         self.assertEqual(final_snap.status, "done")
+        # 1 setup + 2 calls for the 3-note event!
+        self.assertEqual(len(client.calls), 3)
 
         self.assertIn("lowest bass root", pitch_instructions["note_1_pitch"])
         self.assertIn("upper bass fifth", pitch_instructions["note_2_pitch"])
