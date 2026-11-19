@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import cairo
 import gi
@@ -13,6 +13,7 @@ from gi.repository import Gtk
 
 from piano_demo.models import (
     ActiveNote,
+    MAX_NOTES_PER_VOICE,
     MIDI_MAX,
     MIDI_MIN,
     PedalState,
@@ -29,17 +30,21 @@ FELT_DARK = (0.35, 0.05, 0.07)
 FELT_MAIN = (0.62, 0.11, 0.14)
 FELT_HIGHLIGHT = (0.85, 0.22, 0.24)
 
-LH_LIGHT = (0.376, 0.647, 0.980)   # #60a5fa
-LH_DARK = (0.145, 0.388, 0.922)    # #2563eb
-LH_BORDER = (0.576, 0.773, 0.992)  # #93c5fd
+# V1 (Upper / Melody voice): warm amber
+V1_LIGHT = (0.984, 0.573, 0.235)   # #fb923c
+V1_DARK = (0.918, 0.345, 0.047)    # #ea580c
+V1_BORDER = (0.996, 0.843, 0.667)  # #fed7aa
+V1_BG = (0.20, 0.11, 0.06)
 
-RH_LIGHT = (0.984, 0.573, 0.235)   # #fb923c (warm amber/coral)
-RH_DARK = (0.918, 0.345, 0.047)    # #ea580c
-RH_BORDER = (0.996, 0.843, 0.667)  # #fed7aa
+# V2 (Lower / Harmony-Bass voice): cool blue
+V2_LIGHT = (0.376, 0.647, 0.980)   # #60a5fa
+V2_DARK = (0.145, 0.388, 0.922)    # #2563eb
+V2_BORDER = (0.576, 0.773, 0.992)  # #93c5fd
+V2_BG = (0.07, 0.13, 0.25)
 
-SUSTAIN_TEAL = (0.176, 0.831, 0.749)      # #2dd4bf
-SUSTAIN_TEAL_DARK = (0.059, 0.463, 0.431) # #0f766e
-SOFT_VIOLET = (0.506, 0.549, 0.973)       # #818cf8
+SUSTAIN_TEAL = (0.176, 0.831, 0.749)       # #2dd4bf
+SUSTAIN_TEAL_DARK = (0.059, 0.463, 0.431)  # #0f766e
+SOFT_VIOLET = (0.506, 0.549, 0.973)        # #818cf8
 
 BLACK_KEY_OFFSETS = {
     1: -0.08,  # C#
@@ -49,11 +54,12 @@ BLACK_KEY_OFFSETS = {
     10: 0.10,  # A#
 }
 
-_TECHNIQUE_LABELS: Dict[str, Tuple[str, str]] = {
+_STYLE_LABELS: Dict[str, Tuple[str, str]] = {
+    "single_note": ("Melody", "Note"),
     "chord_block": ("Block Chord", "Chord"),
     "chord_roll": ("Roll", "Roll"),
-    "independent_fingers": ("Indep. Fingers", "Indep."),
-    "single_note": ("Melody", "Note"),
+    "chord": ("Chord", "Chord"),
+    "free_voicing": ("Free Voicing", "Free"),
     "holding": ("Hold", "Hold"),
     "hold_or_rest": ("Hold/Rest", "Hold/Rest"),
     "rest": ("Rest", "Rest"),
@@ -61,32 +67,30 @@ _TECHNIQUE_LABELS: Dict[str, Tuple[str, str]] = {
 }
 
 
-def format_technique_label(technique: Optional[str], compact: bool = False) -> str:
-    """Format an internal hand technique identifier for UI or canvas display."""
-    norm = (technique or "idle").strip().lower() or "idle"
-    if norm in _TECHNIQUE_LABELS:
-        full_lbl, compact_lbl = _TECHNIQUE_LABELS[norm]
+def format_style_label(style: Optional[str], compact: bool = False) -> str:
+    """Format an internal voice style identifier for UI or canvas display."""
+    norm = (style or "idle").strip().lower() or "idle"
+    if norm in _STYLE_LABELS:
+        full_lbl, compact_lbl = _STYLE_LABELS[norm]
         return compact_lbl if compact else full_lbl
     return norm.replace("_", " ").title()
 
 
-def _collect_held_fingers(snapshot: PianoStateSnapshot) -> Tuple[Set[int], Set[int]]:
-    """Return sets of actively held finger numbers (1..5) for LH and RH."""
-    lh_held: Set[int] = set()
-    rh_held: Set[int] = set()
-    for note in snapshot.active_notes:
-        if note.sustained_by_pedal:
-            continue
-        try:
-            finger = int(note.finger)
-        except (TypeError, ValueError):
-            continue
-        if 1 <= finger <= 5:
-            if (note.hand or "").strip().upper() == "LH":
-                lh_held.add(finger)
-            else:
-                rh_held.add(finger)
-    return lh_held, rh_held
+def _normalize_voice(voice: Optional[str]) -> str:
+    return "V2" if (voice or "V1").strip().upper() == "V2" else "V1"
+
+
+def _voice_palette(
+    voice: str,
+) -> Tuple[
+    Tuple[float, float, float],
+    Tuple[float, float, float],
+    Tuple[float, float, float],
+    Tuple[float, float, float],
+]:
+    if _normalize_voice(voice) == "V2":
+        return V2_LIGHT, V2_DARK, V2_BORDER, V2_BG
+    return V1_LIGHT, V1_DARK, V1_BORDER, V1_BG
 
 
 def _rounded_bottom_rect(
@@ -172,144 +176,84 @@ def _collect_active_notes(snapshot: PianoStateSnapshot) -> Dict[int, ActiveNote]
     return active
 
 
-def _draw_hand_finger_pill(
+def _voice_counts_from_snapshot(snapshot: PianoStateSnapshot) -> Tuple[int, int, int, int]:
+    """Return `(v1_count, v1_max, v2_count, v2_max)` cleanly from snapshot or active notes."""
+    v1_struck = sum(
+        1
+        for n in snapshot.active_notes
+        if not n.sustained_by_pedal and _normalize_voice(getattr(n, "voice", "V1")) == "V1"
+    )
+    v2_struck = sum(
+        1
+        for n in snapshot.active_notes
+        if not n.sustained_by_pedal and _normalize_voice(getattr(n, "voice", "V1")) == "V2"
+    )
+    raw_v1 = getattr(snapshot, "v1_active_count", 0)
+    raw_v2 = getattr(snapshot, "v2_active_count", 0)
+    v1_count = max(0 if raw_v1 is None else int(raw_v1), v1_struck)
+    v2_count = max(0 if raw_v2 is None else int(raw_v2), v2_struck)
+    v1_max = max(1, int(getattr(snapshot, "v1_max_notes", MAX_NOTES_PER_VOICE) or MAX_NOTES_PER_VOICE))
+    v2_max = max(1, int(getattr(snapshot, "v2_max_notes", MAX_NOTES_PER_VOICE) or MAX_NOTES_PER_VOICE))
+    return v1_count, v1_max, v2_count, v2_max
+
+
+def _draw_voice_polyphony_pill(
     ctx: cairo.Context,
     right_x: float,
     min_left_x: float,
     cy: float,
     pill_h: float,
-    hand_label: str,
-    finger_order: Tuple[int, ...],
-    held_fingers: Set[int],
-    technique: str,
-    light_rgb: Tuple[float, float, float],
-    dark_rgb: Tuple[float, float, float],
-    border_rgb: Tuple[float, float, float],
-    bg_rgb: Tuple[float, float, float],
+    voice: str,
+    active_count: int,
+    max_notes: int,
+    style_text: Optional[str] = None,
 ) -> float:
-    """Draw a hand pill with 5 individual finger cells (5-4-3-2-1 or 1-2-3-4-5) and technique label."""
-    tech_text = format_technique_label(technique, compact=True)
-    is_tech_active = (technique or "idle").strip().lower() not in {"", "idle"}
+    """Draw a compact `V1 N/4` (or `V1 N/4 · Style`) voice badge right-aligned at `right_x`."""
+    norm_v = _normalize_voice(voice)
+    light_rgb, _dark_rgb, border_rgb, bg_rgb = _voice_palette(norm_v)
+    count_str = f"{norm_v} {max(0, active_count)}/{max(1, max_notes)}"
+    text = f"{count_str} · {style_text}" if style_text else count_str
+    is_active = active_count > 0 or bool(style_text and style_text.lower() not in {"idle", "rest"})
 
-    label_font = max(8.5, min(10.5, pill_h * 0.42))
-    digit_font = max(8.5, min(10.5, pill_h * 0.43))
-    tech_font = max(8.0, min(9.8, pill_h * 0.38))
-
+    font_sz = max(8.2, min(10.2, pill_h * 0.40))
     ctx.save()
     ctx.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
-    ctx.set_font_size(label_font)
-    hand_ext = ctx.text_extents(hand_label)
-    ctx.set_font_size(tech_font)
-    tech_ext = ctx.text_extents(tech_text)
+    ctx.set_font_size(font_sz)
+    ext = ctx.text_extents(text)
     ctx.restore()
 
-    cell_w = max(13.0, min(17.0, pill_h * 0.64))
-    cell_h = max(13.0, pill_h - 6.0)
-    cell_gap = 2.5
-    cells_total_w = len(finger_order) * cell_w + (len(finger_order) - 1) * cell_gap
-    tech_pad_w = tech_ext.width + 10.0
-
-    pill_w = 8.0 + hand_ext.width + 6.0 + cells_total_w + 6.0 + tech_pad_w + 7.0
+    pill_w = ext.width + 16.0
     pill_x = right_x - pill_w
     if pill_x < min_left_x:
         return right_x
 
     pill_y = cy - pill_h / 2.0
-    has_active = bool(held_fingers) or is_tech_active
-
-    # Outer hand capsule
-    _rounded_rect(ctx, pill_x, pill_y, pill_w, pill_h, 5.5)
-    if has_active:
+    _rounded_rect(ctx, pill_x, pill_y, pill_w, pill_h, 5.0)
+    if is_active:
         ctx.set_source_rgb(*bg_rgb)
         ctx.fill_preserve()
         ctx.set_source_rgba(light_rgb[0], light_rgb[1], light_rgb[2], 0.85)
-        ctx.set_line_width(1.15)
+        ctx.set_line_width(1.1)
         ctx.stroke()
+        fg = border_rgb if active_count > 0 else light_rgb
     else:
         ctx.set_source_rgb(0.09, 0.11, 0.16)
         ctx.fill_preserve()
         ctx.set_source_rgb(0.21, 0.25, 0.33)
         ctx.set_line_width(1.0)
         ctx.stroke()
+        fg = (0.52, 0.58, 0.68)
 
-    # Hand label ("LH" / "RH")
-    cursor_x = pill_x + 8.0
     _draw_centered_text(
         ctx,
-        hand_label,
-        cursor_x + hand_ext.width / 2.0,
+        text,
+        pill_x + pill_w / 2.0,
         cy,
-        label_font,
-        light_rgb if has_active else (0.58, 0.64, 0.74),
+        font_sz,
+        fg,
         bold=True,
     )
-    cursor_x += hand_ext.width + 6.0
-
-    # 5 individual finger indicators
-    cell_y = cy - cell_h / 2.0
-    for f_num in finger_order:
-        is_held = f_num in held_fingers
-        _rounded_rect(ctx, cursor_x, cell_y, cell_w, cell_h, 3.2)
-        if is_held:
-            grad = cairo.LinearGradient(0.0, cell_y, 0.0, cell_y + cell_h)
-            grad.add_color_stop_rgb(0.0, *light_rgb)
-            grad.add_color_stop_rgb(1.0, *dark_rgb)
-            ctx.set_source(grad)
-            ctx.fill_preserve()
-            ctx.set_source_rgb(*border_rgb)
-            ctx.set_line_width(1.1)
-            ctx.stroke()
-            digit_color: Tuple[float, float, float] = (1.0, 1.0, 1.0)
-        else:
-            ctx.set_source_rgb(0.11, 0.14, 0.20)
-            ctx.fill_preserve()
-            ctx.set_source_rgb(0.22, 0.27, 0.36)
-            ctx.set_line_width(0.85)
-            ctx.stroke()
-            digit_color = (0.46, 0.52, 0.62)
-
-        _draw_centered_text(
-            ctx,
-            str(f_num),
-            cursor_x + cell_w / 2.0,
-            cy,
-            digit_font,
-            digit_color,
-            bold=is_held,
-        )
-        cursor_x += cell_w + cell_gap
-
-    cursor_x += 3.5
-
-    # Technique sub-badge
-    tech_box_h = cell_h
-    tech_box_y = cy - tech_box_h / 2.0
-    _rounded_rect(ctx, cursor_x, tech_box_y, tech_pad_w, tech_box_h, 3.5)
-    if is_tech_active:
-        ctx.set_source_rgba(light_rgb[0], light_rgb[1], light_rgb[2], 0.18)
-        ctx.fill_preserve()
-        ctx.set_source_rgba(light_rgb[0], light_rgb[1], light_rgb[2], 0.55)
-        ctx.set_line_width(0.9)
-        ctx.stroke()
-        tech_fg = border_rgb
-    else:
-        ctx.set_source_rgb(0.10, 0.12, 0.17)
-        ctx.fill_preserve()
-        ctx.set_source_rgb(0.20, 0.24, 0.32)
-        ctx.set_line_width(0.8)
-        ctx.stroke()
-        tech_fg = (0.48, 0.54, 0.63)
-
-    _draw_centered_text(
-        ctx,
-        tech_text,
-        cursor_x + tech_pad_w / 2.0,
-        cy,
-        tech_font,
-        tech_fg,
-        bold=is_tech_active,
-    )
-    return pill_x - 8.0
+    return pill_x - 6.0
 
 
 SUBDIVISION_PIPS: Tuple[str, ...] = ("1", "e", "&", "a")
@@ -337,7 +281,7 @@ def _draw_subdivision_grid_pill(
     sub_idx = max(0, min(3, raw_idx))
 
     cell_w = max(14.0, min(18.0, pill_h * 0.68))
-    cell_h = max(13.0, pill_h - 6.0)
+    cell_h = max(12.0, pill_h - 5.0)
     cell_gap = 3.0
     cells_total_w = len(SUBDIVISION_PIPS) * cell_w + (len(SUBDIVISION_PIPS) - 1) * cell_gap
 
@@ -442,16 +386,16 @@ def _draw_top_hud(
     header_h: float,
     snapshot: PianoStateSnapshot,
 ) -> None:
-    """Render hand color legend, 16th-note grid indicator, 10 finger badges, techniques, and pedals."""
+    """Render voice color legend, 16th-note grid indicator, voice polyphony pills, and pedals."""
     cy = header_h * 0.52
-    font_sz = max(9.0, min(11.5, header_h * 0.30))
+    font_sz = max(9.0, min(11.2, header_h * 0.31))
 
-    # Left side: Hand + Pedal color legend (compact when width is tight)
+    # Left side: Voice + Pedal color legend
     x = 14.0
     compact_legend = width < 960.0
     legend_items = [
-        (LH_LIGHT, False, "LH" if compact_legend else "Left Hand (LH)"),
-        (RH_LIGHT, False, "RH" if compact_legend else "Right Hand (RH)"),
+        (V1_LIGHT, False, "V1" if compact_legend else "V1 Upper"),
+        (V2_LIGHT, False, "V2" if compact_legend else "V2 Lower"),
         (SUSTAIN_TEAL, True, "Sustain" if compact_legend else "Pedal Sustain"),
     ]
     ctx.save()
@@ -477,9 +421,9 @@ def _draw_top_hud(
         x += ext.width + (10.0 if compact_legend else 14.0)
     ctx.restore()
 
-    # Right side: Pedal badges + RH (1-2-3-4-5) + LH (5-4-3-2-1) finger & technique pills
+    # Right side: Pedal badges + V2 / V1 voice polyphony pills
     pedals = snapshot.pedals or PedalState()
-    pill_h = min(26.0, max(20.0, header_h - 8.0))
+    pill_h = min(24.0, max(19.0, header_h - 8.0))
     pill_y = cy - pill_h / 2.0
     right_x = width - 14.0
     min_left_x = x + 6.0
@@ -499,7 +443,7 @@ def _draw_top_hud(
         ),
     ]
 
-    badge_font = max(8.5, min(10.5, font_sz - 0.5))
+    badge_font = max(8.2, min(10.2, font_sz - 0.5))
     ctx.save()
     ctx.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
     ctx.set_font_size(badge_font)
@@ -534,46 +478,32 @@ def _draw_top_hud(
             txt_color,
             bold=True,
         )
-        right_x -= 8.0
+        right_x -= 6.0
     ctx.restore()
 
-    lh_held, rh_held = _collect_held_fingers(snapshot)
-    lh_tech = str(getattr(snapshot, "lh_technique", "idle") or "idle")
-    rh_tech = str(getattr(snapshot, "rh_technique", "idle") or "idle")
-
-    # Draw RH first (rightmost hand pill), then LH to its left so LH sits left of RH
-    right_x = _draw_hand_finger_pill(
+    v1_count, v1_max, v2_count, v2_max = _voice_counts_from_snapshot(snapshot)
+    right_x = _draw_voice_polyphony_pill(
         ctx=ctx,
         right_x=right_x,
         min_left_x=min_left_x,
         cy=cy,
         pill_h=pill_h,
-        hand_label="RH",
-        finger_order=(1, 2, 3, 4, 5),
-        held_fingers=rh_held,
-        technique=rh_tech,
-        light_rgb=RH_LIGHT,
-        dark_rgb=RH_DARK,
-        border_rgb=RH_BORDER,
-        bg_rgb=(0.20, 0.11, 0.06),
+        voice="V2",
+        active_count=v2_count,
+        max_notes=v2_max,
     )
-    pills_left_edge = _draw_hand_finger_pill(
+    pills_left_edge = _draw_voice_polyphony_pill(
         ctx=ctx,
         right_x=right_x,
         min_left_x=min_left_x,
         cy=cy,
         pill_h=pill_h,
-        hand_label="LH",
-        finger_order=(5, 4, 3, 2, 1),
-        held_fingers=lh_held,
-        technique=lh_tech,
-        light_rgb=LH_LIGHT,
-        dark_rgb=LH_DARK,
-        border_rgb=LH_BORDER,
-        bg_rgb=(0.07, 0.13, 0.25),
+        voice="V1",
+        active_count=v1_count,
+        max_notes=v1_max,
     )
 
-    # Center 16th-note (1 e & a) subdivision indicator cleanly between legend and LH pill
+    # Center 16th-note (1 e & a) subdivision indicator cleanly between legend and voice pills
     _draw_subdivision_grid_pill(
         ctx=ctx,
         left_edge=min_left_x,
@@ -590,7 +520,7 @@ def render_piano(
     height: float,
     snapshot: Optional[PianoStateSnapshot] = None,
 ) -> None:
-    """Render a full 88-key piano (A0..C8), active hands, finger numbers, and pedals."""
+    """Render a full 88-key piano (A0..C8), active V1/V2 voices, note names, and pedals."""
     if width <= 0 or height <= 0:
         return
 
@@ -602,11 +532,11 @@ def render_piano(
     ctx.rectangle(0.0, 0.0, width, height)
     ctx.fill()
 
-    header_h = min(44.0, max(30.0, height * 0.16))
+    header_h = min(38.0, max(28.0, height * 0.15))
     _draw_top_hud(ctx, width, header_h, snapshot)
 
     pad_x = 12.0
-    pad_bottom = max(16.0, min(22.0, height * 0.08))
+    pad_bottom = max(16.0, min(22.0, height * 0.085))
     kb_x = pad_x
     kb_y = header_h + 2.0
     kb_w = max(120.0, width - 2.0 * pad_x)
@@ -655,15 +585,11 @@ def render_piano(
         _rounded_bottom_rect(ctx, kx + 0.35, keys_y, white_w - 0.7, keys_h, white_radius)
 
         if is_struck and note is not None:
+            light_rgb, dark_rgb, _border_rgb, _bg_rgb = _voice_palette(getattr(note, "voice", "V1"))
             grad = cairo.LinearGradient(0.0, keys_y, 0.0, keys_y + keys_h)
-            if note.hand == "LH":
-                grad.add_color_stop_rgb(0.0, *LH_DARK)
-                grad.add_color_stop_rgb(0.25, *LH_LIGHT)
-                grad.add_color_stop_rgb(1.0, *LH_DARK)
-            else:
-                grad.add_color_stop_rgb(0.0, *RH_DARK)
-                grad.add_color_stop_rgb(0.25, *RH_LIGHT)
-                grad.add_color_stop_rgb(1.0, *RH_DARK)
+            grad.add_color_stop_rgb(0.0, *dark_rgb)
+            grad.add_color_stop_rgb(0.25, *light_rgb)
+            grad.add_color_stop_rgb(1.0, *dark_rgb)
             ctx.set_source(grad)
             ctx.fill_preserve()
             ctx.set_source_rgb(0.08, 0.10, 0.15)
@@ -687,7 +613,6 @@ def render_piano(
             ctx.stroke()
 
             if is_sustained:
-                # Subtle teal glow outline for pedal-sustained keys
                 _rounded_bottom_rect(
                     ctx,
                     kx + 1.5,
@@ -705,7 +630,7 @@ def render_piano(
 
         # Middle C (C4, MIDI 60) marker
         if midi == 60:
-            marker_cy = keys_y + keys_h - (36.0 if note is not None else 12.0)
+            marker_cy = keys_y + keys_h - (28.0 if note is not None else 12.0)
             ctx.save()
             ctx.arc(kx + white_w * 0.5, marker_cy, min(3.2, white_w * 0.16), 0.0, 2.0 * math.pi)
             ctx.set_source_rgb(0.96, 0.62, 0.04)
@@ -722,40 +647,20 @@ def render_piano(
                     bold=True,
                 )
 
-        # Active label (finger number + note name) on white key
+        # Clean note-name label on active white key (no finger numbers)
         if note is not None:
             label_name = note.note_name or midi_to_note_name(midi)
             cx = kx + white_w * 0.5
             fg = (1.0, 1.0, 1.0) if is_struck else SUSTAIN_TEAL_DARK
-            if is_struck:
-                _draw_centered_text(
-                    ctx,
-                    str(note.finger),
-                    cx,
-                    keys_y + keys_h - 22.0,
-                    max(9.0, min(13.0, white_w * 0.54)),
-                    fg,
-                    bold=True,
-                )
-                _draw_centered_text(
-                    ctx,
-                    label_name,
-                    cx,
-                    keys_y + keys_h - 9.0,
-                    max(7.0, min(9.0, white_w * 0.36)),
-                    (0.95, 0.97, 1.0),
-                    bold=False,
-                )
-            else:
-                _draw_centered_text(
-                    ctx,
-                    label_name,
-                    cx,
-                    keys_y + keys_h - 10.0,
-                    max(7.0, min(9.0, white_w * 0.35)),
-                    fg,
-                    bold=True,
-                )
+            _draw_centered_text(
+                ctx,
+                label_name,
+                cx,
+                keys_y + keys_h - 12.0,
+                max(7.2, min(9.8, white_w * 0.40)),
+                fg,
+                bold=True,
+            )
 
         # Bottom octave reference labels along chassis bottom
         if midi == MIDI_MIN or midi % 12 == 0:
@@ -786,17 +691,11 @@ def render_piano(
         _rounded_bottom_rect(ctx, bx, keys_y, black_w, black_h, black_radius)
 
         if is_struck and note is not None:
+            light_rgb, dark_rgb, border, _bg_rgb = _voice_palette(getattr(note, "voice", "V1"))
             grad = cairo.LinearGradient(0.0, keys_y, 0.0, keys_y + black_h)
-            if note.hand == "LH":
-                grad.add_color_stop_rgb(0.0, *LH_DARK)
-                grad.add_color_stop_rgb(0.75, *LH_LIGHT)
-                grad.add_color_stop_rgb(1.0, *LH_DARK)
-                border = LH_BORDER
-            else:
-                grad.add_color_stop_rgb(0.0, *RH_DARK)
-                grad.add_color_stop_rgb(0.75, *RH_LIGHT)
-                grad.add_color_stop_rgb(1.0, *RH_DARK)
-                border = RH_BORDER
+            grad.add_color_stop_rgb(0.0, *dark_rgb)
+            grad.add_color_stop_rgb(0.75, *light_rgb)
+            grad.add_color_stop_rgb(1.0, *dark_rgb)
             ctx.set_source(grad)
             ctx.fill_preserve()
             ctx.set_source_rgb(*border)
@@ -841,45 +740,26 @@ def render_piano(
                 ctx.line_to(bx + black_w - 2.0, keys_y + black_h - 4.0)
                 ctx.stroke()
 
-        # Labels on active black keys
+        # Clean note name ONLY on active black keys (no finger numbers)
         if note is not None:
             cx = bx + black_w * 0.5
-            short_name = (note.note_name or midi_to_note_name(midi))
+            short_name = note.note_name or midi_to_note_name(midi)
             if len(short_name) > 2 and black_w < 17.0:
                 short_name = short_name[:-1]
-            if is_struck:
-                _draw_centered_text(
-                    ctx,
-                    str(note.finger),
-                    cx,
-                    keys_y + black_h - 11.0,
-                    max(8.0, min(11.0, black_w * 0.65)),
-                    (1.0, 1.0, 1.0),
-                    bold=True,
-                )
-                _draw_centered_text(
-                    ctx,
-                    short_name,
-                    cx,
-                    keys_y + black_h - 23.0,
-                    max(6.5, min(8.2, black_w * 0.52)),
-                    (0.95, 0.97, 1.0),
-                    bold=False,
-                )
-            else:
-                _draw_centered_text(
-                    ctx,
-                    short_name,
-                    cx,
-                    keys_y + black_h - 11.0,
-                    max(6.5, min(8.2, black_w * 0.52)),
-                    (0.60, 0.96, 0.89),
-                    bold=True,
-                )
+            fg = (1.0, 1.0, 1.0) if is_struck else (0.60, 0.96, 0.89)
+            _draw_centered_text(
+                ctx,
+                short_name,
+                cx,
+                keys_y + black_h - 11.0,
+                max(6.8, min(8.6, black_w * 0.55)),
+                fg,
+                bold=True,
+            )
 
 
 def render_piano_to_surface(
-    snapshot: PianoStateSnapshot,
+    snapshot: Optional[PianoStateSnapshot],
     width: int = 1280,
     height: int = 280,
 ) -> cairo.ImageSurface:
@@ -899,7 +779,7 @@ class PianoCanvas(Gtk.DrawingArea):
         self._snapshot: PianoStateSnapshot = snapshot or PianoStateSnapshot(status="idle")
         self.set_hexpand(True)
         self.set_vexpand(False)
-        self.set_content_height(270)
+        self.set_content_height(225)
         self.set_content_width(960)
         self.set_draw_func(self._on_draw)
 

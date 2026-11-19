@@ -1,7 +1,7 @@
 """Standard ABC 2.1 notation encoder for the 16th-note piano composition engine.
 
 Uses only the Python standard library and targets ``L:1/16`` unit length with
-two grand-staff voices (``V:1`` RH and ``V:2`` LH).
+two grand-staff voices (``V:1`` and ``V:2``).
 """
 
 from __future__ import annotations
@@ -374,18 +374,25 @@ def format_abc_event(
 
 
 def format_candidate_abc_snippet(
-    lh_notes: list[dict[str, Any]],
-    rh_notes: list[dict[str, Any]],
+    v1_notes: list[dict[str, Any]] | None = None,
+    v2_notes: list[dict[str, Any]] | None = None,
     key_signature: str = "C major",
-    lh_clef: str = "Bass",
-    rh_clef: str = "Treble",
+    v1_clef: str = "Treble",
+    v2_clef: str = "Bass",
     pedals: dict[str, bool] | None = None,
+    *,
+    rh_notes: list[dict[str, Any]] | None = None,
+    lh_notes: list[dict[str, Any]] | None = None,
+    rh_clef: str | None = None,
+    lh_clef: str | None = None,
 ) -> str:
-    """Format a concise two-voice ABC preview of a proposed tick for Super-Positioning."""
-    del lh_clef, rh_clef  # Preserved in signature for caller symmetry
-    rh_abc = format_abc_event(rh_notes, key_signature=key_signature)
-    lh_abc = format_abc_event(lh_notes, key_signature=key_signature)
-    snippet = f"V:1(RH): {rh_abc} | V:2(LH): {lh_abc}"
+    """Format a concise two-voice ABC preview of a proposed tick/bar for Super-Positioning."""
+    del v1_clef, v2_clef, rh_clef, lh_clef  # Preserved in signature for caller symmetry
+    resolved_v1 = v1_notes if v1_notes is not None else (rh_notes or [])
+    resolved_v2 = v2_notes if v2_notes is not None else (lh_notes or [])
+    v1_abc = format_abc_event(resolved_v1, key_signature=key_signature)
+    v2_abc = format_abc_event(resolved_v2, key_signature=key_signature)
+    snippet = f"V:1: {v1_abc} | V:2: {v2_abc}"
 
     if pedals is not None:
         sustain = (
@@ -470,7 +477,7 @@ def _render_single_bar_voice(
 ) -> str:
     """Render one bar of one voice into ABC tokens whose durations sum to ``bar_len``.
 
-    Uses ABC 2.1 ``&`` voice overlays only when independent fingers overlap
+    Uses ABC 2.1 ``&`` voice overlays only when independent lines overlap
     mid-hold, keeping simple sequential bars free of overlays.
     """
     # Each lane is (free_at, list of (start_tick, advance_dur, list[_BarNote]))
@@ -555,11 +562,12 @@ def _render_single_bar_voice(
 
 def _render_voice_bars(
     chunks: list[list[dict[str, Any]]],
-    hand_key: str,
+    voice_key: str,
+    fallback_key: str,
     key_signature: str,
     key_acc_map: dict[str, int],
 ) -> list[str]:
-    """Render all measure chunks for one hand, carrying cross-bar ties cleanly."""
+    """Render all measure chunks for one voice, carrying cross-bar ties cleanly."""
     bars: list[str] = []
     # Pending ties carried from the previous contiguous measure: (letter, acc, octave, midi, remaining_units, artic)
     carried: list[tuple[str, int, int, int, int, str]] = []
@@ -581,7 +589,11 @@ def _render_voice_bars(
 
         # Place newly struck notes in this bar
         for t, tick in enumerate(chunk):
-            raw_notes = tick.get(hand_key) or []
+            raw_notes = (
+                tick[voice_key]
+                if voice_key in tick and tick[voice_key] is not None
+                else tick.get(fallback_key)
+            ) or []
             remaining_in_bar = bar_len - t
             for note in raw_notes:
                 letter, acc, octv, midi, units, artic = _extract_note_info(
@@ -611,16 +623,16 @@ def _render_section_lines(
     if not ticks:
         return []
     chunks = _split_into_measure_chunks(ticks, units_per_measure)
-    rh_bars = _render_voice_bars(chunks, "rh_notes", key_signature, key_acc_map)
-    lh_bars = _render_voice_bars(chunks, "lh_notes", key_signature, key_acc_map)
+    v1_bars = _render_voice_bars(chunks, "v1_notes", "rh_notes", key_signature, key_acc_map)
+    v2_bars = _render_voice_bars(chunks, "v2_notes", "lh_notes", key_signature, key_acc_map)
 
     lines: list[str] = []
     for start in range(0, len(chunks), bars_per_system):
         end = start + bars_per_system
-        rh_sys = " | ".join(rh_bars[start:end]) + " |"
-        lh_sys = " | ".join(lh_bars[start:end]) + " |"
-        lines.append(f"[V:1] {rh_sys}")
-        lines.append(f"[V:2] {lh_sys}")
+        v1_sys = " | ".join(v1_bars[start:end]) + " |"
+        v2_sys = " | ".join(v2_bars[start:end]) + " |"
+        lines.append(f"[V:1] {v1_sys}")
+        lines.append(f"[V:2] {v2_sys}")
     return lines
 
 
@@ -632,8 +644,10 @@ def _build_header_lines(header: dict[str, Any]) -> list[str]:
         bpm = int(round(float(bpm_val)))
     except (TypeError, ValueError):
         bpm = 0
-    rh_clef = _normalize_clef(header.get("rh_clef"), "treble")
-    lh_clef = _normalize_clef(header.get("lh_clef"), "bass")
+    raw_v1_clef = header.get("v1_clef") if header.get("v1_clef") is not None else header.get("rh_clef")
+    raw_v2_clef = header.get("v2_clef") if header.get("v2_clef") is not None else header.get("lh_clef")
+    v1_clef = _normalize_clef(raw_v1_clef, "treble")
+    v2_clef = _normalize_clef(raw_v2_clef, "bass")
     musical_style = str(header.get("musical_style") or "").strip()
 
     lines = ["X:1"]
@@ -644,8 +658,8 @@ def _build_header_lines(header: dict[str, Any]) -> list[str]:
     if bpm > 0:
         lines.append(f"Q:1/4={bpm}")
     lines.append(f"K:{key_signature_to_abc(key_sig)}")
-    lines.append(f'V:1 clef={rh_clef} name="RH"')
-    lines.append(f'V:2 clef={lh_clef} name="LH"')
+    lines.append(f'V:1 clef={v1_clef} name="V1"')
+    lines.append(f'V:2 clef={v2_clef} name="V2"')
     return lines
 
 

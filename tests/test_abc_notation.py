@@ -243,34 +243,42 @@ class TestAbcNotation(unittest.TestCase):
 
     def test_format_candidate_abc_snippet(self) -> None:
         snippet = format_candidate_abc_snippet(
-            lh_notes=[
-                {"note_name": "C2", "duration_beats": 2.0},
-                {"note_name": "G2", "duration_beats": 2.0},
-            ],
-            rh_notes=[
+            v1_notes=[
                 {"note_name": "C4", "duration_beats": 1.0},
                 {"note_name": "E4", "duration_beats": 1.0},
                 {"note_name": "G4", "duration_beats": 1.0},
             ],
+            v2_notes=[
+                {"note_name": "C2", "duration_beats": 2.0},
+                {"note_name": "G2", "duration_beats": 2.0},
+            ],
             key_signature="C major",
             pedals={"sustain": True, "soft": False},
         )
-        self.assertEqual(snippet, "V:1(RH): [CEG]4 | V:2(LH): [C,,G,,]8 | Ped.")
+        self.assertEqual(snippet, "V:1: [CEG]4 | V:2: [C,,G,,]8 | Ped.")
 
         no_ped = format_candidate_abc_snippet(
-            lh_notes=[],
-            rh_notes=[{"note_name": "D4", "duration_beats": 0.5}],
+            v1_notes=[{"note_name": "D4", "duration_beats": 0.5}],
+            v2_notes=[],
             pedals={"sustain": False, "soft": False},
         )
-        self.assertEqual(no_ped, "V:1(RH): D2 | V:2(LH): z")
+        self.assertEqual(no_ped, "V:1: D2 | V:2: z")
+
+        # Optional rh_notes/lh_notes fallback aliases still work
+        alias_snippet = format_candidate_abc_snippet(
+            lh_notes=[{"note_name": "C3", "duration_beats": 1.0}],
+            rh_notes=[{"note_name": "E4", "duration_beats": 1.0}],
+            pedals={"sustain": False, "soft": True},
+        )
+        self.assertEqual(alias_snippet, "V:1: E4 | V:2: C,4 | una corda")
 
     def test_render_abc_score_empty_and_headers(self) -> None:
         header = {
             "key_signature": "G major",
             "time_signature": "3/4",
             "bpm": 120,
-            "rh_clef": "Treble",
-            "lh_clef": "Bass",
+            "v1_clef": "Treble",
+            "v2_clef": "Bass",
             "musical_style": "classical_lyrical",
         }
         empty = render_abc_score(header, [])
@@ -283,8 +291,15 @@ class TestAbcNotation(unittest.TestCase):
         self.assertIn("L:1/16", empty["abc"])
         self.assertIn("Q:1/4=120", empty["abc"])
         self.assertIn("K:G", empty["abc"])
-        self.assertIn('V:1 clef=treble name="RH"', empty["abc"])
-        self.assertIn('V:2 clef=bass name="LH"', empty["abc"])
+        self.assertIn('V:1 clef=treble name="V1"', empty["abc"])
+        self.assertIn('V:2 clef=bass name="V2"', empty["abc"])
+
+        # Fallback rh_clef / lh_clef in header
+        fallback_clef = render_abc_score(
+            {"key_signature": "C major", "rh_clef": "Bass", "lh_clef": "Treble"}, []
+        )
+        self.assertIn('V:1 clef=bass name="V1"', fallback_clef["abc"])
+        self.assertIn('V:2 clef=treble name="V2"', fallback_clef["abc"])
 
         # bpm == 0 omits Q:
         no_bpm = render_abc_score({"key_signature": "C major", "bpm": 0}, [])
@@ -465,11 +480,51 @@ class TestAbcNotation(unittest.TestCase):
         for lane in bar_asc.split("&"):
             self.assertEqual(_abc_lane_duration(lane), 16)
 
+    def test_render_abc_score_v1_v2_notes_and_dotted_durations(self) -> None:
+        self.assertEqual(duration_beats_to_abc_units(1.5), 6)   # dotted_quarter
+        self.assertEqual(duration_beats_to_abc_units(3.0), 12)  # dotted_half
+
+        ticks = [
+            {
+                "measure": 1,
+                "beat": 1.0 + (t // 4) + (t % 4) * 0.25,
+                "subdivision_index": t % 4,
+                "v1_notes": (
+                    [{"note_name": "E4", "duration_beats": 1.5}]
+                    if t == 0
+                    else (
+                        [{"note_name": "G4", "duration_beats": 2.5}]
+                        if t == 6
+                        else []
+                    )
+                ),
+                "v2_notes": (
+                    [{"note_name": "C3", "duration_beats": 3.0}]
+                    if t == 0
+                    else []
+                ),
+            }
+            for t in range(16)
+        ]
+        res = render_abc_score(
+            {"key_signature": "C major", "time_signature": "4/4", "bpm": 100, "v1_clef": "Treble", "v2_clef": "Bass"},
+            ticks,
+        )
+        abc = res["abc"]
+        self.assertIn('V:1 clef=treble name="V1"', abc)
+        self.assertIn('V:2 clef=bass name="V2"', abc)
+        v1_line = next(l for l in abc.splitlines() if l.startswith("[V:1] "))
+        v2_line = next(l for l in abc.splitlines() if l.startswith("[V:2] "))
+        self.assertIn("E6 G10", v1_line)
+        self.assertIn("C,12 z4", v2_line)
+        self.assertEqual(_abc_lane_duration(v1_line[6:].rstrip(" |")), 16)
+        self.assertEqual(_abc_lane_duration(v2_line[6:].rstrip(" |")), 16)
+
     def test_main_headless_prints_and_exports_abc_score(self) -> None:
         import main as app_main
         from piano_demo.models import PianoStateSnapshot
 
-        fake_abc = "X:1\nM:4/4\nL:1/16\nK:C\nV:1 clef=treble name=\"RH\"\nV:2 clef=bass name=\"LH\"\n[V:1] C4 |\n[V:2] C,,4 |"
+        fake_abc = "X:1\nM:4/4\nL:1/16\nK:C\nV:1 clef=treble name=\"V1\"\nV:2 clef=bass name=\"V2\"\n[V:1] C4 |\n[V:2] C,,4 |"
 
         class _FakeEngine:
             def __init__(self, **kwargs: object) -> None:

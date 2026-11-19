@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""CLI and GTK4 application entrypoint for the Human Pianist Decision Tree demo."""
+"""CLI and GTK4 application entrypoint for the Real-Time Piano Composition Studio."""
 
 from __future__ import annotations
 
@@ -17,8 +17,10 @@ from piano_demo.decision_tree import PianoDecisionEngine
 from piano_demo.models import (
     ActiveNote,
     DecisionTraceEntry,
+    MAX_NOTES_PER_VOICE,
     PedalState,
     PianoStateSnapshot,
+    ScrollNote,
 )
 
 SYSTEM_PYTHON = "/usr/bin/python3"
@@ -48,97 +50,82 @@ def _make_dataclass_compat(cls: Any, **kwargs: Any) -> Any:
 
 
 def build_sample_preview_snapshot() -> PianoStateSnapshot:
-    """Create a rich multi-hand, multi-finger + sustain-pedal snapshot for preview rendering."""
+    """Create a rich two-voice composition + scroll + sustain-pedal snapshot for preview rendering."""
     notes = [
         ActiveNote(
             midi=36,
             note_name="C2",
-            hand="LH",
-            finger=5,
+            voice="V2",
             duration_beats=2.0,
             remaining_beats=0.5,
             velocity=72,
             articulation="legato",
             sustained_by_pedal=True,
         ),
-        _make_dataclass_compat(
-            ActiveNote,
+        ActiveNote(
             midi=45,
             note_name="A2",
-            hand="LH",
-            finger=5,
+            voice="V2",
             duration_beats=1.0,
             remaining_beats=1.0,
             velocity=84,
             articulation="legato",
             onset_offset_sec=0.0,
         ),
-        _make_dataclass_compat(
-            ActiveNote,
+        ActiveNote(
             midi=52,
             note_name="E3",
-            hand="LH",
-            finger=2,
+            voice="V2",
             duration_beats=1.0,
             remaining_beats=1.0,
             velocity=82,
             articulation="legato",
             onset_offset_sec=0.035,
         ),
-        _make_dataclass_compat(
-            ActiveNote,
+        ActiveNote(
             midi=57,
             note_name="A3",
-            hand="LH",
-            finger=1,
+            voice="V2",
             duration_beats=1.0,
             remaining_beats=1.0,
             velocity=80,
             articulation="legato",
             onset_offset_sec=0.070,
         ),
-        _make_dataclass_compat(
-            ActiveNote,
+        ActiveNote(
             midi=64,
             note_name="E4",
-            hand="RH",
-            finger=1,
+            voice="V1",
             duration_beats=1.0,
             remaining_beats=1.0,
             velocity=90,
             articulation="tenuto",
             onset_offset_sec=0.0,
         ),
-        _make_dataclass_compat(
-            ActiveNote,
+        ActiveNote(
             midi=68,
             note_name="G#4",
-            hand="RH",
-            finger=2,
+            voice="V1",
             duration_beats=0.5,
             remaining_beats=0.5,
             velocity=88,
             articulation="legato",
             onset_offset_sec=0.0,
         ),
-        _make_dataclass_compat(
-            ActiveNote,
+        ActiveNote(
             midi=72,
             note_name="C5",
-            hand="RH",
-            finger=4,
+            voice="V1",
             duration_beats=0.5,
             remaining_beats=0.5,
             velocity=94,
             articulation="accent",
             onset_offset_sec=0.0,
         ),
-        _make_dataclass_compat(
-            ActiveNote,
+        ActiveNote(
             midi=76,
             note_name="E5",
-            hand="RH",
-            finger=5,
+            voice="V1",
             duration_beats=0.25,
             remaining_beats=0.25,
             velocity=96,
@@ -146,6 +133,48 @@ def build_sample_preview_snapshot() -> PianoStateSnapshot:
             onset_offset_sec=0.0,
         ),
     ]
+
+    scroll_notes = [
+        # Measure 1 (past)
+        ScrollNote(start_tick=0, duration_ticks=8, midi=45, note_name="A2", voice="V2", measure=1),
+        ScrollNote(start_tick=0, duration_ticks=8, midi=52, note_name="E3", voice="V2", measure=1),
+        ScrollNote(start_tick=0, duration_ticks=4, midi=69, note_name="A4", voice="V1", measure=1),
+        ScrollNote(start_tick=4, duration_ticks=4, midi=72, note_name="C5", voice="V1", measure=1),
+        ScrollNote(start_tick=8, duration_ticks=8, midi=40, note_name="E2", voice="V2", measure=1),
+        ScrollNote(start_tick=8, duration_ticks=4, midi=71, note_name="B4", voice="V1", measure=1),
+        ScrollNote(start_tick=12, duration_ticks=4, midi=68, note_name="G#4", voice="V1", measure=1),
+        # Measure 2 (active at playhead_tick=18 + upcoming buffered)
+        ScrollNote(start_tick=16, duration_ticks=4, midi=45, note_name="A2", voice="V2", measure=2, rolled=True),
+        ScrollNote(start_tick=16, duration_ticks=4, midi=52, note_name="E3", voice="V2", measure=2, rolled=True),
+        ScrollNote(start_tick=16, duration_ticks=4, midi=57, note_name="A3", voice="V2", measure=2, rolled=True),
+        ScrollNote(start_tick=16, duration_ticks=4, midi=64, note_name="E4", voice="V1", measure=2),
+        ScrollNote(start_tick=16, duration_ticks=4, midi=72, note_name="C5", voice="V1", measure=2),
+        ScrollNote(start_tick=16, duration_ticks=4, midi=76, note_name="E5", voice="V1", measure=2),
+        # Upcoming lookahead buffered notes (start_tick > 18)
+        ScrollNote(start_tick=20, duration_ticks=4, midi=74, note_name="D5", voice="V1", measure=2),
+        ScrollNote(start_tick=24, duration_ticks=8, midi=50, note_name="D3", voice="V2", measure=2),
+        ScrollNote(start_tick=24, duration_ticks=4, midi=72, note_name="C5", voice="V1", measure=2),
+        ScrollNote(start_tick=28, duration_ticks=4, midi=69, note_name="A4", voice="V1", measure=2),
+        # Measure 3 (buffered)
+        ScrollNote(start_tick=32, duration_ticks=8, midi=40, note_name="E2", voice="V2", measure=3),
+        ScrollNote(start_tick=32, duration_ticks=8, midi=56, note_name="G#3", voice="V2", measure=3),
+        ScrollNote(start_tick=32, duration_ticks=6, midi=71, note_name="B4", voice="V1", measure=3),
+        ScrollNote(start_tick=38, duration_ticks=2, midi=69, note_name="A4", voice="V1", measure=3),
+    ]
+
+    abc_score = (
+        "X:1\n"
+        "T:Preview Etude in A Minor\n"
+        "M:4/4\n"
+        "L:1/16\n"
+        "Q:1/4=100\n"
+        "K:Am\n"
+        "V:1 clef=treble name=\"V1\"\n"
+        "V:2 clef=bass name=\"V2\"\n"
+        "[V:1] A4 c4 B4 ^G4 | [E4c4e4] d4 c4 A4 |\n"
+        "[V:2] [A,,8E,8] [E,,8B,,8] | [A,,4E,4A,4] z4 D,8 |\n"
+    )
+
     return _make_dataclass_compat(
         PianoStateSnapshot,
         status="playing",
@@ -156,23 +185,47 @@ def build_sample_preview_snapshot() -> PianoStateSnapshot:
         beat=1.5,
         subdivision_index=2,
         subdivision_label="1&",
+        playhead_tick=18,
         active_notes=notes,
+        scroll_notes=scroll_notes,
+        abc_score=abc_score,
         pedals=PedalState(sustain=True, soft=False),
-        lh_free_fingers=2,
-        rh_free_fingers=1,
-        lh_technique="chord_roll",
-        rh_technique="independent_fingers",
-        current_stage="Strike & Polyphony",
+        v1_active_count=4,
+        v2_active_count=3,
+        v1_max_notes=MAX_NOTES_PER_VOICE,
+        v2_max_notes=MAX_NOTES_PER_VOICE,
+        v1_clef="Treble",
+        v2_clef="Bass",
+        v1_style="chord_block",
+        v2_style="chord_roll",
+        queued_events=14,
+        prebuffer_target=8,
+        current_stage="Playback",
+        superposition_score=0.93,
     )
 
 
-def render_preview_png(output_path: Path | str, width: int = 1280, height: int = 280) -> Path:
-    """Render a sample 88-key preview PNG to disk."""
-    from piano_demo.piano_canvas import render_piano_to_surface
+def render_preview_png(output_path: Path | str, width: int = 1280, height: int = 440) -> Path:
+    """Render combined Live Composition Scroll (top) and 88-Key Piano (bottom) PNG to disk."""
+    import cairo
+    from piano_demo.composition_scroll import render_composition_scroll
+    from piano_demo.piano_canvas import render_piano
 
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
-    surface = render_piano_to_surface(build_sample_preview_snapshot(), width=width, height=height)
+    snap = build_sample_preview_snapshot()
+
+    scroll_h = max(1, round(height * (160.0 / 440.0)))
+    piano_h = max(1, height - scroll_h)
+
+    surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, width, height)
+    ctx = cairo.Context(surface)
+    render_composition_scroll(ctx, float(width), float(scroll_h), snap)
+    ctx.save()
+    ctx.translate(0.0, float(scroll_h))
+    render_piano(ctx, float(width), float(piano_h), snap)
+    ctx.restore()
+    surface.flush()
     surface.write_to_png(str(out))
     return out
 
@@ -202,12 +255,12 @@ def run_headless(
 
     def _on_state(snap: PianoStateSnapshot) -> None:
         nonlocal last_buffer_progress
-        rh_clef = str(getattr(snap, "rh_clef", "Treble") or "Treble")
-        lh_clef = str(getattr(snap, "lh_clef", "Bass") or "Bass")
+        v1_clef = str(getattr(snap, "v1_clef", "Treble") or "Treble")
+        v2_clef = str(getattr(snap, "v2_clef", "Bass") or "Bass")
         raw_queued = getattr(snap, "queued_events", 0)
         queued = 0 if raw_queued is None else int(raw_queued)
-        raw_target = getattr(snap, "prebuffer_target", 3)
-        target = 3 if raw_target is None else int(raw_target)
+        raw_target = getattr(snap, "prebuffer_target", 8)
+        target = 8 if raw_target is None else int(raw_target)
 
         if snap.status == "buffering":
             progress = (queued, target)
@@ -215,12 +268,12 @@ def run_headless(
                 last_buffer_progress = progress
                 print(
                     f"[Buffering {queued}/{target} | "
-                    f"Clefs=RH:{rh_clef}/LH:{lh_clef} | Queue={queued}]"
+                    f"Clefs=V1:{v1_clef}/V2:{v2_clef} | Queue={queued}]"
                 )
         elif snap.status == "playing":
             last_buffer_progress = None
-            lh_tech = str(getattr(snap, "lh_technique", "idle") or "idle")
-            rh_tech = str(getattr(snap, "rh_technique", "idle") or "idle")
+            v1_style = str(getattr(snap, "v1_style", "idle") or "idle")
+            v2_style = str(getattr(snap, "v2_style", "idle") or "idle")
             sub_label = str(getattr(snap, "subdivision_label", "") or "").strip()
             pos_str = f"M{snap.measure} {sub_label}" if sub_label else f"M{snap.measure} B{snap.beat:.1f}"
             raw_score = getattr(snap, "superposition_score", 0.0)
@@ -233,7 +286,7 @@ def run_headless(
             retries = 0 if raw_retries is None else int(raw_retries)
             retries_str = f" | Retries={retries}" if retries > 0 else ""
             chord = ", ".join(
-                f"{n.note_name}({n.hand}:f{n.finger})"
+                f"{n.note_name}({getattr(n, 'voice', 'V1')})"
                 + ("*" if n.sustained_by_pedal else "")
                 for n in snap.active_notes
             ) or "(rest)"
@@ -241,8 +294,8 @@ def run_headless(
             print(
                 f"[State {pos_str} | {snap.key_signature} "
                 f"{snap.time_signature} @ {bpm_str} | "
-                f"Clefs=RH:{rh_clef}/LH:{lh_clef} | Queue={queued} | "
-                f"LH={lh_tech} RH={rh_tech}{fit_str}{tension_str}{retries_str} | "
+                f"Clefs=V1:{v1_clef}/V2:{v2_clef} | Queue={queued} | "
+                f"V1={v1_style} V2={v2_style}{fit_str}{tension_str}{retries_str} | "
                 f"Sustain={'ON' if snap.pedals.sustain else 'OFF'} "
                 f"Soft={'ON' if snap.pedals.soft else 'OFF'}] {chord}"
             )
@@ -274,7 +327,7 @@ def run_headless(
 
 
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Human Pianist Decision Tree Live Studio")
+    parser = argparse.ArgumentParser(description="Real-Time Piano Composition Studio")
     parser.add_argument(
         "--config",
         type=str,
@@ -291,7 +344,7 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
         "--render-preview",
         type=str,
         default=None,
-        help="Render a sample 88-key piano state PNG to the given path and exit.",
+        help="Render a combined Composition Scroll + 88-key piano PNG to the given path and exit.",
     )
     parser.add_argument(
         "--export-abc",

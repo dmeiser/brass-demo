@@ -19,8 +19,7 @@ def _make_note(midi: int, onset_offset_sec: float = 0.0, duration_beats: float =
     note = ActiveNote(
         midi=midi,
         note_name=midi_to_note_name(midi),
-        hand="RH",
-        finger=1,
+        voice="V1",
         duration_beats=duration_beats,
         remaining_beats=duration_beats,
         velocity=100,
@@ -373,8 +372,8 @@ class TestAudioThreadSafety(unittest.TestCase):
 class TestStaggeredChordRollSynthesis(unittest.TestCase):
     def test_zero_onset_backward_compatible(self) -> None:
         plain = [
-            ActiveNote(60, "C4", "RH", 1, 1.0, 1.0, 100, "legato"),
-            ActiveNote(64, "E4", "RH", 3, 1.0, 1.0, 100, "legato"),
+            ActiveNote(60, "C4", "V1", 1.0, 1.0, 100, "legato"),
+            ActiveNote(64, "E4", "V1", 1.0, 1.0, 100, "legato"),
         ]
         with_zero = [
             _make_note(60, onset_offset_sec=0.0),

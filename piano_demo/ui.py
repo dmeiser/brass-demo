@@ -1,4 +1,4 @@
-"""GTK4 studio UI and testable controller for the Human Pianist Decision Tree demo."""
+"""GTK4 studio UI and testable controller for the Real-Time Piano Composition Studio."""
 
 from __future__ import annotations
 
@@ -15,24 +15,30 @@ gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 
 from piano_demo.audio import PianoAudioSynth
+from piano_demo.composition_scroll import CompositionScrollCanvas
 from piano_demo.config import AppConfig, load_config
 from piano_demo.decision_client import SystemOneDecisionClient
 from piano_demo.decision_tree import PianoDecisionEngine
-from piano_demo.models import DecisionTraceEntry, PedalState, PianoStateSnapshot
-from piano_demo.piano_canvas import PianoCanvas, format_technique_label
+from piano_demo.models import (
+    DecisionTraceEntry,
+    MAX_NOTES_PER_VOICE,
+    PedalState,
+    PianoStateSnapshot,
+)
+from piano_demo.piano_canvas import PianoCanvas, format_style_label
 
 RUNNING_STATUSES = frozenset({"starting", "thinking", "buffering", "playing", "stopping"})
 TERMINAL_OR_IDLE_STATUSES = frozenset({"idle", "done", "error"})
 
 FLOWCHART_STAGES: List[Tuple[str, str]] = [
     ("setup", "Setup"),
-    ("count", "Event Count"),
-    ("notes", "Hand Split & Notes"),
-    ("superposition", "Superposition"),
-    ("span", "Hand-Span"),
-    ("pedals", "Pedals"),
-    ("strike", "Strike & Polyphony"),
-    ("nav", "Done / Next"),
+    ("v1_rhythm", "V1 Rhythm"),
+    ("v1_notes", "V1 Notes"),
+    ("v2_rhythm", "V2 Rhythm"),
+    ("v2_notes", "V2 Notes"),
+    ("superposition", "Super-Positioning"),
+    ("playback", "Playback"),
+    ("ending", "Ending"),
 ]
 
 STATUS_LABELS: Dict[str, str] = {
@@ -265,11 +271,11 @@ def status_display_text(
     return STATUS_LABELS.get(key, key.capitalize())
 
 
-def format_clefs_text(rh_clef: str = "Treble", lh_clef: str = "Bass") -> str:
-    """Format right-hand and left-hand clefs for the telemetry strip."""
-    rh = (rh_clef or "Treble").strip() or "Treble"
-    lh = (lh_clef or "Bass").strip() or "Bass"
-    return f"RH {rh} / LH {lh}"
+def format_clefs_text(v1_clef: str = "Treble", v2_clef: str = "Bass") -> str:
+    """Format V1 and V2 clefs for the telemetry strip."""
+    v1 = (v1_clef or "Treble").strip() or "Treble"
+    v2 = (v2_clef or "Bass").strip() or "Bass"
+    return f"V1 {v1} / V2 {v2}"
 
 
 def format_position_text(
@@ -287,7 +293,7 @@ def format_position_text(
 def format_queue_text(
     status: str = "idle",
     queued_events: int = 0,
-    prebuffer_target: int = 3,
+    prebuffer_target: int = 8,
     tick_beats: float = 0.25,
 ) -> str:
     """Format playback queue depth in 16th-note ticks + beats, or pre-buffer progress."""
@@ -300,31 +306,31 @@ def format_queue_text(
     return f"Queue: {queued}t ({beats:.1f}b)"
 
 
-def format_hands_technique_text(
-    lh_technique: Optional[str] = "idle",
-    rh_technique: Optional[str] = "idle",
+def format_voices_style_text(
+    v1_style: Optional[str] = "idle",
+    v2_style: Optional[str] = "idle",
 ) -> str:
-    """Format per-hand techniques concisely for the studio UI."""
-    lh_lbl = format_technique_label(lh_technique, compact=False)
-    rh_lbl = format_technique_label(rh_technique, compact=False)
-    return f"LH: {lh_lbl} · RH: {rh_lbl}"
+    """Format per-voice composition styles concisely for the studio UI."""
+    v1_lbl = format_style_label(v1_style, compact=False)
+    v2_lbl = format_style_label(v2_style, compact=False)
+    return f"V1: {v1_lbl} · V2: {v2_lbl}"
 
 
 def format_stage_detail_text(
     current_stage: Optional[Any] = "Idle",
-    lh_technique: Optional[str] = "idle",
-    rh_technique: Optional[str] = "idle",
+    v1_style: Optional[str] = "idle",
+    v2_style: Optional[str] = "idle",
     superposition_score: float = 0.0,
     unresolved_tension_beats: int = 0,
     superposition_retries: int = 0,
     snapshot: Optional[Any] = None,
 ) -> str:
-    """Format the stage detail subtitle, including Super-Positioning fit, tension, and retries."""
+    """Format the stage detail subtitle, including voice styles, Super-Positioning fit, tension, and retries."""
     if current_stage is not None and not isinstance(current_stage, str) and hasattr(current_stage, "current_stage"):
         snapshot = current_stage
         current_stage = getattr(snapshot, "current_stage", "Idle")
-        lh_technique = getattr(snapshot, "lh_technique", lh_technique)
-        rh_technique = getattr(snapshot, "rh_technique", rh_technique)
+        v1_style = getattr(snapshot, "v1_style", v1_style)
+        v2_style = getattr(snapshot, "v2_style", v2_style)
         superposition_score = getattr(snapshot, "superposition_score", superposition_score)
 
     if snapshot is not None:
@@ -345,9 +351,9 @@ def format_stage_detail_text(
 
     parts = [f"Stage: {stage_lbl}"]
     if score > 0.0:
-        lh_lbl = format_technique_label(lh_technique, compact=True)
-        rh_lbl = format_technique_label(rh_technique, compact=True)
-        parts.extend([f"LH: {lh_lbl}", f"RH: {rh_lbl}", f"Fit: {score:.0%}"])
+        v1_lbl = format_style_label(v1_style, compact=True)
+        v2_lbl = format_style_label(v2_style, compact=True)
+        parts.extend([f"V1: {v1_lbl}", f"V2: {v2_lbl}", f"Fit: {score:.0%}"])
     if tension > 0:
         parts.append(f"Tension: {tension}b")
     if retries > 0:
@@ -356,7 +362,7 @@ def format_stage_detail_text(
 
 
 def _make_snapshot(**kwargs: Any) -> PianoStateSnapshot:
-    """Construct a PianoStateSnapshot safely across parallel model updates."""
+    """Construct a PianoStateSnapshot safely across fields."""
     supported = {f.name for f in dataclass_fields(PianoStateSnapshot)}
     filtered = {k: v for k, v in kwargs.items() if k in supported}
     snap = PianoStateSnapshot(**filtered)
@@ -367,7 +373,7 @@ def _make_snapshot(**kwargs: Any) -> PianoStateSnapshot:
 
 
 def match_flowchart_stage(stage_text: str) -> str:
-    """Map an arbitrary stage/trace label onto one of FLOWCHART_STAGES keys."""
+    """Map an arbitrary composition stage/trace label onto one of FLOWCHART_STAGES keys."""
     s = (stage_text or "").strip().lower()
     if not s or "idle" in s:
         return ""
@@ -381,19 +387,21 @@ def match_flowchart_stage(stage_text: str) -> str:
         for tok in ("setup", "prep", "start", "init", "key", "tempo", "clef", "dynamic", "pickup", "buffer")
     ):
         return "setup"
-    if any(tok in s for tok in ("count", "rest", "event")):
-        return "count"
-    if any(tok in s for tok in ("span", "adapt", "roll", "borrow")):
-        return "span"
-    if any(tok in s for tok in ("pedal", "sustain", "soft")):
-        return "pedals"
-    if any(tok in s for tok in ("strike", "play", "release", "polyphon", "ear", "hold")):
-        return "strike"
-    if any(tok in s for tok in ("done", "nav", "form", "end", "complete", "next")):
-        return "nav"
-    if any(tok in s for tok in ("note", "hand", "split", "pitch", "dur", "finger", "feel")):
-        return "notes"
-    return "notes"
+    if "v1" in s:
+        if any(tok in s for tok in ("rhythm", "pedal", "sustain", "soft", "mask")):
+            return "v1_rhythm"
+        return "v1_notes"
+    if "v2" in s:
+        if any(tok in s for tok in ("rhythm", "pedal", "mask")):
+            return "v2_rhythm"
+        return "v2_notes"
+    if any(tok in s for tok in ("play", "strike", "release", "polyphon", "hold", "playback")):
+        return "playback"
+    if any(tok in s for tok in ("end", "done", "complete", "finish", "next", "form")):
+        return "ending"
+    if any(tok in s for tok in ("rhythm", "pedal", "sustain", "soft")):
+        return "v1_rhythm"
+    return "v1_notes"
 
 
 def format_probabilities(probabilities: Optional[Dict[str, float]], top_k: int = 3) -> str:
@@ -451,10 +459,18 @@ class PianoUIController:
             status="idle",
             bpm=0,
             queued_events=0,
+            prebuffer_target=8,
             subdivision_index=0,
             subdivision_label="1",
-            lh_technique="idle",
-            rh_technique="idle",
+            playhead_tick=0,
+            v1_clef="Treble",
+            v2_clef="Bass",
+            v1_style="idle",
+            v2_style="idle",
+            v1_active_count=0,
+            v2_active_count=0,
+            v1_max_notes=MAX_NOTES_PER_VOICE,
+            v2_max_notes=MAX_NOTES_PER_VOICE,
         )
         self.decision_history: Deque[DecisionTraceEntry] = deque(maxlen=max_history)
         self.active_stage_key: str = ""
@@ -550,15 +566,23 @@ class PianoUIController:
             key_signature=self.snapshot.key_signature,
             time_signature=self.snapshot.time_signature,
             bpm=0,
-            lh_clef=str(getattr(self.snapshot, "lh_clef", "Bass") or "Bass"),
-            rh_clef=str(getattr(self.snapshot, "rh_clef", "Treble") or "Treble"),
+            v1_clef=str(getattr(self.snapshot, "v1_clef", "Treble") or "Treble"),
+            v2_clef=str(getattr(self.snapshot, "v2_clef", "Bass") or "Bass"),
             measure=1,
             beat=1.0,
             subdivision_index=0,
             subdivision_label="1",
+            playhead_tick=0,
+            active_notes=[],
+            scroll_notes=[],
+            abc_score="",
             queued_events=0,
-            lh_technique="idle",
-            rh_technique="idle",
+            v1_active_count=0,
+            v2_active_count=0,
+            v1_max_notes=MAX_NOTES_PER_VOICE,
+            v2_max_notes=MAX_NOTES_PER_VOICE,
+            v1_style="idle",
+            v2_style="idle",
             current_stage="Setup",
         )
         self._apply_snapshot_on_main(starting_snap)
@@ -576,8 +600,8 @@ class PianoUIController:
                 time_signature=self.snapshot.time_signature,
                 bpm=self.snapshot.bpm,
                 queued_events=0,
-                lh_technique="idle",
-                rh_technique="idle",
+                v1_style="idle",
+                v2_style="idle",
                 current_stage="Error",
                 error_message=str(exc),
             )
@@ -598,18 +622,23 @@ class PianoUIController:
                     key_signature=self.snapshot.key_signature,
                     time_signature=self.snapshot.time_signature,
                     bpm=self.snapshot.bpm,
-                    lh_clef=str(getattr(self.snapshot, "lh_clef", "Bass") or "Bass"),
-                    rh_clef=str(getattr(self.snapshot, "rh_clef", "Treble") or "Treble"),
+                    v1_clef=str(getattr(self.snapshot, "v1_clef", "Treble") or "Treble"),
+                    v2_clef=str(getattr(self.snapshot, "v2_clef", "Bass") or "Bass"),
                     measure=self.snapshot.measure,
                     beat=self.snapshot.beat,
                     subdivision_index=int(getattr(self.snapshot, "subdivision_index", 0) or 0),
                     subdivision_label=str(getattr(self.snapshot, "subdivision_label", "1") or "1"),
+                    playhead_tick=int(getattr(self.snapshot, "playhead_tick", 0) or 0),
                     active_notes=list(self.snapshot.active_notes),
+                    scroll_notes=list(getattr(self.snapshot, "scroll_notes", []) or []),
+                    abc_score=str(getattr(self.snapshot, "abc_score", "") or ""),
                     pedals=self.snapshot.pedals,
-                    lh_free_fingers=self.snapshot.lh_free_fingers,
-                    rh_free_fingers=self.snapshot.rh_free_fingers,
-                    lh_technique=str(getattr(self.snapshot, "lh_technique", "idle") or "idle"),
-                    rh_technique=str(getattr(self.snapshot, "rh_technique", "idle") or "idle"),
+                    v1_active_count=int(getattr(self.snapshot, "v1_active_count", 0) or 0),
+                    v2_active_count=int(getattr(self.snapshot, "v2_active_count", 0) or 0),
+                    v1_max_notes=int(getattr(self.snapshot, "v1_max_notes", MAX_NOTES_PER_VOICE) or MAX_NOTES_PER_VOICE),
+                    v2_max_notes=int(getattr(self.snapshot, "v2_max_notes", MAX_NOTES_PER_VOICE) or MAX_NOTES_PER_VOICE),
+                    v1_style=str(getattr(self.snapshot, "v1_style", "idle") or "idle"),
+                    v2_style=str(getattr(self.snapshot, "v2_style", "idle") or "idle"),
                     queued_events=0,
                     current_stage="Stopping",
                     last_decision=self.snapshot.last_decision,
@@ -631,17 +660,22 @@ class PianoUIController:
                 key_signature=self.snapshot.key_signature,
                 time_signature=self.snapshot.time_signature,
                 bpm=0,
-                lh_clef=str(getattr(self.snapshot, "lh_clef", "Bass") or "Bass"),
-                rh_clef=str(getattr(self.snapshot, "rh_clef", "Treble") or "Treble"),
+                v1_clef=str(getattr(self.snapshot, "v1_clef", "Treble") or "Treble"),
+                v2_clef=str(getattr(self.snapshot, "v2_clef", "Bass") or "Bass"),
                 active_notes=[],
+                scroll_notes=[],
+                abc_score="",
+                playhead_tick=0,
                 pedals=PedalState(),
-                lh_free_fingers=5,
-                rh_free_fingers=5,
+                v1_active_count=0,
+                v2_active_count=0,
+                v1_max_notes=MAX_NOTES_PER_VOICE,
+                v2_max_notes=MAX_NOTES_PER_VOICE,
                 subdivision_index=0,
                 subdivision_label="1",
                 queued_events=0,
-                lh_technique="idle",
-                rh_technique="idle",
+                v1_style="idle",
+                v2_style="idle",
                 current_stage="Idle",
             )
             self._apply_snapshot_on_main(idle_snap)
@@ -676,7 +710,7 @@ class PianoUIController:
 
 
 class PianoDemoWindow(Gtk.ApplicationWindow):
-    """Main GTK4 window housing controls, 88-key piano canvas, and live decision panel."""
+    """Main GTK4 window housing controls, Live Composition Scroll, 88-key piano, and Decision Panel."""
 
     def __init__(
         self,
@@ -686,8 +720,8 @@ class PianoDemoWindow(Gtk.ApplicationWindow):
         engine: Optional[PianoDecisionEngine] = None,
         audio: Optional[PianoAudioSynth] = None,
     ) -> None:
-        super().__init__(application=application, title="Human Pianist Decision Tree — Live Studio")
-        self.set_default_size(1340, 820)
+        super().__init__(application=application, title="Real-Time Piano Composition Studio")
+        self.set_default_size(1340, 860)
         self.add_css_class("piano-studio")
         self._apply_css()
 
@@ -745,9 +779,9 @@ class PianoDemoWindow(Gtk.ApplicationWindow):
         return box, v_lbl
 
     def _build_ui(self) -> None:
-        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        root.set_margin_top(14)
-        root.set_margin_bottom(14)
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        root.set_margin_top(12)
+        root.set_margin_bottom(12)
         root.set_margin_start(14)
         root.set_margin_end(14)
         self.set_child(root)
@@ -757,10 +791,10 @@ class PianoDemoWindow(Gtk.ApplicationWindow):
         header.add_css_class("studio-header")
 
         title_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        title_lbl = Gtk.Label(label="HUMAN PIANIST STUDIO")
+        title_lbl = Gtk.Label(label="COMPOSITION STUDIO")
         title_lbl.add_css_class("studio-title")
         title_lbl.set_xalign(0.0)
-        subtitle_lbl = Gtk.Label(label="System One Live Decision Performer")
+        subtitle_lbl = Gtk.Label(label="System One Real-Time Two-Voice Composer")
         subtitle_lbl.add_css_class("studio-subtitle")
         subtitle_lbl.set_xalign(0.0)
         title_box.append(title_lbl)
@@ -792,7 +826,7 @@ class PianoDemoWindow(Gtk.ApplicationWindow):
         key_pill, self.key_label = self._make_telemetry_pill("KEY", "C major")
         meter_pill, self.meter_label = self._make_telemetry_pill("METER", "4/4")
         bpm_pill, self.bpm_label = self._make_telemetry_pill("TEMPO", "—")
-        clef_pill, self.clef_label = self._make_telemetry_pill("CLEFS", "RH Treble / LH Bass")
+        clef_pill, self.clef_label = self._make_telemetry_pill("CLEFS", "V1 Treble / V2 Bass")
         measure_pill, self.measure_label = self._make_telemetry_pill("POS", "M1 · 1")
         queue_pill, self.queue_label = self._make_telemetry_pill("QUEUE", "Queue: 0t (0.0b)")
         model_pill, self.model_label = self._make_telemetry_pill("MODEL", self.config.model)
@@ -831,14 +865,21 @@ class PianoDemoWindow(Gtk.ApplicationWindow):
         self.error_banner.set_visible(False)
         root.append(self.error_banner)
 
-        # 3. Live 88-Key Piano Canvas
+        # 3. Live Composition Scroll directly above the 88-Key Piano
+        scroll_frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        scroll_frame.add_css_class("piano-frame")
+        self.composition_scroll = CompositionScrollCanvas(self.controller.snapshot)
+        scroll_frame.append(self.composition_scroll)
+        root.append(scroll_frame)
+
+        # 4. Live 88-Key Piano Canvas
         piano_frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         piano_frame.add_css_class("piano-frame")
         self.piano_canvas = PianoCanvas(self.controller.snapshot)
         piano_frame.append(self.piano_canvas)
         root.append(piano_frame)
 
-        # 4. Live Decision Tree Panel
+        # 5. Live Decision Tree Panel
         decision_panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         decision_panel.add_css_class("decision-panel")
         decision_panel.set_vexpand(True)
@@ -858,9 +899,9 @@ class PianoDemoWindow(Gtk.ApplicationWindow):
         stage_spacer.set_hexpand(True)
         stage_header.append(stage_spacer)
 
-        self.technique_label = Gtk.Label(label="LH: Idle · RH: Idle")
-        self.technique_label.add_css_class("technique-pill")
-        stage_header.append(self.technique_label)
+        self.voice_style_label = Gtk.Label(label="V1: Idle · V2: Idle")
+        self.voice_style_label.add_css_class("technique-pill")
+        stage_header.append(self.voice_style_label)
 
         decision_panel.append(stage_header)
 
@@ -910,16 +951,17 @@ class PianoDemoWindow(Gtk.ApplicationWindow):
         self.stop_button.set_sensitive(stop_enabled)
 
     def _render_snapshot(self, snapshot: PianoStateSnapshot) -> None:
+        self.composition_scroll.update_snapshot(snapshot)
         self.piano_canvas.update_snapshot(snapshot)
 
-        rh_clef = str(getattr(snapshot, "rh_clef", "Treble") or "Treble")
-        lh_clef = str(getattr(snapshot, "lh_clef", "Bass") or "Bass")
-        lh_tech = str(getattr(snapshot, "lh_technique", "idle") or "idle")
-        rh_tech = str(getattr(snapshot, "rh_technique", "idle") or "idle")
+        v1_clef = str(getattr(snapshot, "v1_clef", "Treble") or "Treble")
+        v2_clef = str(getattr(snapshot, "v2_clef", "Bass") or "Bass")
+        v1_style = str(getattr(snapshot, "v1_style", "idle") or "idle")
+        v2_style = str(getattr(snapshot, "v2_style", "idle") or "idle")
         raw_queued = getattr(snapshot, "queued_events", 0)
         queued_events = 0 if raw_queued is None else int(raw_queued)
-        raw_target = getattr(snapshot, "prebuffer_target", 3)
-        prebuffer_target = 3 if raw_target is None else int(raw_target)
+        raw_target = getattr(snapshot, "prebuffer_target", 8)
+        prebuffer_target = 8 if raw_target is None else int(raw_target)
 
         # Update status badge
         for cls in (
@@ -943,7 +985,7 @@ class PianoDemoWindow(Gtk.ApplicationWindow):
         self.key_label.set_text(snapshot.key_signature or "C major")
         self.meter_label.set_text(snapshot.time_signature or "4/4")
         self.bpm_label.set_text(f"{snapshot.bpm} BPM" if (snapshot.bpm or 0) > 0 else "—")
-        self.clef_label.set_text(format_clefs_text(rh_clef, lh_clef))
+        self.clef_label.set_text(format_clefs_text(v1_clef, v2_clef))
         sub_label = getattr(snapshot, "subdivision_label", None)
         self.measure_label.set_text(
             format_position_text(snapshot.measure, snapshot.beat, sub_label)
@@ -960,15 +1002,15 @@ class PianoDemoWindow(Gtk.ApplicationWindow):
         self.stage_detail_label.set_text(
             format_stage_detail_text(
                 snapshot.current_stage,
-                lh_tech,
-                rh_tech,
+                v1_style,
+                v2_style,
                 superposition_score,
                 unresolved_tension_beats=unresolved_tension_beats,
                 superposition_retries=superposition_retries,
                 snapshot=snapshot,
             )
         )
-        self.technique_label.set_text(format_hands_technique_text(lh_tech, rh_tech))
+        self.voice_style_label.set_text(format_voices_style_text(v1_style, v2_style))
 
         # Highlight active flowchart stage
         active_key = self.controller.active_stage_key
@@ -1044,7 +1086,7 @@ class PianoDemoWindow(Gtk.ApplicationWindow):
 
 
 class PianoDemoApp(Gtk.Application):
-    """GTK4 Application entrypoint for the Human Pianist Decision Tree demo."""
+    """GTK4 Application entrypoint for the Real-Time Piano Composition Studio."""
 
     def __init__(self, config_path: Optional[Path | str] = None) -> None:
         super().__init__(

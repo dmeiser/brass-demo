@@ -1,49 +1,38 @@
-# Piano Song Decision Flowcharts (Human Performer Model)
+# Real-Time Piano Composition Studio
 
-A complete decision-path model of playing a song on a piano, grown from a core seed sequence and scoped to a **single standard human performer**.
+A real-time two-voice (`V:1` Upper/Melody + `V:2` Lower/Bass-Harmony) streaming piano composition studio powered by OpenCode System One decision trees, Standard ABC 2.1 notation, GTK4 + Cairo visualization, and polyphonic audio synthesis.
 
-## Seed Questions
-Every flowchart in this repository preserves and expands this core backbone:
-1. *"What note or notes do I start with?"*
-2. *"Should I play one note, two notes, three notes, etc.?"*
-3. If more than one note: *"Which note is note 1?"*, *"Which note is note 2?"*, etc.
-4. *"Should note 1 be a sixteenth, eighth, etc.?"* (and likewise for each additional note)
-5. *"What note or notes should I play next?"*
-6. *"Is this song done?"*
+## Overview
 
-## Model Scope: Standard Human Performer
-To keep the model practical and intuitive, we bake in the physical realities of **one human pianist**:
-- **2 hands × 5 fingers** (max **10 simultaneous finger-struck notes**, further constrained to `5 minus currently held fingers` per hand)
-- **~1-octave hand span** per hand (wider chords trigger hand-sharing, rolling/arpeggiation, pedal-catching, or re-voicing)
-- **2 feet** (Right foot on sustain/damper pedal; left foot on soft/una corda or sostenuto)
-- **Human feedback loop** (listening for mistakes and branching on *performing* vs. *practicing*)
+The studio composes music purely in the **musical domain**—generating polyphonic two-voice piano scores measure by measure on a **16th-note resolution grid (`1, e, &, a`)** (`0.25` beats per tick) without physical finger or hand-span simulation.
 
-## Files in This Directory
+### Melody-First Cross-Voice Composition Pipeline
 
-| File | Description |
-| --- | --- |
-| [`human-pianist-flowchart.md`](./human-pianist-flowchart.md) | **Start here.** Single unified end-to-end flowchart for a human pianist. |
-| [`detailed-subflows.md`](./detailed-subflows.md) | Full modular breakdown expanding every branch across Master + Sub-Flows A–E + Hand-Span Adaptation. |
-| [`diagrams/human-pianist.mmd`](./diagrams/human-pianist.mmd) | Raw Mermaid source for the unified Human Pianist Flowchart. |
-| [`diagrams/master.mmd`](./diagrams/master.mmd) | Raw Mermaid source for the modular Master Flowchart. |
-| [`diagrams/subflow-a-setup.mmd`](./diagrams/subflow-a-setup.mmd) | Sub-Flow A: Pre-song setup (source, key, meter, tempo, pickup, hand/foot placement). |
-| [`diagrams/subflow-b-event-count.mmd`](./diagrams/subflow-b-event-count.mmd) | Sub-Flow B: Event type & note count (0 rest, 1–10 notes split across LH/RH, onset style). |
-| [`diagrams/subflow-c-per-note.mmd`](./diagrams/subflow-c-per-note.mmd) | Sub-Flow C: Per-note loop (pitch, octave, accidental, duration, ornaments, finger, articulation, dynamics). |
-| [`diagrams/hand-span-adaptation.mmd`](./diagrams/hand-span-adaptation.mmd) | Human Hand-Span Adaptation Gate (hand-sharing, rolling, pedal-catch & jump, re-voicing). |
-| [`diagrams/subflow-d-pedals-polyphony.mmd`](./diagrams/subflow-d-pedals-polyphony.mmd) | Sub-Flow D: Pedaling, key strike, ear/mistake check, and polyphonic finger hold/release loop. |
-| [`diagrams/subflow-e-navigation-ending.mmd`](./diagrams/subflow-e-navigation-ending.mmd) | Sub-Flow E: Form navigation (repeats, endings, D.C./D.S./Coda), mid-song changes, and ending sequence. |
+After a 4-layer setup phase (`key_signature` → `musical_style` → `[time_signature, tempo_bpm]` → `[v1_clef, v2_clef, pickup_measure, opening_dynamic]`), each measure is composed sequentially so the harmony/bass voice reacts directly to the melody:
 
-## Running the App & Tests
+1. **`V:1` Rhythm & Pedals (Call 1)** — Chooses beat-level onset patterns (`v1_b{b}_mask`) across all **16 complete 16th-note beat masks** (`"...."` through `"xxxx"`) plus measure pedal markings (`sustain_pedal` `Ped.` and `soft_pedal` `una corda`). Runs in 0 ms when satisfied from the speculative Measure `M+1` prefetch.
+2. **`V:1` Notes** — Plans all active `V:1` onsets via onset mode selection (`single_note`, `chord`, `free_voicing`), a sequential pitch/chord-root walk across the bar, and a single batched call for chord qualities, inversions, phrasing (`chord_block` / `chord_roll`), durations, articulation, and dynamics. Renders `V:1`'s completed bar into ABC (`current_measure_v1_abc`) and structured onset events (`current_measure_v1_events`).
+3. **`V:2` Rhythm** — Chooses `v2_b{b}_mask` for each beat while seeing `V:1`'s completed measure (`current_measure_v1_abc` & `current_measure_v1_events`), with a Measure-1 First-Sound Guard ensuring opening measures always produce sound.
+4. **`V:2` Notes** — Plans `V:2` notes while seeing `V:1`'s completed bar for harmonic and rhythmic coordination.
+5. **Combined Two-Voice Measure Super-Positioning + Speculative `M+1` Prefetch** — Simulates `1..K` candidate two-voice measure continuations into combined ABC 2.1 snippets (`V:1` + `V:2`) and evaluates `sound_good` (`Yes` / `Yes, with resolution` / `No`), `makes_sense`, `too_repetitive`, and `is_song_done` in parallel with speculatively prefetching Measure `M+1` `V:1` Rhythm & Pedals. Rejected measures discard cleanly and retry (up to `superposition_max_retries`), enforcing `max_tension_beats` before requiring resolution.
 
-### Graphical Piano UI (GTK4)
-Launch the interactive 88-key piano desktop application with Start/Stop controls, a live **16th-note resolution grid (`1, e, &, a`)** (`0.25` beats per tick), a **Measure-at-a-Time 16-Mask decision pipeline** (~5–6 RTTs per 16-tick 4/4 measure) with the **complete 8-duration set** (`sixteenth`, `eighth`, `dotted_eighth`, `quarter`, `dotted_quarter`, `half`, `dotted_half`, `whole`) where parent answers propagate to children across:
-- **4-layer Setup** (`state["setup_decisions_so_far"]`): `key_signature` → `musical_style` → `[time_signature, tempo_bpm]` → `[rh_clef, lh_clef, pickup_measure, opening_dynamic]`,
-- **Per-Measure Pipeline (`state["current_measure_decisions"]`)**:
-  1. **Call 1 — Measure Rhythm Grid & Pedals** (`lh_b{b}_mask`, `rh_b{b}_mask` over all 16 complete 16th-note beat masks `"....".. "xxxx"`, plus `sustain_pedal` and `soft_pedal`; 0 ms when satisfied from `_spec_measure_future` prefetched during Measure `M-1`, with a Measure-1 First-Sound Guard and a silent/held fast path skipping Step 2 & Super-Positioning when all masks are `"...."`),
-  2. **Step 2 — Concurrent LH & RH Measure Note Planning** (parallelized via `ThreadPoolExecutor` when `parallel_hands=true`): **Hand Call A** (1 batched `{hand}_t{t}_mode` across all `x` onsets), **Hand Call B** (sequential pitch/root walk across onsets: `{hand}_t{t}_chord_root`, direct `{hand}_t{t}_pitch` with ergonomic finger assignment, or `{hand}_t{t}_f{f}_play` + `{hand}_t{t}_f{f}_pitch`), and **Hand Call C** (1 batched call for all remaining chord qualities/inversions/styles, all 8 durations, `{hand}_articulation`, and `{hand}_dynamic`),
-  3. **Step 3 — Measure-Level Super-Positioning + `is_song_done` + Speculative Measure `M+1` Prefetch**: simulates Candidates `1..K` into standard ABC 2.1 measure snippets (`sound_good` [`Yes` / `Yes, with resolution` / `No`], `makes_sense`, `too_repetitive`, `is_song_done`) concurrently with speculative Measure `M+1` Call 1 prefetch (`speculative_prefetch=true`, kept when Candidate 1 wins and cancelled/retried on Candidate 2/3 or rejection).
+### Musical Capabilities
 
-Includes **standard ABC 2.1 notation (`L:1/16`, `V:1` RH & `V:2` LH)** via `piano_demo/abc_notation.py` (`composition_played_so_far` and `engine.get_abc_score()`), **strictly basic, non-directive decision questions**, tension/resolution tracking, live **10-finger (`LH 5–1`, `RH 1–5`) and per-hand technique indicators** (`Block Chord`, `Roll`, `Melody`, `Hold`/`Rest`), clef, pedal, Super-Positioning coherence (`Fit: <score>%`, `Tension: <n>b`, `Retries: <r>`), and queue-depth telemetry, a **continuous polyphonic audio voice mixer** with single-threaded PortAudio synthesis and staggered rolled-chord audio, a threaded producer-consumer playback queue (backed by a concurrent HTTP/TLS keep-alive pool), and the live `opencode/jev-1.13-free` / `typesafe/jev-1.14` decision trace:
+- **Polyphony (`MAX_NOTES_PER_VOICE = 4`)**: Up to **4 simultaneous active notes per voice** (`single_note`, `chord`, or custom `free_voicing` with 2–4 independent pitches), with smooth cross-barline note holds.
+- **Complete Chord Library**: **19 chord qualities**—4 dyads (`fifth`, `octave`, `major_third`, `minor_third`), 6 triads (`major`, `minor`, `diminished`, `augmented`, `sus2`, `sus4`), and 9 four-note chords (`major7`, `minor7`, `dominant7`, `diminished7`, `half_diminished7`, `minor_major7`, `major6`, `minor6`, `add9`)—across all **4 inversions** (`root_position`, `first_inversion`, `second_inversion`, `third_inversion`).
+- **Full Chromatic Clef Ranges**: **25 chromatic pitches** per 2-octave clef range (`C2..C4` bass, `C4..C6` treble).
+- **Complete 8-Duration Set**: `sixteenth` (`0.25`), `eighth` (`0.5`), `dotted_eighth` (`0.75`), `quarter` (`1.0`), `dotted_quarter` (`1.5`), `half` (`2.0`), `dotted_half` (`3.0`), and `whole` (`4.0`).
+- **Pedal Score Markings & ABC 2.1**: `Ped.` (sustain) and `una corda` (soft) markings alongside Standard **ABC 2.1** notation (`L:1/16`, `V:1` and `V:2` voice headers) via `piano_demo/abc_notation.py`, exportable with `--export-abc`.
+
+### GTK4 Studio UI & Audio
+
+- **Live Composition Scroll**: Two-lane (`V:1` warm amber / `V:2` cool blue) scrolling timeline stacked above the keyboard showing played history, a glowing cyan playhead, upcoming pre-buffered measures, `16TH [1][e][&][a]` subdivision pips, voice polyphony pills (`V1 N/4`, `V2 N/4`), and a live ABC strip.
+- **88-Key Piano (`A0..C8`)**: Clean keyboard display highlighting active `V:1`/`V:2` note names, pedal sustain glow, and pedal badges.
+- **Decision Trace & Polyphonic Audio**: Live System One decision trace panel, Super-Positioning telemetry (`Fit`, `Tension`, `Retries`, queue depth), threaded producer-consumer playback queue backed by a concurrent HTTP/TLS keep-alive pool, and single-threaded continuous PortAudio polyphonic synthesis (`piano_demo/audio.py`).
+
+## Running the App & CLI
+
+### Graphical Studio (GTK4)
 
 ```bash
 python3 main.py
@@ -51,31 +40,41 @@ python3 main.py
 ./main.py
 ```
 
-### Headless Verification & Preview Rendering
-Run a quick terminal-only decision loop (e.g. 8 sixteenth-note ticks = 2 full beats) or render a sample 88-key keyboard state to PNG without opening a GTK window:
+### Headless Mode, ABC Export, & Preview Rendering
+
+Run a synchronous headless composition loop (`N` 16th-note ticks), optionally export the resulting ABC 2.1 score, or render a combined Composition Scroll + 88-Key Piano preview PNG without opening a GTK window:
 
 ```bash
-python3 main.py --headless-steps 8
+python3 main.py --headless-steps 16
+python3 main.py --headless-steps 32 --export-abc /tmp/composition.abc
 python3 main.py --render-preview /tmp/piano_preview.png
 ```
 
-### Configuration
-Runtime settings live in `.config` (gitignored, `0600` permissions; see [`.config.example`](./.config.example) for the schema). By default, `.config` is bootstrapped from `~/.local/share/opencode/auth.json` (`bootstrap_config_from_opencode()`) targeting `opencode/jev-1.13-free` via OpenCode System One (`https://opencode.ai/inference/systemone/v1`). Tempo and when the composition finishes are decided solely by the model rather than static config limits.
+Pass `--config <path>` to use an alternate JSON config file.
 
-Key configurable fields in `.config`:
-- `prebuffer_events` (default `8` ticks / 2 beats, min `1`) and `queue_maxsize` (default `32` ticks / 8 beats, min `prebuffer_events`): control how many 16th-note events the decision producer pre-buffers before playback begins and the maximum lookahead queue depth.
-- `superposition_candidates` (default `3`, clamped `1..5`): number of candidate measure continuations evaluated in a **Super-Positioning** call (`"would this sound good?"` [`Yes` / `Yes, with resolution` / `No`], `"does this make sense for this composition?"` [`Yes` / `No`], `"is this too repetitive?"` [`Yes` / `No`]) against `composition_played_so_far` / `composition_so_far` and `current_measure_decisions`.
-- `superposition_max_retries` (default `2`, clamped `0..5`): how many times a measure continuation that fails any Super-Positioning gate (`sound_good == "no"`, `makes_sense < 0.5`, `too_repetitive >= 0.5`, or `sound_good == "yes_with_resolution"` when the tension cap is reached) is discarded and sent back through the measure pipeline to re-decide before falling back to the best candidate seen.
-- `max_tension_beats` (default `2`, clamped `1..8`): maximum consecutive tensions allowed with `sound_good="yes_with_resolution"` (dissonance/suspension/passing tension) before a resolving measure (`sound_good="yes"`) is required.
-- `sampling_temperature` (default `0.0` for deterministic argmax decisions, clamped `0.0..2.0`) and `sampling_top_p` (default `0.92`, clamped `0.1..1.0`): optional weighted probability sampling controls for sequential decision distributions while keeping Super-Positioning acceptance gates strictly deterministic.
-- `parallel_hands` (default `true`): runs Left Hand and Right Hand measure planning concurrently via `ThreadPoolExecutor` when both hands have onsets in a measure.
-- `speculative_prefetch` (default `true`): speculatively prefetches Measure `M+1` Call 1 (rhythm masks & pedals) during Measure `M` Super-Positioning, keeping the result when Candidate 1 wins and discarding it on Candidate 2/3 or retry.
-- `composition_context_max_beats` (default `64` beats = 16 full 4/4 measures, min `4`) and `composition_context_max_chars` (default `12000` characters, ~3,000 tokens within `opencode/jev-1.13-free`'s 64,000-token context window, min `512`): cap the rolling ABC 2.1 `composition_so_far` score sent in `state` on every decision call, retaining the opening 4-beat (16-tick) thematic motif anchor plus the most recent ticks whenever truncated.
+## Configuration
 
-Pass `--config <path>` to `main.py` to use an alternate config file.
+Runtime settings live in `.config` (gitignored, `0600` permissions; see [`.config.example`](./.config.example) for the schema). If bootstrapped from `~/.local/share/opencode/auth.json` (`bootstrap_config_from_opencode()`), `.config` targets `opencode/jev-1.13-free` via OpenCode System One. Tempo and when a composition ends are decided exclusively by the model. Legacy unknown keys in existing `.config` files are ignored cleanly by `load_config()`.
 
-### Running Tests
+Supported fields in `.config`:
+
+- `provider` (default `"opencode"`): Inference provider identifier (e.g., `"opencode"` or `"openrouter"`).
+- `model` (default `"opencode/jev-1.13-free"`): Model identifier (or vendor-prefixed ID such as `"typesafe/jev-1.14"`).
+- `api_base_url` (default `"https://opencode.ai/inference/systemone/v1"`): Decision API base URL or endpoint.
+- `api_key` / `fallback_api_key`: Primary and optional fallback (HTTP 429) API keys.
+- `timeout_seconds` (default `30.0`): Per-request HTTP timeout in seconds.
+- `audio_enabled` (default `true`): Enables live polyphonic PortAudio synthesis.
+- `prebuffer_events` (default `8`, min `1`): 16th-note ticks pre-buffered before playback begins.
+- `queue_maxsize` (default `32`, min `prebuffer_events`): Maximum lookahead event queue depth.
+- `composition_context_max_beats` (default `64`, min `4`) & `composition_context_max_chars` (default `12000`, min `512`): Caps on the rolling ABC 2.1 score context sent in `state` (retaining the opening thematic motif anchor plus the most recent measures).
+- `superposition_candidates` (default `3`, clamped `1..5`): Number of candidate two-voice measure continuations evaluated per Super-Positioning step.
+- `superposition_max_retries` (default `2`, clamped `0..5`): Maximum measure regeneration retries when all candidates fail Super-Positioning gates.
+- `max_tension_beats` (default `2`, clamped `1..8`): Maximum consecutive unresolved tensions (`sound_good="yes_with_resolution"`) before a resolving measure is required.
+- `sampling_temperature` (default `0.0`, clamped `0.0..2.0`) & `sampling_top_p` (default `0.92`, clamped `0.1..1.0`): Optional weighted sampling controls for creative decision steps while keeping Super-Positioning acceptance gates deterministic.
+- `speculative_prefetch` (default `true`): Speculatively prefetches Measure `M+1` `V:1` Rhythm & Pedals during Measure `M` Super-Positioning (kept when Candidate 1 wins and cancelled on retry, non-Candidate-1 win, ending, or stop).
+
+## Running Tests
+
 ```bash
-python3 -m unittest discover -s tests -v
+/usr/bin/python3 -m unittest discover -s tests -v
 ```
-

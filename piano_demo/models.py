@@ -7,6 +7,7 @@ import re
 
 MIDI_MIN = 21  # A0
 MIDI_MAX = 108  # C8
+MAX_NOTES_PER_VOICE = 4
 
 _NOTE_NAMES_SHARP = (
     "C",
@@ -108,17 +109,30 @@ def format_beat_subdivision(beat: float) -> tuple[int, str]:
 
 
 @dataclass
+class ScrollNote:
+    """A single note event positioned on the live composition scroll timeline."""
+
+    start_tick: int
+    duration_ticks: int
+    midi: int
+    note_name: str
+    voice: str  # "V1" or "V2"
+    measure: int
+    articulation: str = "legato"
+    rolled: bool = False
+
+
+@dataclass
 class ActiveNote:
-    """A single currently sounding or finger-held piano note."""
+    """A single currently sounding or held composition note."""
 
     midi: int
     note_name: str
-    hand: str  # "LH" or "RH"
-    finger: int  # 1..5
-    duration_beats: float
-    remaining_beats: float
-    velocity: int  # 1..127
-    articulation: str
+    voice: str = "V1"  # "V1" or "V2"
+    duration_beats: float = 0.25
+    remaining_beats: float = 0.25
+    velocity: int = 80  # 1..127
+    articulation: str = "legato"
     tied: bool = False
     sustained_by_pedal: bool = False
     onset_offset_sec: float = 0.0
@@ -126,7 +140,7 @@ class ActiveNote:
 
 @dataclass
 class PedalState:
-    """Current state of the pianist's damper (sustain) and una corda (soft) pedals."""
+    """Current state of the damper (sustain) and una corda (soft) pedals."""
 
     sustain: bool = False
     soft: bool = False
@@ -157,21 +171,26 @@ class PianoStateSnapshot:
     beat: float = 1.0
     subdivision_index: int = 0
     subdivision_label: str = "1"
+    playhead_tick: int = 0
     active_notes: list[ActiveNote] = field(default_factory=list)
+    scroll_notes: list[ScrollNote] = field(default_factory=list)
+    abc_score: str = ""
     pedals: PedalState = field(default_factory=PedalState)
-    lh_free_fingers: int = 5
-    rh_free_fingers: int = 5
-    current_stage: str = "Idle"
-    last_decision: DecisionTraceEntry | None = None
-    error_message: str | None = None
-    lh_clef: str = "Bass"
-    rh_clef: str = "Treble"
+    v1_active_count: int = 0
+    v2_active_count: int = 0
+    v1_max_notes: int = MAX_NOTES_PER_VOICE
+    v2_max_notes: int = MAX_NOTES_PER_VOICE
+    v1_clef: str = "Treble"
+    v2_clef: str = "Bass"
+    v1_style: str = "idle"
+    v2_style: str = "idle"
     opening_dynamic: str = "mp"
     pickup_measure: bool = False
     queued_events: int = 0
-    prebuffer_target: int = 3
-    lh_technique: str = "idle"
-    rh_technique: str = "idle"
+    prebuffer_target: int = 8
+    current_stage: str = "Idle"
+    last_decision: DecisionTraceEntry | None = None
+    error_message: str | None = None
     superposition_score: float = 0.0
     composition_beats_count: int = 0
     unresolved_tension_beats: int = 0
@@ -184,11 +203,12 @@ class ScheduledEvent:
     """Pre-planned musical event passed from the decision producer to the playback consumer."""
 
     event_index: int = 0
+    tick_index: int = 0
     key_signature: str = "C major"
     time_signature: str = "4/4"
     bpm: int = 100
-    lh_clef: str = "Bass"
-    rh_clef: str = "Treble"
+    v1_clef: str = "Treble"
+    v2_clef: str = "Bass"
     opening_dynamic: str = "mp"
     pickup_measure: bool = False
     measure: int = 1
@@ -198,18 +218,18 @@ class ScheduledEvent:
     next_measure: int = 1
     next_beat: float = 1.0
     is_rest: bool = False
-    step_beats: float = 1.0
+    step_beats: float = 0.25
     newly_struck: list[ActiveNote] = field(default_factory=list)
     active_notes_on_strike: list[ActiveNote] = field(default_factory=list)
     active_notes_after_release: list[ActiveNote] = field(default_factory=list)
     pedals: PedalState = field(default_factory=PedalState)
-    lh_free_on_strike: int = 5
-    rh_free_on_strike: int = 5
-    lh_free_after_release: int = 5
-    rh_free_after_release: int = 5
+    v1_active_on_strike: int = 0
+    v2_active_on_strike: int = 0
+    v1_active_after_release: int = 0
+    v2_active_after_release: int = 0
     is_ending: bool = False
-    lh_technique: str = "idle"
-    rh_technique: str = "idle"
+    v1_style: str = "idle"
+    v2_style: str = "idle"
     roll_frames: list[tuple[float, list[ActiveNote]]] = field(default_factory=list)
     superposition_score: float = 0.0
     composition_beats_count: int = 0

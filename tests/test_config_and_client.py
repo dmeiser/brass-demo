@@ -17,12 +17,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+import piano_demo.config as config_mod
 from piano_demo.config import (
     DEFAULT_API_BASE_URL,
     DEFAULT_COMPOSITION_CONTEXT_MAX_BEATS,
     DEFAULT_COMPOSITION_CONTEXT_MAX_CHARS,
     DEFAULT_MAX_TENSION_BEATS,
-    DEFAULT_PARALLEL_HANDS,
     DEFAULT_PREBUFFER_EVENTS,
     DEFAULT_QUEUE_MAXSIZE,
     DEFAULT_SAMPLING_TEMPERATURE,
@@ -121,8 +121,10 @@ class TestConfig(unittest.TestCase):
         legacy_measures_key = "max_" + "measures"
         self.assertFalse(hasattr(cfg, legacy_bpm_key))
         self.assertFalse(hasattr(cfg, legacy_measures_key))
+        self.assertFalse(hasattr(cfg, "parallel_hands"))
         self.assertNotIn(legacy_bpm_key, cfg.to_dict())
         self.assertNotIn(legacy_measures_key, cfg.to_dict())
+        self.assertNotIn("parallel_hands", cfg.to_dict())
         self.assertNotIn(cfg.api_key, repr(cfg))
         if cfg.fallback_api_key:
             self.assertNotIn(cfg.fallback_api_key, repr(cfg))
@@ -181,30 +183,44 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(example_data["max_tension_beats"], 2)
         self.assertEqual(example_data["sampling_temperature"], 0.0)
         self.assertEqual(example_data["sampling_top_p"], 0.92)
-        self.assertTrue(example_data["parallel_hands"])
         self.assertTrue(example_data["speculative_prefetch"])
+        self.assertNotIn("parallel_hands", example_data)
+        self.assertNotIn("max_" + "measures", example_data)
+        self.assertNotIn("default_" + "bpm", example_data)
         self.assertEqual(example_data["api_key"], "YOUR_OPENCODE_API_KEY")
 
-    def test_parallel_hands_and_speculative_prefetch_defaults_and_loading(self) -> None:
+    def test_speculative_prefetch_and_legacy_unknown_keys_ignored(self) -> None:
+        self.assertFalse(hasattr(config_mod, "DEFAULT_PARALLEL_HANDS"))
         default_cfg = AppConfig()
-        self.assertTrue(DEFAULT_PARALLEL_HANDS)
         self.assertTrue(DEFAULT_SPECULATIVE_PREFETCH)
-        self.assertTrue(default_cfg.parallel_hands)
+        self.assertFalse(hasattr(default_cfg, "parallel_hands"))
         self.assertTrue(default_cfg.speculative_prefetch)
-        self.assertTrue(default_cfg.to_dict()["parallel_hands"])
+        self.assertNotIn("parallel_hands", default_cfg.to_dict())
         self.assertTrue(default_cfg.to_dict()["speculative_prefetch"])
-        self.assertIn("parallel_hands=True", repr(default_cfg))
+        self.assertNotIn("parallel_hands", repr(default_cfg))
         self.assertIn("speculative_prefetch=True", repr(default_cfg))
 
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
             legacy_cfg_path = tmp / ".config.legacy"
             legacy_cfg_path.write_text(
-                json.dumps({"model": "opencode/jev-1.13-free", "api_key": "k"}),
+                json.dumps(
+                    {
+                        "model": "opencode/jev-1.13-free",
+                        "api_key": "k",
+                        "parallel_hands": False,
+                        "max_" + "measures": 16,
+                        "default_" + "bpm": 120,
+                        "legacy_unused_flag": "ignore-me",
+                    }
+                ),
                 encoding="utf-8",
             )
             legacy_cfg = load_config(legacy_cfg_path)
-            self.assertTrue(legacy_cfg.parallel_hands)
+            self.assertFalse(hasattr(legacy_cfg, "parallel_hands"))
+            self.assertFalse(hasattr(legacy_cfg, "legacy_unused_flag"))
+            self.assertNotIn("parallel_hands", legacy_cfg.to_dict())
+            self.assertNotIn("legacy_unused_flag", legacy_cfg.to_dict())
             self.assertTrue(legacy_cfg.speculative_prefetch)
 
             custom_cfg_path = tmp / ".config.custom"
@@ -213,18 +229,14 @@ class TestConfig(unittest.TestCase):
                     {
                         "model": "opencode/jev-1.13-free",
                         "api_key": "k",
-                        "parallel_hands": False,
                         "speculative_prefetch": False,
                     }
                 ),
                 encoding="utf-8",
             )
             custom_cfg = load_config(custom_cfg_path)
-            self.assertFalse(custom_cfg.parallel_hands)
             self.assertFalse(custom_cfg.speculative_prefetch)
-            self.assertFalse(custom_cfg.to_dict()["parallel_hands"])
             self.assertFalse(custom_cfg.to_dict()["speculative_prefetch"])
-            self.assertIn("parallel_hands=False", repr(custom_cfg))
             self.assertIn("speculative_prefetch=False", repr(custom_cfg))
 
             auth_path = tmp / "auth.json"
@@ -234,10 +246,10 @@ class TestConfig(unittest.TestCase):
             )
             boot_path = tmp / ".config.boot"
             boot_cfg = bootstrap_config_from_opencode(config_path=boot_path, auth_path=auth_path)
-            self.assertTrue(boot_cfg.parallel_hands)
             self.assertTrue(boot_cfg.speculative_prefetch)
+            self.assertFalse(hasattr(boot_cfg, "parallel_hands"))
             boot_json = json.loads(boot_path.read_text(encoding="utf-8"))
-            self.assertTrue(boot_json["parallel_hands"])
+            self.assertNotIn("parallel_hands", boot_json)
             self.assertTrue(boot_json["speculative_prefetch"])
 
     def test_sampling_temperature_and_top_p_defaults_loading_and_clamping(self) -> None:
