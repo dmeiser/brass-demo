@@ -22,6 +22,8 @@ DEFAULT_SUPERPOSITION_MAX_RETRIES = 2
 DEFAULT_MAX_TENSION_BEATS = 2
 DEFAULT_SAMPLING_TEMPERATURE = 0.0
 DEFAULT_SAMPLING_TOP_P = 0.92
+DEFAULT_PARALLEL_HANDS = True
+DEFAULT_SPECULATIVE_PREFETCH = True
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG_PATH = REPO_ROOT / ".config"
@@ -99,6 +101,8 @@ class AppConfig:
     max_tension_beats: int = DEFAULT_MAX_TENSION_BEATS
     sampling_temperature: float = DEFAULT_SAMPLING_TEMPERATURE
     sampling_top_p: float = DEFAULT_SAMPLING_TOP_P
+    parallel_hands: bool = DEFAULT_PARALLEL_HANDS
+    speculative_prefetch: bool = DEFAULT_SPECULATIVE_PREFETCH
 
     def __post_init__(self) -> None:
         self.provider = _normalize_provider(self.provider)
@@ -124,6 +128,8 @@ class AppConfig:
         self.max_tension_beats = max(1, min(8, int(self.max_tension_beats)))
         self.sampling_temperature = max(0.0, min(2.0, float(self.sampling_temperature)))
         self.sampling_top_p = max(0.1, min(1.0, float(self.sampling_top_p)))
+        self.parallel_hands = bool(self.parallel_hands)
+        self.speculative_prefetch = bool(self.speculative_prefetch)
 
     def to_dict(self, include_api_key: bool = True) -> dict[str, Any]:
         """Serialize configuration to a JSON-compatible dictionary."""
@@ -148,6 +154,8 @@ class AppConfig:
             "max_tension_beats": self.max_tension_beats,
             "sampling_temperature": self.sampling_temperature,
             "sampling_top_p": self.sampling_top_p,
+            "parallel_hands": self.parallel_hands,
+            "speculative_prefetch": self.speculative_prefetch,
         }
 
     def __repr__(self) -> str:
@@ -167,7 +175,9 @@ class AppConfig:
             f"superposition_max_retries={self.superposition_max_retries!r}, "
             f"max_tension_beats={self.max_tension_beats!r}, "
             f"sampling_temperature={self.sampling_temperature!r}, "
-            f"sampling_top_p={self.sampling_top_p!r})"
+            f"sampling_top_p={self.sampling_top_p!r}, "
+            f"parallel_hands={self.parallel_hands!r}, "
+            f"speculative_prefetch={self.speculative_prefetch!r})"
         )
 
 
@@ -233,6 +243,18 @@ def load_config(config_path: Path | str | None = None) -> AppConfig:
         if raw_sampling_top_p is None
         else float(raw_sampling_top_p)
     )
+    raw_parallel_hands = data.get("parallel_hands")
+    parallel_hands = (
+        DEFAULT_PARALLEL_HANDS
+        if raw_parallel_hands is None
+        else bool(raw_parallel_hands)
+    )
+    raw_speculative_prefetch = data.get("speculative_prefetch")
+    speculative_prefetch = (
+        DEFAULT_SPECULATIVE_PREFETCH
+        if raw_speculative_prefetch is None
+        else bool(raw_speculative_prefetch)
+    )
 
     return AppConfig(
         provider=provider,
@@ -252,6 +274,8 @@ def load_config(config_path: Path | str | None = None) -> AppConfig:
         max_tension_beats=max_tension_beats,
         sampling_temperature=sampling_temperature,
         sampling_top_p=sampling_top_p,
+        parallel_hands=parallel_hands,
+        speculative_prefetch=speculative_prefetch,
     )
 
 
@@ -318,6 +342,8 @@ def bootstrap_config_from_opencode(
         max_tension_beats=DEFAULT_MAX_TENSION_BEATS,
         sampling_temperature=DEFAULT_SAMPLING_TEMPERATURE,
         sampling_top_p=DEFAULT_SAMPLING_TOP_P,
+        parallel_hands=DEFAULT_PARALLEL_HANDS,
+        speculative_prefetch=DEFAULT_SPECULATIVE_PREFETCH,
     )
 
     target_path.parent.mkdir(parents=True, exist_ok=True)

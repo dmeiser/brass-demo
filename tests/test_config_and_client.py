@@ -9,8 +9,10 @@ import socket
 import stat
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -20,10 +22,12 @@ from piano_demo.config import (
     DEFAULT_COMPOSITION_CONTEXT_MAX_BEATS,
     DEFAULT_COMPOSITION_CONTEXT_MAX_CHARS,
     DEFAULT_MAX_TENSION_BEATS,
+    DEFAULT_PARALLEL_HANDS,
     DEFAULT_PREBUFFER_EVENTS,
     DEFAULT_QUEUE_MAXSIZE,
     DEFAULT_SAMPLING_TEMPERATURE,
     DEFAULT_SAMPLING_TOP_P,
+    DEFAULT_SPECULATIVE_PREFETCH,
     DEFAULT_SUPERPOSITION_CANDIDATES,
     DEFAULT_SUPERPOSITION_MAX_RETRIES,
     AppConfig,
@@ -177,7 +181,64 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(example_data["max_tension_beats"], 2)
         self.assertEqual(example_data["sampling_temperature"], 0.0)
         self.assertEqual(example_data["sampling_top_p"], 0.92)
+        self.assertTrue(example_data["parallel_hands"])
+        self.assertTrue(example_data["speculative_prefetch"])
         self.assertEqual(example_data["api_key"], "YOUR_OPENCODE_API_KEY")
+
+    def test_parallel_hands_and_speculative_prefetch_defaults_and_loading(self) -> None:
+        default_cfg = AppConfig()
+        self.assertTrue(DEFAULT_PARALLEL_HANDS)
+        self.assertTrue(DEFAULT_SPECULATIVE_PREFETCH)
+        self.assertTrue(default_cfg.parallel_hands)
+        self.assertTrue(default_cfg.speculative_prefetch)
+        self.assertTrue(default_cfg.to_dict()["parallel_hands"])
+        self.assertTrue(default_cfg.to_dict()["speculative_prefetch"])
+        self.assertIn("parallel_hands=True", repr(default_cfg))
+        self.assertIn("speculative_prefetch=True", repr(default_cfg))
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            legacy_cfg_path = tmp / ".config.legacy"
+            legacy_cfg_path.write_text(
+                json.dumps({"model": "opencode/jev-1.13-free", "api_key": "k"}),
+                encoding="utf-8",
+            )
+            legacy_cfg = load_config(legacy_cfg_path)
+            self.assertTrue(legacy_cfg.parallel_hands)
+            self.assertTrue(legacy_cfg.speculative_prefetch)
+
+            custom_cfg_path = tmp / ".config.custom"
+            custom_cfg_path.write_text(
+                json.dumps(
+                    {
+                        "model": "opencode/jev-1.13-free",
+                        "api_key": "k",
+                        "parallel_hands": False,
+                        "speculative_prefetch": False,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            custom_cfg = load_config(custom_cfg_path)
+            self.assertFalse(custom_cfg.parallel_hands)
+            self.assertFalse(custom_cfg.speculative_prefetch)
+            self.assertFalse(custom_cfg.to_dict()["parallel_hands"])
+            self.assertFalse(custom_cfg.to_dict()["speculative_prefetch"])
+            self.assertIn("parallel_hands=False", repr(custom_cfg))
+            self.assertIn("speculative_prefetch=False", repr(custom_cfg))
+
+            auth_path = tmp / "auth.json"
+            auth_path.write_text(
+                json.dumps({"opencode": {"type": "api", "key": "k"}}),
+                encoding="utf-8",
+            )
+            boot_path = tmp / ".config.boot"
+            boot_cfg = bootstrap_config_from_opencode(config_path=boot_path, auth_path=auth_path)
+            self.assertTrue(boot_cfg.parallel_hands)
+            self.assertTrue(boot_cfg.speculative_prefetch)
+            boot_json = json.loads(boot_path.read_text(encoding="utf-8"))
+            self.assertTrue(boot_json["parallel_hands"])
+            self.assertTrue(boot_json["speculative_prefetch"])
 
     def test_sampling_temperature_and_top_p_defaults_loading_and_clamping(self) -> None:
         default_cfg = AppConfig()
@@ -920,6 +981,95 @@ class TestSystemOneDecisionClient(unittest.TestCase):
             res = mock_client.decide("mock-state", q)
             self.assertEqual(mock_calls, 1)
             self.assertEqual(res.answers["q1"].choice, "opt_a")
+
+    def test_concurrent_decide_calls_execute_in_parallel(self) -> None:
+        q = [DecisionQuestion("q1", "choice", "Pick", {"opt_a": None})]
+
+        class SlowParallelHandler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_POST(self) -> None:  # noqa: N802
+                length = int(self.headers.get("Content-Length", "0"))
+                req_json = json.loads(self.rfile.read(length).decode("utf-8"))
+                time.sleep(0.10)
+                body = json.dumps(
+                    {
+                        "model": "jev-1.13-free",
+                        "answers": {
+                            "q1": {"type": "choice", "choice": str(req_json["state"])}
+                        },
+                    }
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+                return
+
+        server = self._start_server(SlowParallelHandler)
+        for use_httpx in ([True, False] if httpx is not None else [False]):
+            with self.subTest(use_httpx=use_httpx):
+                client = SystemOneDecisionClient(
+                    AppConfig(
+                        api_base_url=f"http://127.0.0.1:{server.server_port}/v1",
+                        api_key="parallel-tok",
+                        timeout_seconds=5.0,
+                    ),
+                    use_httpx=use_httpx,
+                )
+                self.addCleanup(client.close)
+
+                # Warm pool/thread-local check not needed for parallel timing; 3 calls at 100ms each
+                # would take >= 300ms if serialized, and ~100ms when truly concurrent.
+                started = time.monotonic()
+                with ThreadPoolExecutor(max_workers=3) as pool:
+                    futures = [pool.submit(client.decide, f"p-{i}", q) for i in range(3)]
+                    choices = [f.result(timeout=5.0).answers["q1"].choice for f in futures]
+                elapsed_ms = (time.monotonic() - started) * 1000.0
+
+                self.assertEqual(choices, ["p-0", "p-1", "p-2"])
+                self.assertLess(elapsed_ms, 220.0)
+
+                if use_httpx:
+                    httpx_client = client._get_httpx_client()
+                    pool_limits = httpx_client._transport._pool._max_connections
+                    keepalive_limits = httpx_client._transport._pool._max_keepalive_connections
+                    self.assertEqual(pool_limits, 16)
+                    self.assertEqual(keepalive_limits, 16)
+                else:
+                    self.assertEqual(len(client._stdlib_connections), 3)
+                    client.close()
+                    self.assertEqual(len(client._stdlib_connections), 0)
+
+        if httpx is not None:
+            def mock_handler(request: Any) -> Any:
+                payload = json.loads(request.content.decode("utf-8"))
+                time.sleep(0.10)
+                return httpx.Response(
+                    200,
+                    json={
+                        "model": "jev-1.13-free",
+                        "answers": {
+                            "q1": {"type": "choice", "choice": str(payload["state"])}
+                        },
+                    },
+                )
+
+            mock_client = SystemOneDecisionClient(
+                AppConfig(api_base_url="https://opencode.ai/inference/systemone/v1", api_key="mock-tok"),
+                transport=httpx.MockTransport(mock_handler),
+            )
+            self.addCleanup(mock_client.close)
+            started = time.monotonic()
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                futures = [pool.submit(mock_client.decide, f"m-{i}", q) for i in range(3)]
+                mock_choices = [f.result(timeout=5.0).answers["q1"].choice for f in futures]
+            elapsed_ms = (time.monotonic() - started) * 1000.0
+            self.assertEqual(mock_choices, ["m-0", "m-1", "m-2"])
+            self.assertLess(elapsed_ms, 220.0)
 
 
 if __name__ == "__main__":

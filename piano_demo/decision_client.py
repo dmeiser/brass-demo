@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import http.client
+import importlib.util
 import json
 import threading
 import time
@@ -65,6 +66,14 @@ def _is_stale_connection_error(exc: BaseException) -> bool:
             return False
         return True
     return False
+
+
+def _is_h2_available() -> bool:
+    """Return True if the ``h2`` package is importable for HTTP/2 support."""
+    try:
+        return importlib.util.find_spec("h2") is not None
+    except (ImportError, ValueError):
+        return False
 
 
 class DecisionModelError(RuntimeError):
@@ -205,7 +214,8 @@ def _parse_answer(key: str, raw_answer: Any, default_qtype: str) -> DecisionAnsw
 class SystemOneDecisionClient:
     """Persistent keep-alive HTTP/TLS client for the OpenCode System One endpoint."""
 
-    _MAX_POOL_SIZE = 4
+    _MAX_CONNECTIONS = 16
+    _MAX_KEEPALIVE_CONNECTIONS = 16
 
     def __init__(
         self,
@@ -219,6 +229,7 @@ class SystemOneDecisionClient:
         self.endpoint = base if base.lower().endswith("/systemone") else f"{base}/systemone"
         self._parsed_endpoint = urllib.parse.urlsplit(self.endpoint)
         self._lock = threading.Lock()
+        self._token_lock = threading.Lock()
         self._active_api_key = config.api_key.strip()
         self._closed = False
         self._transport = transport
@@ -226,7 +237,8 @@ class SystemOneDecisionClient:
             (httpx is not None) if use_httpx is None else bool(use_httpx and httpx is not None)
         )
         self._httpx_client: Any = None
-        self._stdlib_pool: list[http.client.HTTPConnection] = []
+        self._thread_local = threading.local()
+        self._stdlib_connections: set[http.client.HTTPConnection] = set()
 
     def __enter__(self) -> SystemOneDecisionClient:
         return self
@@ -240,8 +252,11 @@ class SystemOneDecisionClient:
             self._closed = True
             httpx_client = self._httpx_client
             self._httpx_client = None
-            conns = self._stdlib_pool[:]
-            self._stdlib_pool.clear()
+            conns = list(self._stdlib_connections)
+            self._stdlib_connections.clear()
+
+        if getattr(self._thread_local, "conn", None) is not None:
+            self._thread_local.conn = None
 
         if httpx_client is not None:
             try:
@@ -255,7 +270,7 @@ class SystemOneDecisionClient:
                 pass
 
     def _get_active_token(self) -> str:
-        with self._lock:
+        with self._token_lock:
             token = self._active_api_key or self.config.api_key.strip()
         return token or "public"
 
@@ -263,7 +278,7 @@ class SystemOneDecisionClient:
         fallback = getattr(self.config, "fallback_api_key", "").strip()
         if not fallback or fallback == failed_token:
             return False
-        with self._lock:
+        with self._token_lock:
             if self._active_api_key == fallback:
                 return True
             self._active_api_key = fallback
@@ -301,22 +316,22 @@ class SystemOneDecisionClient:
                 kwargs: dict[str, Any] = {
                     "timeout": self.config.timeout_seconds,
                     "limits": httpx.Limits(
-                        max_keepalive_connections=self._MAX_POOL_SIZE,
-                        max_connections=self._MAX_POOL_SIZE * 2,
+                        max_connections=self._MAX_CONNECTIONS,
+                        max_keepalive_connections=self._MAX_KEEPALIVE_CONNECTIONS,
                     ),
                 }
                 if httpx is not None and isinstance(self._transport, httpx.BaseTransport):
                     kwargs["transport"] = self._transport
+                if _is_h2_available():
+                    try:
+                        self._httpx_client = httpx.Client(http2=True, **kwargs)
+                        return self._httpx_client
+                    except ImportError:
+                        pass
                 self._httpx_client = httpx.Client(**kwargs)
             return self._httpx_client
 
-    def _acquire_stdlib_conn(self) -> http.client.HTTPConnection:
-        with self._lock:
-            if self._closed:
-                raise DecisionModelError("Decision client is closed")
-            if self._stdlib_pool:
-                return self._stdlib_pool.pop()
-
+    def _create_stdlib_conn(self) -> http.client.HTTPConnection:
         host = self._parsed_endpoint.hostname
         if not host:
             raise DecisionModelError(f"Invalid System One endpoint URL: {self.endpoint!r}")
@@ -330,17 +345,35 @@ class SystemOneDecisionClient:
             return http.client.HTTPConnection(host, port=port, timeout=timeout)
         raise DecisionModelError(f"Unsupported URL scheme for System One endpoint: {scheme!r}")
 
-    def _release_stdlib_conn(self, conn: http.client.HTTPConnection) -> None:
-        keep = False
+    def _acquire_stdlib_conn(self) -> http.client.HTTPConnection:
+        conn: http.client.HTTPConnection | None = getattr(self._thread_local, "conn", None)
         with self._lock:
-            if not self._closed and len(self._stdlib_pool) < self._MAX_POOL_SIZE:
-                self._stdlib_pool.append(conn)
-                keep = True
-        if not keep:
-            try:
-                conn.close()
-            except OSError:
-                pass
+            if self._closed:
+                raise DecisionModelError("Decision client is closed")
+        if conn is not None:
+            return conn
+
+        new_conn = self._create_stdlib_conn()
+        with self._lock:
+            if self._closed:
+                try:
+                    new_conn.close()
+                except OSError:
+                    pass
+                raise DecisionModelError("Decision client is closed")
+            self._stdlib_connections.add(new_conn)
+        self._thread_local.conn = new_conn
+        return new_conn
+
+    def _discard_stdlib_conn(self, conn: http.client.HTTPConnection) -> None:
+        if getattr(self._thread_local, "conn", None) is conn:
+            self._thread_local.conn = None
+        with self._lock:
+            self._stdlib_connections.discard(conn)
+        try:
+            conn.close()
+        except OSError:
+            pass
 
     def _send_httpx(self, req: urllib.request.Request) -> bytes:
         client = self._get_httpx_client()
@@ -369,10 +402,7 @@ class SystemOneDecisionClient:
             resp = conn.getresponse()
             raw_bytes = resp.read()
         except BaseException:
-            try:
-                conn.close()
-            except OSError:
-                pass
+            self._discard_stdlib_conn(conn)
             raise
 
         conn_hdr = (resp.getheader("Connection") or "").lower()
@@ -380,24 +410,14 @@ class SystemOneDecisionClient:
 
         if resp.status >= 400:
             if should_close or resp.status >= 500:
-                try:
-                    conn.close()
-                except OSError:
-                    pass
-            else:
-                self._release_stdlib_conn(conn)
+                self._discard_stdlib_conn(conn)
             detail = raw_bytes.decode("utf-8", errors="replace").strip()[:300]
             raise DecisionModelError(
                 f"System One HTTP {resp.status}: {detail or resp.reason}"
             )
 
         if should_close:
-            try:
-                conn.close()
-            except OSError:
-                pass
-        else:
-            self._release_stdlib_conn(conn)
+            self._discard_stdlib_conn(conn)
         return raw_bytes
 
     def _send_custom_transport(self, req: urllib.request.Request) -> bytes:
@@ -470,6 +490,9 @@ class SystemOneDecisionClient:
             except BaseException as exc:  # noqa: BLE001 - forwarded to caller thread
                 result["error"] = exc
             finally:
+                local_conn = getattr(self._thread_local, "conn", None)
+                if local_conn is not None:
+                    self._discard_stdlib_conn(local_conn)
                 done_event.set()
 
         thread = threading.Thread(target=_worker, name="systemone-http", daemon=True)

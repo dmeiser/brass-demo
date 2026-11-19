@@ -17,7 +17,7 @@ from piano_demo.decision_client import (
     DecisionQuestion,
     DecisionResponse,
 )
-from piano_demo.decision_tree import PianoDecisionEngine
+from piano_demo.decision_tree import PianoDecisionEngine, build_chord_pitches
 from piano_demo.models import (
     MIDI_MAX,
     MIDI_MIN,
@@ -242,6 +242,7 @@ class TestDecisionEngine(unittest.TestCase):
         verdicts: dict[int, str] | None = None,
         sound_good_confs: dict[int, float] | None = None,
         too_repetitive: dict[int, float] | None = None,
+        is_song_done: float | None = None,
     ) -> dict[str, DecisionAnswer]:
         default_scores = scores or {
             i: (0.91 if i == winner else 0.45) for i in range(1, k + 1)
@@ -277,29 +278,90 @@ class TestDecisionEngine(unittest.TestCase):
                 f"candidate_{winner}",
                 conf=default_scores.get(winner, 0.91),
             )
+        if is_song_done is not None:
+            ans["is_song_done"] = _noul("is_song_done", is_song_done)
         return ans
 
     @classmethod
     def _answer_setup_if_applicable(
         cls,
-        q: DecisionQuestion,
+        questions: DecisionQuestion | list[DecisionQuestion],
         overrides: dict[str, str] | None = None,
     ) -> dict[str, DecisionAnswer] | None:
         setup_map = cls._setup_defaults(overrides)
-        if q.key in setup_map:
-            return {q.key: _choice(q.key, setup_map[q.key])}
+        qlist = [questions] if isinstance(questions, DecisionQuestion) else list(questions)
+        if qlist and all(q.key in setup_map for q in qlist):
+            return {q.key: _choice(q.key, setup_map[q.key]) for q in qlist}
         return None
 
+    @staticmethod
+    def _answer_step3_batch(
+        questions: list[DecisionQuestion],
+        durations: dict[str, str] | str = "quarter",
+        actions: dict[str, str] | str = "chord_block",
+        articulations: dict[str, str] | str = "legato",
+        dynamics: dict[str, str] | str = "mf",
+        sustain: str = "up",
+        soft: str = "up",
+    ) -> dict[str, DecisionAnswer]:
+        ans: dict[str, DecisionAnswer] = {}
+        for q in questions:
+            if q.key.endswith("_duration"):
+                val = (
+                    durations.get(q.key, "quarter")
+                    if isinstance(durations, dict)
+                    else durations
+                )
+                ans[q.key] = _choice(q.key, val)
+            elif q.key in ("lh_action", "rh_action"):
+                val = (
+                    actions.get(q.key, "chord_block")
+                    if isinstance(actions, dict)
+                    else actions
+                )
+                ans[q.key] = _choice(q.key, val)
+            elif q.key.endswith("_articulation"):
+                val = (
+                    articulations.get(q.key, "legato")
+                    if isinstance(articulations, dict)
+                    else articulations
+                )
+                ans[q.key] = _choice(q.key, val)
+            elif q.key.endswith("_dynamic"):
+                val = (
+                    dynamics.get(q.key, "mf")
+                    if isinstance(dynamics, dict)
+                    else dynamics
+                )
+                ans[q.key] = _choice(q.key, val)
+            elif q.key == "sustain_pedal":
+                ans[q.key] = _choice(q.key, sustain)
+            elif q.key == "soft_pedal":
+                ans[q.key] = _choice(q.key, soft)
+        return ans
+
     def test_setup_passes_each_prior_answer_to_next_question(self) -> None:
-        setup_calls: list[tuple[str, dict, list[str]]] = []
+        setup_calls: list[tuple[list[str], dict, list[str]]] = []
 
         def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
             self.assertEqual(next(iter(state.keys())), "composition_played_so_far")
-            if len(questions) == 1 and questions[0].key in self._setup_defaults():
-                q = questions[0]
+            setup_ans = self._answer_setup_if_applicable(
+                questions,
+                {
+                    "key_signature": "D minor",
+                    "musical_style": "romantic_expressive",
+                    "time_signature": "3/4",
+                    "tempo_bpm": "108",
+                    "rh_clef": "Treble",
+                    "lh_clef": "Treble",
+                    "pickup_measure": "pickup_anacrusis",
+                    "opening_dynamic": "mf",
+                },
+            )
+            if setup_ans is not None:
                 setup_calls.append(
                     (
-                        q.key,
+                        [q.key for q in questions],
                         dict(state.get("setup_decisions_so_far", {})),
                         [
                             str(state["key_signature"]),
@@ -313,43 +375,23 @@ class TestDecisionEngine(unittest.TestCase):
                         ],
                     )
                 )
-                return self._answer_setup_if_applicable(
-                    q,
-                    {
-                        "key_signature": "D minor",
-                        "musical_style": "romantic_expressive",
-                        "time_signature": "3/4",
-                        "tempo_bpm": "108",
-                        "rh_clef": "Treble",
-                        "lh_clef": "Treble",
-                        "pickup_measure": "pickup_anacrusis",
-                        "opening_dynamic": "mf",
-                    },
-                )
-            q = questions[0]
-            if q.key == "lh_play":
-                return {"lh_play": _noul("lh_play", 0.1)}
-            if q.key == "rh_play":
-                return {"rh_play": _noul("rh_play", 0.9)}
-            if q.key == "rh_f1_play":
-                return {"rh_f1_play": _noul("rh_f1_play", 0.9)}
-            if q.key.startswith("rh_f") and q.key.endswith("_play"):
-                return {q.key: _noul(q.key, 0.1)}
-            if q.key == "rh_f1_pitch":
+                return setup_ans
+
+            keys = {q.key for q in questions}
+            if keys == {"lh_mode", "rh_mode"}:
+                return {
+                    "lh_mode": _choice("lh_mode", "rest_or_hold"),
+                    "rh_mode": _choice("rh_mode", "one_finger"),
+                }
+            if keys == {"rh_finger"}:
+                return {"rh_finger": _choice("rh_finger", "f1")}
+            if keys == {"rh_f1_pitch"}:
                 return {"rh_f1_pitch": _choice("rh_f1_pitch", "D4")}
-            if q.key == "rh_f1_duration":
-                return {"rh_f1_duration": _choice("rh_f1_duration", "quarter")}
-            if q.key == "rh_articulation":
-                return {"rh_articulation": _choice("rh_articulation", "legato")}
-            if q.key == "rh_dynamic":
-                return {"rh_dynamic": _choice("rh_dynamic", "mf")}
-            if q.key in ("sustain_pedal", "soft_pedal"):
-                return {q.key: _choice(q.key, "up")}
-            if any(x.key == "superposition_choice" for x in questions):
-                return self._superposition_answers(winner=1)
-            if q.key == "is_song_done":
-                return {"is_song_done": _noul("is_song_done", 0.95)}
-            raise AssertionError(f"Unexpected question: {[x.key for x in questions]}")
+            if "sustain_pedal" in keys:
+                return self._answer_step3_batch(questions, durations="quarter")
+            if "superposition_choice" in keys:
+                return self._superposition_answers(winner=1, is_song_done=0.95)
+            raise AssertionError(f"Unexpected question batch: {[x.key for x in questions]}")
 
         engine = PianoDecisionEngine(
             client=FakeDecisionClient(resolver),
@@ -358,46 +400,39 @@ class TestDecisionEngine(unittest.TestCase):
         final_snap = engine.run_sync(max_steps=1)
         self.assertEqual(final_snap.status, "done")
 
+        # 4 logical top-down layers:
         self.assertEqual(
             [k for k, _, _ in setup_calls],
             [
-                "key_signature",
-                "musical_style",
-                "time_signature",
-                "tempo_bpm",
-                "rh_clef",
-                "lh_clef",
-                "pickup_measure",
-                "opening_dynamic",
+                ["key_signature"],
+                ["musical_style"],
+                ["time_signature", "tempo_bpm"],
+                ["rh_clef", "lh_clef", "pickup_measure", "opening_dynamic"],
             ],
         )
-        # Step 1 (key_signature): empty prior setup_decisions_so_far
+        # Layer 1 (key_signature): empty prior setup_decisions_so_far
         self.assertEqual(setup_calls[0][1], {})
-        # Step 4 (tempo_bpm): sees key_signature, musical_style, and time_signature
+        # Layer 2 (musical_style): sees key_signature
+        self.assertEqual(setup_calls[1][1], {"key_signature": "D minor"})
+        # Layer 3 (time_signature, tempo_bpm): sees key_signature and musical_style
+        self.assertEqual(
+            setup_calls[2][1],
+            {"key_signature": "D minor", "musical_style": "romantic_expressive"},
+        )
+        self.assertEqual(setup_calls[2][2][:2], ["D minor", "romantic_expressive"])
+        # Layer 4 (clefs, pickup, dynamic): sees key_signature, musical_style, time_signature, tempo_bpm
         self.assertEqual(
             setup_calls[3][1],
             {
                 "key_signature": "D minor",
                 "musical_style": "romantic_expressive",
                 "time_signature": "3/4",
+                "tempo_bpm": 108,
             },
         )
-        self.assertEqual(setup_calls[3][2][:3], ["D minor", "romantic_expressive", "3/4"])
-        # Step 6 (lh_clef): sees rh_clef (plus all earlier setup choices)
-        self.assertEqual(setup_calls[5][1]["rh_clef"], "Treble")
-        self.assertEqual(setup_calls[5][1]["tempo_bpm"], 108)
-        # Step 8 (opening_dynamic): sees all 7 prior setup choices including lh_clef and pickup_measure
         self.assertEqual(
-            setup_calls[7][1],
-            {
-                "key_signature": "D minor",
-                "musical_style": "romantic_expressive",
-                "time_signature": "3/4",
-                "tempo_bpm": 108,
-                "rh_clef": "Treble",
-                "lh_clef": "Treble",
-                "pickup_measure": "pickup_anacrusis",
-            },
+            setup_calls[3][2][:4],
+            ["D minor", "romantic_expressive", "3/4", "108"],
         )
 
     def test_sequential_finger_descent_passes_prior_finger_notes_and_durations_to_next_finger(
@@ -407,101 +442,107 @@ class TestDecisionEngine(unittest.TestCase):
 
         def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
             self.assertEqual(next(iter(state.keys())), "composition_played_so_far")
-            if len(questions) == 1:
-                ans = self._answer_setup_if_applicable(questions[0])
-                if ans is not None:
-                    return ans
+            setup_ans = self._answer_setup_if_applicable(questions)
+            if setup_ans is not None:
+                return setup_ans
 
             keys = [q.key for q in questions]
-            # Every non-Super-Positioning step must be a single sequential question!
-            if "superposition_choice" not in keys:
-                self.assertEqual(len(questions), 1, f"Expected single question, got {keys}")
-            q = questions[0]
+            key_set = set(keys)
+            tag = (
+                "mode_selection"
+                if key_set == {"lh_mode", "rh_mode"}
+                else (
+                    "step3_expression"
+                    if "sustain_pedal" in key_set
+                    else (
+                        "superposition"
+                        if "superposition_choice" in key_set
+                        else (
+                            "lh_fingers_play"
+                            if "lh_f5_play" in key_set
+                            else (
+                                "rh_fingers_play"
+                                if "rh_f1_play" in key_set
+                                else keys[0]
+                            )
+                        )
+                    )
+                )
+            )
             observed_states.append(
                 (
-                    q.key if "superposition_choice" not in keys else "superposition",
+                    tag,
                     {
                         "composition_played_so_far": state["composition_played_so_far"],
                         "current_tick_decisions": list(
                             state.get("current_tick_decisions", [])
                         ),
                         "proposed_tick_summary": state.get("proposed_tick_summary", ""),
+                        "projected_composition_after_candidate_1": state.get(
+                            "projected_composition_after_candidate_1", ""
+                        ),
                     },
                 )
             )
 
-            if q.key == "lh_play":
-                return {"lh_play": _noul("lh_play", 0.92)}
-            if q.key == "lh_f5_play":
-                return {"lh_f5_play": _noul("lh_f5_play", 0.90)}
-            if q.key == "lh_f5_pitch":
+            if key_set == {"lh_mode", "rh_mode"}:
+                return {
+                    "lh_mode": _choice("lh_mode", "individual_fingers"),
+                    "rh_mode": _choice("rh_mode", "individual_fingers"),
+                }
+            if "lh_f5_play" in key_set:
+                return {
+                    q.key: _noul(
+                        q.key, 0.90 if q.key in ("lh_f5_play", "lh_f3_play") else 0.05
+                    )
+                    for q in questions
+                }
+            if "rh_f1_play" in key_set:
+                return {
+                    q.key: _noul(
+                        q.key, 0.90 if q.key in ("rh_f1_play", "rh_f2_play") else 0.05
+                    )
+                    for q in questions
+                }
+            if key_set == {"lh_f5_pitch"}:
                 return {"lh_f5_pitch": _choice("lh_f5_pitch", "C2")}
-            if q.key == "lh_f5_duration":
-                return {"lh_f5_duration": _choice("lh_f5_duration", "half")}
-            if q.key == "lh_f4_play":
-                return {"lh_f4_play": _noul("lh_f4_play", 0.10)}
-            if q.key == "lh_f3_play":
-                return {"lh_f3_play": _noul("lh_f3_play", 0.85)}
-            if q.key == "lh_f3_pitch":
+            if key_set == {"lh_f3_pitch"}:
                 return {"lh_f3_pitch": _choice("lh_f3_pitch", "G2")}
-            if q.key == "lh_f3_duration":
-                return {"lh_f3_duration": _choice("lh_f3_duration", "quarter")}
-            if q.key in ("lh_f2_play", "lh_f1_play"):
-                return {q.key: _noul(q.key, 0.05)}
-            if q.key == "lh_action":
-                self.assertEqual(q.instructions, "How should the left hand play these notes?")
-                self.assertEqual(set(q.criteria.keys()), {"chord_block", "chord_roll"})
-                return {"lh_action": _choice("lh_action", "chord_block")}
-            if q.key == "lh_articulation":
-                return {"lh_articulation": _choice("lh_articulation", "tenuto")}
-            if q.key == "lh_dynamic":
-                return {"lh_dynamic": _choice("lh_dynamic", "mf")}
-
-            if q.key == "rh_play":
-                return {"rh_play": _noul("rh_play", 0.95)}
-            if q.key == "rh_f1_play":
-                return {"rh_f1_play": _noul("rh_f1_play", 0.90)}
-            if q.key == "rh_f1_pitch":
+            if key_set == {"rh_f1_pitch"}:
                 return {"rh_f1_pitch": _choice("rh_f1_pitch", "E4")}
-            if q.key == "rh_f1_duration":
-                return {"rh_f1_duration": _choice("rh_f1_duration", "eighth")}
-            if q.key == "rh_f2_play":
-                return {"rh_f2_play": _noul("rh_f2_play", 0.88)}
-            if q.key == "rh_f2_pitch":
+            if key_set == {"rh_f2_pitch"}:
                 return {"rh_f2_pitch": _choice("rh_f2_pitch", "G4")}
-            if q.key == "rh_f2_duration":
-                return {"rh_f2_duration": _choice("rh_f2_duration", "quarter")}
-            if q.key in ("rh_f3_play", "rh_f4_play", "rh_f5_play"):
-                return {q.key: _noul(q.key, 0.05)}
-            if q.key == "rh_action":
-                self.assertEqual(q.instructions, "How should the right hand play these notes?")
-                self.assertEqual(set(q.criteria.keys()), {"chord_block", "chord_roll"})
-                return {"rh_action": _choice("rh_action", "chord_roll")}
-            if q.key == "rh_articulation":
-                return {"rh_articulation": _choice("rh_articulation", "legato")}
-            if q.key == "rh_dynamic":
-                return {"rh_dynamic": _choice("rh_dynamic", "f")}
-
-            if q.key == "sustain_pedal":
-                return {"sustain_pedal": _choice("sustain_pedal", "down")}
-            if q.key == "soft_pedal":
-                return {"soft_pedal": _choice("soft_pedal", "up")}
-            if "superposition_choice" in keys:
-                return self._superposition_answers(winner=1)
-            if q.key == "is_song_done":
-                return {"is_song_done": _noul("is_song_done", 0.95)}
+            if "sustain_pedal" in key_set:
+                return self._answer_step3_batch(
+                    questions,
+                    durations={
+                        "lh_f5_duration": "half",
+                        "lh_f3_duration": "quarter",
+                        "rh_f1_duration": "eighth",
+                        "rh_f2_duration": "quarter",
+                    },
+                    actions={"lh_action": "chord_block", "rh_action": "chord_roll"},
+                    articulations={"lh_articulation": "tenuto", "rh_articulation": "legato"},
+                    dynamics={"lh_dynamic": "mf", "rh_dynamic": "f"},
+                    sustain="down",
+                    soft="up",
+                )
+            if "superposition_choice" in key_set:
+                return self._superposition_answers(winner=1, is_song_done=0.95)
             raise AssertionError(f"Unexpected question batch: {keys}")
 
+        cfg = self._fast_config()
+        cfg.parallel_hands = False
         engine = PianoDecisionEngine(
             client=FakeDecisionClient(resolver),
-            config=self._fast_config(),
+            config=cfg,
         )
         final_snap = engine.run_sync(max_steps=1)
         self.assertEqual(final_snap.status, "done")
 
         by_key = dict(observed_states)
 
-        # 1. lh_f3_pitch sees lh_f5's exact pitch (C2 / ABC C,,) and duration (half / ABC C,,8) in current_tick_decisions!
+        # 1. lh_f3_pitch sees lh_f5's exact pitch (C2 / ABC C,,) sequentially!
         lh_f3_pitch_decs = by_key["lh_f3_pitch"]["current_tick_decisions"]
         self.assertIn(
             {
@@ -514,41 +555,8 @@ class TestDecisionEngine(unittest.TestCase):
             },
             lh_f3_pitch_decs,
         )
-        self.assertIn(
-            {
-                "decision": "lh_f5_duration",
-                "hand": "LH",
-                "finger": 5,
-                "answer": "half",
-                "duration_beats": 2.0,
-                "abc_units": 8,
-                "abc": "C,,8",
-            },
-            lh_f3_pitch_decs,
-        )
 
-        # 2. rh_play sees EVERY Left Hand decision!
-        rh_play_keys = [d["decision"] for d in by_key["rh_play"]["current_tick_decisions"]]
-        self.assertEqual(
-            rh_play_keys,
-            [
-                "lh_play",
-                "lh_f5_play",
-                "lh_f5_pitch",
-                "lh_f5_duration",
-                "lh_f4_play",
-                "lh_f3_play",
-                "lh_f3_pitch",
-                "lh_f3_duration",
-                "lh_f2_play",
-                "lh_f1_play",
-                "lh_action",
-                "lh_articulation",
-                "lh_dynamic",
-            ],
-        )
-
-        # 3. rh_f2_pitch sees rh_f1's exact pitch (E4 / ABC E) and duration (eighth / ABC E2) AND all LH notes!
+        # 2. rh_f2_pitch sees rh_f1's exact pitch (E4 / ABC E) sequentially!
         rh_f2_pitch_decs = by_key["rh_f2_pitch"]["current_tick_decisions"]
         self.assertIn(
             {
@@ -561,144 +569,135 @@ class TestDecisionEngine(unittest.TestCase):
             },
             rh_f2_pitch_decs,
         )
-        self.assertIn(
-            {
-                "decision": "rh_f1_duration",
-                "hand": "RH",
-                "finger": 1,
-                "answer": "eighth",
-                "duration_beats": 0.5,
-                "abc_units": 2,
-                "abc": "E2",
-            },
-            rh_f2_pitch_decs,
-        )
 
-        # 4. sustain_pedal sees all LH & RH decisions; soft_pedal sees sustain_pedal!
-        sustain_decs = [d["decision"] for d in by_key["sustain_pedal"]["current_tick_decisions"]]
-        self.assertIn("lh_dynamic", sustain_decs)
-        self.assertIn("rh_dynamic", sustain_decs)
-        soft_decs = by_key["soft_pedal"]["current_tick_decisions"]
-        self.assertEqual(soft_decs[-1], {"decision": "sustain_pedal", "answer": "down"})
+        # 3. Batched Step 3 sees ALL chosen LH & RH pitches!
+        step3_decs = [d["decision"] for d in by_key["step3_expression"]["current_tick_decisions"]]
+        self.assertIn("lh_mode", step3_decs)
+        self.assertIn("rh_mode", step3_decs)
+        self.assertIn("lh_f5_pitch", step3_decs)
+        self.assertIn("lh_f3_pitch", step3_decs)
+        self.assertIn("rh_f1_pitch", step3_decs)
+        self.assertIn("rh_f2_pitch", step3_decs)
 
-        # 5. Super-Positioning sees complete current_tick_decisions + ABC candidate snippet!
+        # 4. Super-Positioning + is_song_done sees complete current_tick_decisions + ABC snippets + projected score!
         sp_decs = [d["decision"] for d in by_key["superposition"]["current_tick_decisions"]]
         self.assertEqual(sp_decs[-1], "soft_pedal")
+        self.assertIn("lh_f5_duration", sp_decs)
+        self.assertIn("rh_f2_duration", sp_decs)
         sp_summary = by_key["superposition"]["proposed_tick_summary"]
         self.assertIn("V:1(RH):", sp_summary)
         self.assertIn("V:2(LH):", sp_summary)
         self.assertIn("Ped.", sp_summary)
 
-        # 6. is_song_done runs AFTER tick commit and sees the committed tick in standard ABC 2.1!
-        done_comp = by_key["is_song_done"]["composition_played_so_far"]
-        self.assertIn("X:1", done_comp)
-        self.assertIn("L:1/16", done_comp)
-        self.assertIn("K:C", done_comp)
-        self.assertIn('V:1 clef=treble name="RH"', done_comp)
-        self.assertIn('V:2 clef=bass name="LH"', done_comp)
-        self.assertIn("[V:1]", done_comp)
-        self.assertIn("[V:2]", done_comp)
-        self.assertEqual(engine.get_abc_score(), done_comp)
+        proj_abc = by_key["superposition"]["projected_composition_after_candidate_1"]
+        self.assertIn("X:1", proj_abc)
+        self.assertIn("L:1/16", proj_abc)
+        self.assertIn("K:C", proj_abc)
+        self.assertIn('V:1 clef=treble name="RH"', proj_abc)
+        self.assertIn('V:2 clef=bass name="LH"', proj_abc)
+        self.assertIn("[V:1]", proj_abc)
+        self.assertIn("[V:2]", proj_abc)
+        self.assertEqual(engine.get_abc_score(), proj_abc)
 
     def test_full_lifecycle_setup_pickup_16th_ticks_rest_and_done(self) -> None:
         # Setup: G major, 4/4, 124 BPM, RH Treble, LH Bass, pickup_anacrusis, opening_dynamic=mf
-        # Tick 1 (M0 4): RH f1 plays C4 quarter (1.0b -> holds across 4, 4e, 4&, 4a)
-        # Ticks 2..4 (M0 4e, 4&, 4a): both hands say No (hold)
-        # Tick 5 (M1 1): LH f5 C3 dotted_eighth (0.75b), RH f2 E4 eighth (0.5b), sustain+soft down
-        # Tick 6 (M1 1e): both hands say No (hold)
-        # Tick 7 (M1 1&): RH f4 G4 eighth (0.5b) while LH C3 still held & RH E4 pedal-sustained!
-        # Tick 8 (M1 1a): both hands say No (hold)
-        # Tick 9 (M1 2): both hands say No, sustain_pedal=up (damps pedal-sustained notes), then M1 2a is_song_done=0.95
-        tick_idx = {"n": 0}
+        # Tick 1 (M0 4, total_ticks=0): RH f1 plays C4 quarter (1.0b -> holds across 4, 4e, 4&, 4a)
+        # Ticks 2..4 (M0 4e, 4&, 4a): rest_or_hold fast path
+        # Tick 5 (M1 1, total_ticks=4): LH f5 C3 dotted_eighth (0.75b), RH f2 E4 eighth (0.5b), sustain+soft down
+        # Tick 6 (M1 1e): rest_or_hold fast path
+        # Tick 7 (M1 1&, total_ticks=6): RH f4 G4 eighth (0.5b) while LH C3 still held & RH E4 pedal-sustained!
+        # Tick 8 (M1 1a): rest_or_hold fast path
+        # Tick 9 (M1 2, total_ticks=8): RH f1 C4 sixteenth with sustain=up (damps pedal-sustained E4),
+        # Ticks 10..12 (M1 2e, 2&, 2a): rest_or_hold fast path; M1 2a (sub_idx=3) asks is_song_done -> 0.95!
         setup_keys_seen: set[str] = set()
 
         def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
             self.assertEqual(next(iter(state.keys())), "composition_played_so_far")
             self.assertIn("composition_so_far", state)
-            if len(questions) == 1:
-                ans = self._answer_setup_if_applicable(
-                    questions[0],
-                    {
-                        "key_signature": "G major",
-                        "time_signature": "4/4",
-                        "tempo_bpm": "124",
-                        "musical_style": "classical_lyrical",
-                        "rh_clef": "Treble",
-                        "lh_clef": "Bass",
-                        "pickup_measure": "pickup_anacrusis",
-                        "opening_dynamic": "mf",
-                    },
-                )
-                if ans is not None:
-                    setup_keys_seen.add(questions[0].key)
-                    return ans
+            setup_ans = self._answer_setup_if_applicable(
+                questions,
+                {
+                    "key_signature": "G major",
+                    "time_signature": "4/4",
+                    "tempo_bpm": "124",
+                    "musical_style": "classical_lyrical",
+                    "rh_clef": "Treble",
+                    "lh_clef": "Bass",
+                    "pickup_measure": "pickup_anacrusis",
+                    "opening_dynamic": "mf",
+                },
+            )
+            if setup_ans is not None:
+                setup_keys_seen.update(setup_ans.keys())
+                return setup_ans
 
             keys = {q.key for q in questions}
-            if "superposition_choice" in keys:
-                self.assertIn("superposition_candidates", state)
-                return self._superposition_answers(winner=1)
+            total_ticks = int(state["composition_so_far"]["total_ticks"])
 
-            q = questions[0]
-            if q.key == "lh_play":
-                tick_idx["n"] += 1
+            if keys == {"lh_mode", "rh_mode"}:
                 self.assertIn("lh_fingers_state", state)
                 self.assertIn("rh_fingers_state", state)
                 self.assertIn("subdivision_index", state)
                 self.assertIn("subdivision_label", state)
-                return {"lh_play": _noul("lh_play", 0.9 if tick_idx["n"] == 5 else 0.05)}
-            if q.key == "lh_f5_play":
-                return {"lh_f5_play": _noul("lh_f5_play", 0.9)}
-            if q.key.startswith("lh_f") and q.key.endswith("_play"):
-                return {q.key: _noul(q.key, 0.05)}
-            if q.key == "lh_f5_pitch":
+                if total_ticks == 0:
+                    return {
+                        "lh_mode": _choice("lh_mode", "rest_or_hold"),
+                        "rh_mode": _choice("rh_mode", "one_finger"),
+                    }
+                if total_ticks == 4:
+                    return {
+                        "lh_mode": _choice("lh_mode", "one_finger"),
+                        "rh_mode": _choice("rh_mode", "one_finger"),
+                    }
+                if total_ticks in (6, 8):
+                    return {
+                        "lh_mode": _choice("lh_mode", "rest_or_hold"),
+                        "rh_mode": _choice("rh_mode", "one_finger"),
+                    }
+                return {
+                    "lh_mode": _choice("lh_mode", "rest_or_hold"),
+                    "rh_mode": _choice("rh_mode", "rest_or_hold"),
+                }
+
+            if keys == {"lh_finger"}:
+                return {"lh_finger": _choice("lh_finger", "f5")}
+            if keys == {"lh_f5_pitch"}:
                 return {"lh_f5_pitch": _choice("lh_f5_pitch", "C3")}
-            if q.key == "lh_f5_duration":
-                return {"lh_f5_duration": _choice("lh_f5_duration", "dotted_eighth")}
-            if q.key == "lh_articulation":
-                return {"lh_articulation": _choice("lh_articulation", "tenuto")}
-            if q.key == "lh_dynamic":
-                return {"lh_dynamic": _choice("lh_dynamic", "f")}
-
-            if q.key == "rh_play":
-                if tick_idx["n"] in (1, 5, 7):
-                    return {"rh_play": _noul("rh_play", 0.9)}
-                return {"rh_play": _noul("rh_play", 0.05)}
-            if q.key == "rh_f1_play":
-                return {"rh_f1_play": _noul("rh_f1_play", 0.9 if tick_idx["n"] == 1 else 0.05)}
-            if q.key == "rh_f2_play":
-                return {"rh_f2_play": _noul("rh_f2_play", 0.9 if tick_idx["n"] == 5 else 0.05)}
-            if q.key == "rh_f4_play":
-                return {"rh_f4_play": _noul("rh_f4_play", 0.9 if tick_idx["n"] == 7 else 0.05)}
-            if q.key.startswith("rh_f") and q.key.endswith("_play"):
-                return {q.key: _noul(q.key, 0.05)}
-            if q.key == "rh_f1_pitch":
+            if keys == {"rh_finger"}:
+                finger = {0: "f1", 4: "f2", 6: "f4", 8: "f1"}[total_ticks]
+                return {"rh_finger": _choice("rh_finger", finger)}
+            if keys == {"rh_f1_pitch"}:
                 return {"rh_f1_pitch": _choice("rh_f1_pitch", "C4")}
-            if q.key == "rh_f1_duration":
-                return {"rh_f1_duration": _choice("rh_f1_duration", "quarter")}
-            if q.key == "rh_f2_pitch":
+            if keys == {"rh_f2_pitch"}:
                 return {"rh_f2_pitch": _choice("rh_f2_pitch", "E4")}
-            if q.key == "rh_f2_duration":
-                return {"rh_f2_duration": _choice("rh_f2_duration", "eighth")}
-            if q.key == "rh_f4_pitch":
+            if keys == {"rh_f4_pitch"}:
                 return {"rh_f4_pitch": _choice("rh_f4_pitch", "G4")}
-            if q.key == "rh_f4_duration":
-                return {"rh_f4_duration": _choice("rh_f4_duration", "eighth")}
-            if q.key == "rh_articulation":
-                return {"rh_articulation": _choice("rh_articulation", "legato")}
-            if q.key == "rh_dynamic":
-                return {"rh_dynamic": _choice("rh_dynamic", "mf")}
 
-            if q.key == "sustain_pedal":
-                if tick_idx["n"] in (5, 6, 7, 8):
-                    return {"sustain_pedal": _choice("sustain_pedal", "down")}
-                return {"sustain_pedal": _choice("sustain_pedal", "up")}
-            if q.key == "soft_pedal":
-                if tick_idx["n"] in (5, 6, 7, 8):
-                    return {"soft_pedal": _choice("soft_pedal", "down")}
-                return {"soft_pedal": _choice("soft_pedal", "up")}
-            if q.key == "is_song_done":
-                self.assertEqual(q.qtype, "noul")
-                return {"is_song_done": _noul("is_song_done", 0.95 if tick_idx["n"] >= 12 else 0.1)}
+            if "sustain_pedal" in keys:
+                pedal_on = total_ticks in (4, 6)
+                return self._answer_step3_batch(
+                    questions,
+                    durations={
+                        "lh_f5_duration": "dotted_eighth",
+                        "rh_f1_duration": "quarter" if total_ticks == 0 else "sixteenth",
+                        "rh_f2_duration": "eighth",
+                        "rh_f4_duration": "eighth",
+                    },
+                    articulations={"lh_articulation": "tenuto", "rh_articulation": "legato"},
+                    dynamics={"lh_dynamic": "f", "rh_dynamic": "mf"},
+                    sustain="down" if pedal_on else "up",
+                    soft="down" if pedal_on else "up",
+                )
+            if "superposition_choice" in keys:
+                self.assertIn("superposition_candidates", state)
+                return self._superposition_answers(winner=1, is_song_done=0.1)
+            if keys == {"is_song_done"}:
+                self.assertEqual(questions[0].qtype, "noul")
+                return {
+                    "is_song_done": _noul(
+                        "is_song_done", 0.95 if total_ticks >= 12 else 0.1
+                    )
+                }
             raise AssertionError(f"Unexpected question batch: {keys}")
 
         client = FakeDecisionClient(resolver)
@@ -798,43 +797,47 @@ class TestDecisionEngine(unittest.TestCase):
         self.assertTrue(rest_snaps)
 
     def test_first_sound_guard_and_subsequent_rest_ticks(self) -> None:
-        # Tick 1: both lh_play (0.20) and rh_play (0.40) say No -> First-Sound Guard picks RH and plays!
-        # Tick 2..4 (1e, 1&, 1a): both say No -> allowed to hold/rest!
-        tick_idx = {"n": 0}
+        # Tick 1: both lh_mode (rest_or_hold, chord prob=0.10) and rh_mode (rest_or_hold, one_finger prob=0.40)
+        # -> First-Sound Guard picks RH one_finger and plays!
+        # Tick 2..4 (1e, 1&, 1a): both say rest_or_hold -> fast path! Only 1a asks is_song_done -> 0.95!
         tick_strikes: list[bool] = []
+        done_labels: list[str] = []
 
         def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
-            if len(questions) == 1:
-                ans = self._answer_setup_if_applicable(questions[0])
-                if ans is not None:
-                    return ans
+            setup_ans = self._answer_setup_if_applicable(questions)
+            if setup_ans is not None:
+                return setup_ans
 
             keys = {q.key for q in questions}
-            if "superposition_choice" in keys:
-                return self._superposition_answers(winner=1)
-
-            q = questions[0]
-            if q.key == "lh_play":
-                tick_idx["n"] += 1
-                return {"lh_play": _noul("lh_play", 0.20)}
-            if q.key == "rh_play":
-                return {"rh_play": _noul("rh_play", 0.40)}
-            if q.key == "rh_f3_play":
-                return {"rh_f3_play": _noul("rh_f3_play", 0.85)}
-            if q.key.startswith("rh_f") and q.key.endswith("_play"):
-                return {q.key: _noul(q.key, 0.05)}
-            if q.key == "rh_f3_pitch":
+            total_ticks = int(state["composition_so_far"]["total_ticks"])
+            if keys == {"lh_mode", "rh_mode"}:
+                return {
+                    "lh_mode": DecisionAnswer(
+                        key="lh_mode",
+                        qtype="choice",
+                        choice="rest_or_hold",
+                        probabilities={"rest_or_hold": 0.80, "one_finger": 0.15, "chord": 0.05},
+                        confidence=0.80,
+                    ),
+                    "rh_mode": DecisionAnswer(
+                        key="rh_mode",
+                        qtype="choice",
+                        choice="rest_or_hold",
+                        probabilities={"rest_or_hold": 0.55, "one_finger": 0.40, "chord": 0.05},
+                        confidence=0.55,
+                    ),
+                }
+            if keys == {"rh_finger"}:
+                return {"rh_finger": _choice("rh_finger", "f3")}
+            if keys == {"rh_f3_pitch"}:
                 return {"rh_f3_pitch": _choice("rh_f3_pitch", "E4")}
-            if q.key == "rh_f3_duration":
-                return {"rh_f3_duration": _choice("rh_f3_duration", "sixteenth")}
-            if q.key == "rh_articulation":
-                return {"rh_articulation": _choice("rh_articulation", "legato")}
-            if q.key == "rh_dynamic":
-                return {"rh_dynamic": _choice("rh_dynamic", "mp")}
-            if q.key in ("sustain_pedal", "soft_pedal"):
-                return {q.key: _choice(q.key, "up")}
-            if q.key == "is_song_done":
-                return {"is_song_done": _noul("is_song_done", 0.95 if tick_idx["n"] >= 4 else 0.1)}
+            if "sustain_pedal" in keys:
+                return self._answer_step3_batch(questions, durations="sixteenth")
+            if "superposition_choice" in keys:
+                return self._superposition_answers(winner=1, is_song_done=0.1)
+            if keys == {"is_song_done"}:
+                done_labels.append(str(state["subdivision_label"]))
+                return {"is_song_done": _noul("is_song_done", 0.95 if total_ticks >= 4 else 0.1)}
             raise AssertionError(f"Unexpected batch: {keys}")
 
         engine = PianoDecisionEngine(
@@ -855,53 +858,51 @@ class TestDecisionEngine(unittest.TestCase):
         self.assertEqual(final_snap.status, "done")
         # Tick 1 forced to strike via First-Sound Guard, ticks 2..4 allowed to rest!
         self.assertEqual(tick_strikes, [True, False, False, False])
+        # On rest ticks 2..4, is_song_done is asked ONLY after beat boundary sub_idx == 3 (advancing to "2")!
+        self.assertEqual(done_labels, ["2"])
 
     def test_clef_pitch_selection_treble_lh_and_bass_rh(self) -> None:
         pitch_criteria_seen: dict[str, dict] = {}
 
         def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
-            if len(questions) == 1:
-                ans = self._answer_setup_if_applicable(
-                    questions[0],
-                    {
-                        "key_signature": "F major",
-                        "time_signature": "3/4",
-                        "musical_style": "romantic_expressive",
-                        "rh_clef": "Bass",
-                        "lh_clef": "Treble",
-                        "opening_dynamic": "f",
-                    },
-                )
-                if ans is not None:
-                    return ans
+            setup_ans = self._answer_setup_if_applicable(
+                questions,
+                {
+                    "key_signature": "F major",
+                    "time_signature": "3/4",
+                    "musical_style": "romantic_expressive",
+                    "rh_clef": "Bass",
+                    "lh_clef": "Treble",
+                    "opening_dynamic": "f",
+                },
+            )
+            if setup_ans is not None:
+                return setup_ans
 
             keys = {q.key for q in questions}
-            if "superposition_choice" in keys:
-                return self._superposition_answers(winner=1)
-
-            q = questions[0]
-            if q.key in ("lh_play", "rh_play", "lh_f3_play", "rh_f2_play"):
-                return {q.key: _noul(q.key, 0.9)}
-            if q.key.endswith("_play"):
-                return {q.key: _noul(q.key, 0.05)}
-            if q.key == "lh_f3_pitch":
-                pitch_criteria_seen[q.key] = dict(q.criteria)
+            if keys == {"lh_mode", "rh_mode"}:
+                return {
+                    "lh_mode": _choice("lh_mode", "one_finger"),
+                    "rh_mode": _choice("rh_mode", "one_finger"),
+                }
+            if keys == {"lh_finger"}:
+                return {"lh_finger": _choice("lh_finger", "f3")}
+            if keys == {"rh_finger"}:
+                return {"rh_finger": _choice("rh_finger", "f2")}
+            if keys == {"lh_f3_pitch"}:
+                pitch_criteria_seen["lh_f3_pitch"] = dict(questions[0].criteria)
                 return {"lh_f3_pitch": _choice("lh_f3_pitch", "G5")}
-            if q.key == "rh_f2_pitch":
-                pitch_criteria_seen[q.key] = dict(q.criteria)
+            if keys == {"rh_f2_pitch"}:
+                pitch_criteria_seen["rh_f2_pitch"] = dict(questions[0].criteria)
                 return {"rh_f2_pitch": _choice("rh_f2_pitch", "G2")}
-            if q.key.endswith("_duration"):
-                return {q.key: _choice(q.key, "eighth")}
-            if q.key.endswith("_articulation"):
-                return {q.key: _choice(q.key, "legato")}
-            if q.key == "lh_dynamic":
-                return {"lh_dynamic": _choice("lh_dynamic", "f")}
-            if q.key == "rh_dynamic":
-                return {"rh_dynamic": _choice("rh_dynamic", "mf")}
-            if q.key in ("sustain_pedal", "soft_pedal"):
-                return {q.key: _choice(q.key, "up")}
-            if q.key == "is_song_done":
-                return {"is_song_done": _noul("is_song_done", 0.95)}
+            if "sustain_pedal" in keys:
+                return self._answer_step3_batch(
+                    questions,
+                    durations="eighth",
+                    dynamics={"lh_dynamic": "f", "rh_dynamic": "mf"},
+                )
+            if "superposition_choice" in keys:
+                return self._superposition_answers(winner=1, is_song_done=0.95)
             raise AssertionError(f"Unexpected batch: {keys}")
 
         snapshots: list[PianoStateSnapshot] = []
@@ -933,50 +934,49 @@ class TestDecisionEngine(unittest.TestCase):
 
     def test_hand_span_adaptation_borrow_other_hand(self) -> None:
         span_triggered = {"called": False, "instruction": ""}
-        rh_play_questions_seen: list[str] = []
 
         def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
-            if len(questions) == 1:
-                ans = self._answer_setup_if_applicable(
-                    questions[0], {"musical_style": "romantic_expressive"}
-                )
-                if ans is not None:
-                    return ans
+            setup_ans = self._answer_setup_if_applicable(
+                questions, {"musical_style": "romantic_expressive"}
+            )
+            if setup_ans is not None:
+                return setup_ans
 
             keys = {q.key for q in questions}
-            if "superposition_choice" in keys:
-                return self._superposition_answers(winner=1)
-
-            q = questions[0]
-            if q.key in ("lh_play", "lh_f5_play", "lh_f1_play", "rh_play", "rh_f3_play"):
-                return {q.key: _noul(q.key, 0.9)}
-            if q.key.startswith("rh_f") and q.key.endswith("_play"):
-                rh_play_questions_seen.append(q.key)
-                return {q.key: _noul(q.key, 0.05)}
-            if q.key.endswith("_play"):
-                return {q.key: _noul(q.key, 0.05)}
-            if q.key == "lh_f5_pitch":
+            if keys == {"lh_mode", "rh_mode"}:
+                return {
+                    "lh_mode": _choice("lh_mode", "individual_fingers"),
+                    "rh_mode": _choice("rh_mode", "one_finger"),
+                }
+            if "lh_f5_play" in keys:
+                return {
+                    q.key: _noul(
+                        q.key, 0.9 if q.key in ("lh_f5_play", "lh_f1_play") else 0.05
+                    )
+                    for q in questions
+                }
+            if keys == {"lh_f5_pitch"}:
                 return {"lh_f5_pitch": _choice("lh_f5_pitch", "C2")}
-            if q.key == "lh_f1_pitch":
+            if keys == {"lh_f1_pitch"}:
                 return {"lh_f1_pitch": _choice("lh_f1_pitch", "C4")}
-            if q.key == "rh_f3_pitch":
+            if keys == {"rh_finger"}:
+                return {"rh_finger": _choice("rh_finger", "f3")}
+            if keys == {"rh_f3_pitch"}:
                 return {"rh_f3_pitch": _choice("rh_f3_pitch", "E4")}
-            if q.key.endswith("_duration"):
-                return {q.key: _choice(q.key, "eighth")}
-            if q.key == "lh_action":
-                return {"lh_action": _choice("lh_action", "chord_block")}
-            if q.key == "hand_span_adaptation":
+            if "sustain_pedal" in keys:
+                return self._answer_step3_batch(
+                    questions, durations="eighth", actions="chord_block", dynamics="f"
+                )
+            if keys == {"hand_span_adaptation"}:
                 span_triggered["called"] = True
-                span_triggered["instruction"] = q.instructions
-                return {"hand_span_adaptation": _choice("hand_span_adaptation", "borrow_other_hand")}
-            if q.key.endswith("_articulation"):
-                return {q.key: _choice(q.key, "legato")}
-            if q.key.endswith("_dynamic"):
-                return {q.key: _choice(q.key, "f")}
-            if q.key in ("sustain_pedal", "soft_pedal"):
-                return {q.key: _choice(q.key, "up")}
-            if q.key == "is_song_done":
-                return {"is_song_done": _noul("is_song_done", 0.95)}
+                span_triggered["instruction"] = questions[0].instructions
+                return {
+                    "hand_span_adaptation": _choice(
+                        "hand_span_adaptation", "borrow_other_hand"
+                    )
+                }
+            if "superposition_choice" in keys:
+                return self._superposition_answers(winner=1, is_song_done=0.95)
             raise AssertionError(f"Unexpected question batch: {keys}")
 
         snapshots: list[PianoStateSnapshot] = []
@@ -992,12 +992,6 @@ class TestDecisionEngine(unittest.TestCase):
             span_triggered["instruction"],
             "How should the left hand play this wide chord?",
         )
-        # Borrowed C4 took RH f1, so Step 2 RH excluded rh_f1_play and only asked f2, f4, f5 (plus f3)!
-        self.assertNotIn("rh_f1_play", rh_play_questions_seen)
-        self.assertEqual(
-            rh_play_questions_seen,
-            ["rh_f2_play", "rh_f4_play", "rh_f5_play"],
-        )
 
         chord_snaps = [s for s in snapshots if s.status == "playing" and len(s.active_notes) == 3]
         self.assertTrue(chord_snaps)
@@ -1009,82 +1003,70 @@ class TestDecisionEngine(unittest.TestCase):
         self.assertEqual(by_name["E4"].finger, 3)
 
     def test_polyphonic_overlapping_durations_and_dotted_eighth(self) -> None:
-        # Tick 1 (M1 1): LH f5 plays C3 (half = 2.0b); RH f1 plays E4 (dotted_eighth = 0.75b = 3 ticks), sustain up.
-        # On 1, 1e, 1&: both C3 and E4 are held!
-        # After 1& (0.75b elapsed), E4 lifts on 1a while C3 stays held (remaining=1.25b) and RH f3 strikes G4 (sixteenth)!
-        # Tick 5 (M1 2): LH f5 still holding C3 (1.0b) so lh_f5_play is omitted; RH f4 plays A4 (sixteenth) with sustain=down.
-        tick_idx = {"n": 0}
+        # Tick 1 (M1 1, total_ticks=0): LH f5 plays C3 (half=2.0b); RH f1 plays E4 (dotted_eighth=0.75b), sustain up.
+        # Tick 4 (M1 1a, total_ticks=3): E4 lifts, C3 held (1.25b), RH f3 strikes G4 (sixteenth).
+        # Tick 5 (M1 2, total_ticks=4): LH f5 still holding C3 (1.0b), RH f4 plays A4 (sixteenth) with sustain=down.
         m1_b2_lh_state: dict[str, str] = {}
-        m1_b2_lh_finger_qs: list[str] = []
 
         def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
-            if len(questions) == 1:
-                ans = self._answer_setup_if_applicable(questions[0])
-                if ans is not None:
-                    return ans
+            setup_ans = self._answer_setup_if_applicable(questions)
+            if setup_ans is not None:
+                return setup_ans
 
             keys = {q.key for q in questions}
-            if "superposition_choice" in keys:
-                return self._superposition_answers(winner=1)
+            total_ticks = int(state["composition_so_far"]["total_ticks"])
 
-            q = questions[0]
-            if q.key == "lh_play":
-                tick_idx["n"] += 1
-                if tick_idx["n"] == 5:
+            if keys == {"lh_mode", "rh_mode"}:
+                if total_ticks == 4:
                     m1_b2_lh_state.update(state["lh_fingers_state"])
                     self.assertEqual(state["lh_free_fingers"], 4)
                     self.assertEqual(state["rh_free_fingers"], 5)
-                return {"lh_play": _noul("lh_play", 0.9 if tick_idx["n"] == 1 else 0.05)}
-            if q.key.startswith("lh_f") and q.key.endswith("_play"):
-                if tick_idx["n"] == 5:
-                    m1_b2_lh_finger_qs.append(q.key)
-                if q.key == "lh_f5_play" and tick_idx["n"] == 1:
-                    return {q.key: _noul(q.key, 0.9)}
-                return {q.key: _noul(q.key, 0.05)}
-            if q.key == "lh_f5_pitch":
+                if total_ticks == 0:
+                    return {
+                        "lh_mode": _choice("lh_mode", "one_finger"),
+                        "rh_mode": _choice("rh_mode", "one_finger"),
+                    }
+                if total_ticks in (3, 4):
+                    return {
+                        "lh_mode": _choice("lh_mode", "rest_or_hold"),
+                        "rh_mode": _choice("rh_mode", "one_finger"),
+                    }
+                return {
+                    "lh_mode": _choice("lh_mode", "rest_or_hold"),
+                    "rh_mode": _choice("rh_mode", "rest_or_hold"),
+                }
+
+            if keys == {"lh_finger"}:
+                return {"lh_finger": _choice("lh_finger", "f5")}
+            if keys == {"lh_f5_pitch"}:
                 return {"lh_f5_pitch": _choice("lh_f5_pitch", "C3")}
-            if q.key == "lh_f5_duration":
-                return {"lh_f5_duration": _choice("lh_f5_duration", "half")}
-            if q.key == "lh_articulation":
-                return {"lh_articulation": _choice("lh_articulation", "tenuto")}
-            if q.key == "lh_dynamic":
-                return {"lh_dynamic": _choice("lh_dynamic", "mf")}
-
-            if q.key == "rh_play":
-                if tick_idx["n"] in (1, 4, 5):
-                    return {"rh_play": _noul("rh_play", 0.9)}
-                return {"rh_play": _noul("rh_play", 0.05)}
-            if q.key == "rh_f1_play" and tick_idx["n"] == 1:
-                return {"rh_f1_play": _noul("rh_f1_play", 0.9)}
-            if q.key == "rh_f3_play" and tick_idx["n"] == 4:
-                return {"rh_f3_play": _noul("rh_f3_play", 0.9)}
-            if q.key == "rh_f4_play" and tick_idx["n"] == 5:
-                return {"rh_f4_play": _noul("rh_f4_play", 0.9)}
-            if q.key.startswith("rh_f") and q.key.endswith("_play"):
-                return {q.key: _noul(q.key, 0.05)}
-            if q.key == "rh_f1_pitch":
+            if keys == {"rh_finger"}:
+                finger = {0: "f1", 3: "f3", 4: "f4"}[total_ticks]
+                return {"rh_finger": _choice("rh_finger", finger)}
+            if keys == {"rh_f1_pitch"}:
                 return {"rh_f1_pitch": _choice("rh_f1_pitch", "E4")}
-            if q.key == "rh_f1_duration":
-                return {"rh_f1_duration": _choice("rh_f1_duration", "dotted_eighth")}
-            if q.key == "rh_f3_pitch":
+            if keys == {"rh_f3_pitch"}:
                 return {"rh_f3_pitch": _choice("rh_f3_pitch", "G4")}
-            if q.key == "rh_f3_duration":
-                return {"rh_f3_duration": _choice("rh_f3_duration", "sixteenth")}
-            if q.key == "rh_f4_pitch":
+            if keys == {"rh_f4_pitch"}:
                 return {"rh_f4_pitch": _choice("rh_f4_pitch", "A4")}
-            if q.key == "rh_f4_duration":
-                return {"rh_f4_duration": _choice("rh_f4_duration", "sixteenth")}
-            if q.key == "rh_articulation":
-                return {"rh_articulation": _choice("rh_articulation", "legato")}
-            if q.key == "rh_dynamic":
-                return {"rh_dynamic": _choice("rh_dynamic", "mf")}
-
-            if q.key == "sustain_pedal":
-                return {"sustain_pedal": _choice("sustain_pedal", "down" if tick_idx["n"] >= 5 else "up")}
-            if q.key == "soft_pedal":
-                return {"soft_pedal": _choice("soft_pedal", "up")}
-            if q.key == "is_song_done":
-                return {"is_song_done": _noul("is_song_done", 0.95 if tick_idx["n"] >= 5 else 0.1)}
+            if "sustain_pedal" in keys:
+                return self._answer_step3_batch(
+                    questions,
+                    durations={
+                        "lh_f5_duration": "half",
+                        "rh_f1_duration": "dotted_eighth",
+                        "rh_f3_duration": "sixteenth",
+                        "rh_f4_duration": "sixteenth",
+                    },
+                    articulations={"lh_articulation": "tenuto", "rh_articulation": "legato"},
+                    dynamics="mf",
+                    sustain="down" if total_ticks >= 4 else "up",
+                    soft="up",
+                )
+            if "superposition_choice" in keys:
+                return self._superposition_answers(
+                    winner=1, is_song_done=0.95 if total_ticks >= 4 else 0.1
+                )
             raise AssertionError(f"Unexpected question batch: {keys}")
 
         snapshots: list[PianoStateSnapshot] = []
@@ -1142,78 +1124,100 @@ class TestDecisionEngine(unittest.TestCase):
         self.assertEqual(pedal_sustained_snaps[0].rh_free_fingers, 5)
 
     def test_independent_finger_polyphony_across_16th_ticks(self) -> None:
-        # Beat 1 (ticks 1..4): LH holds C2/C3 (half=2.0b), RH walks f1=C4 (half=2.0b), f2=D4, f3=E4, f5=G4 (sixteenths)
-        # Beat 2 (ticks 5..8): syncopated strikes on 2e (F4) and 2a (A4) while C2, C3, C4 stay held!
-        # Also verify held fingers (LH f5, f1; RH f1) are NOT asked *_play on Beat 2!
-        tick_idx = {"n": 0}
+        # Beat 1 (ticks 0..3): LH holds C2/C3 (half=2.0b), RH walks f1=C4 (half=2.0b), f2=D4, f3=E4, f5=G4 (sixteenths)
+        # Beat 2 (ticks 4..7): syncopated strikes on 2e (tick 5, F4) and 2a (tick 7, A4) while C2, C3, C4 stay held!
+        # Also verify held RH f1 is NOT asked in rh_f*_play on tick 5 (2e)!
         tick6_qs: list[str] = []
 
         def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
-            if len(questions) == 1:
-                ans = self._answer_setup_if_applicable(
-                    questions[0], {"musical_style": "minimalist_pulse"}
-                )
-                if ans is not None:
-                    return ans
+            setup_ans = self._answer_setup_if_applicable(
+                questions, {"musical_style": "minimalist_pulse"}
+            )
+            if setup_ans is not None:
+                return setup_ans
 
             keys = {q.key for q in questions}
-            if "superposition_choice" in keys:
-                return self._superposition_answers(winner=1)
+            total_ticks = int(state["composition_so_far"]["total_ticks"])
 
-            q = questions[0]
-            if q.key == "lh_play":
-                tick_idx["n"] += 1
-                return {"lh_play": _noul("lh_play", 0.9 if tick_idx["n"] == 1 else 0.05)}
-            if q.key in ("lh_f5_play", "lh_f1_play") and tick_idx["n"] == 1:
-                return {q.key: _noul(q.key, 0.9)}
-            if q.key.startswith("lh_f") and q.key.endswith("_play"):
-                return {q.key: _noul(q.key, 0.05)}
-            if q.key == "lh_f5_pitch":
+            if keys == {"lh_mode", "rh_mode"}:
+                lh_m = "individual_fingers" if total_ticks == 0 else "rest_or_hold"
+                rh_m = (
+                    "individual_fingers"
+                    if total_ticks in (0, 1, 2, 3, 5, 7)
+                    else "rest_or_hold"
+                )
+                return {"lh_mode": _choice("lh_mode", lh_m), "rh_mode": _choice("rh_mode", rh_m)}
+
+            if any(q.key.startswith("lh_f") and q.key.endswith("_play") for q in questions):
+                return {
+                    q.key: _noul(
+                        q.key, 0.9 if q.key in ("lh_f5_play", "lh_f1_play") else 0.05
+                    )
+                    for q in questions
+                }
+            if any(q.key.startswith("rh_f") and q.key.endswith("_play") for q in questions):
+                if total_ticks == 5:
+                    tick6_qs.extend(q.key for q in questions)
+                target = {
+                    0: "rh_f1_play",
+                    1: "rh_f2_play",
+                    2: "rh_f3_play",
+                    3: "rh_f5_play",
+                    5: "rh_f2_play",
+                    7: "rh_f4_play",
+                }[total_ticks]
+                return {
+                    q.key: _noul(q.key, 0.9 if q.key == target else 0.05)
+                    for q in questions
+                }
+
+            if keys == {"lh_f5_pitch"}:
                 return {"lh_f5_pitch": _choice("lh_f5_pitch", "C2")}
-            if q.key == "lh_f1_pitch":
+            if keys == {"lh_f1_pitch"}:
                 return {"lh_f1_pitch": _choice("lh_f1_pitch", "C3")}
-            if q.key in ("lh_f5_duration", "lh_f1_duration"):
-                return {q.key: _choice(q.key, "half")}
-            if q.key == "lh_action":
-                return {"lh_action": _choice("lh_action", "chord_block")}
-            if q.key == "lh_articulation":
-                return {"lh_articulation": _choice("lh_articulation", "tenuto")}
-            if q.key == "lh_dynamic":
-                return {"lh_dynamic": _choice("lh_dynamic", "mf")}
-
-            if q.key == "rh_play":
-                if tick_idx["n"] in (1, 2, 3, 4, 6, 8):
-                    return {"rh_play": _noul("rh_play", 0.9)}
-                return {"rh_play": _noul("rh_play", 0.05)}
-            if q.key.startswith("rh_f") and q.key.endswith("_play"):
-                if tick_idx["n"] == 6:
-                    tick6_qs.append(q.key)
-                target = {1: "rh_f1_play", 2: "rh_f2_play", 3: "rh_f3_play", 4: "rh_f5_play", 6: "rh_f2_play", 8: "rh_f4_play"}.get(tick_idx["n"])
-                return {q.key: _noul(q.key, 0.9 if q.key == target else 0.05)}
-            if q.key == "rh_f1_pitch":
+            if keys == {"rh_f1_pitch"}:
                 return {"rh_f1_pitch": _choice("rh_f1_pitch", "C4")}
-            if q.key == "rh_f1_duration":
-                return {"rh_f1_duration": _choice("rh_f1_duration", "half")}
-            if q.key == "rh_f2_pitch":
-                return {"rh_f2_pitch": _choice("rh_f2_pitch", "D4" if tick_idx["n"] == 2 else "F4")}
-            if q.key == "rh_f2_duration":
-                return {"rh_f2_duration": _choice("rh_f2_duration", "sixteenth" if tick_idx["n"] == 2 else "eighth")}
-            if q.key == "rh_f3_pitch":
+            if keys == {"rh_f2_pitch"}:
+                return {
+                    "rh_f2_pitch": _choice(
+                        "rh_f2_pitch", "D4" if total_ticks == 1 else "F4"
+                    )
+                }
+            if keys == {"rh_f3_pitch"}:
                 return {"rh_f3_pitch": _choice("rh_f3_pitch", "E4")}
-            if q.key == "rh_f5_pitch":
+            if keys == {"rh_f5_pitch"}:
                 return {"rh_f5_pitch": _choice("rh_f5_pitch", "G4")}
-            if q.key == "rh_f4_pitch":
+            if keys == {"rh_f4_pitch"}:
                 return {"rh_f4_pitch": _choice("rh_f4_pitch", "A4")}
-            if q.key.endswith("_duration"):
-                return {q.key: _choice(q.key, "sixteenth")}
-            if q.key == "rh_articulation":
-                return {"rh_articulation": _choice("rh_articulation", "accent" if tick_idx["n"] >= 6 else "legato")}
-            if q.key == "rh_dynamic":
-                return {"rh_dynamic": _choice("rh_dynamic", "f" if tick_idx["n"] >= 6 else "mf")}
-            if q.key in ("sustain_pedal", "soft_pedal"):
-                return {q.key: _choice(q.key, "up")}
-            if q.key == "is_song_done":
-                return {"is_song_done": _noul("is_song_done", 0.95 if tick_idx["n"] >= 8 else 0.1)}
+
+            if "sustain_pedal" in keys:
+                return self._answer_step3_batch(
+                    questions,
+                    durations={
+                        "lh_f5_duration": "half",
+                        "lh_f1_duration": "half",
+                        "rh_f1_duration": "half",
+                        "rh_f2_duration": "sixteenth" if total_ticks == 1 else "eighth",
+                        "rh_f3_duration": "sixteenth",
+                        "rh_f5_duration": "sixteenth",
+                        "rh_f4_duration": "sixteenth",
+                    },
+                    actions="chord_block",
+                    articulations={
+                        "lh_articulation": "tenuto",
+                        "rh_articulation": "accent" if total_ticks >= 5 else "legato",
+                    },
+                    dynamics={
+                        "lh_dynamic": "mf",
+                        "rh_dynamic": "f" if total_ticks >= 5 else "mf",
+                    },
+                )
+            if "superposition_choice" in keys:
+                return self._superposition_answers(
+                    winner=1, is_song_done=0.95 if total_ticks >= 7 else 0.1
+                )
+            if keys == {"is_song_done"}:
+                return {"is_song_done": _noul("is_song_done", 0.95 if total_ticks >= 8 else 0.1)}
             raise AssertionError(f"Unexpected batch: {keys}")
 
         engine = PianoDecisionEngine(
@@ -1241,7 +1245,7 @@ class TestDecisionEngine(unittest.TestCase):
             ["1", "1e", "1&", "1a", "2", "2e", "2&", "2a"],
         )
 
-        # Held RH f1 was omitted from rh_f*_play on tick 6!
+        # Held RH f1 was omitted from rh_f*_play on tick 6 (2e)!
         self.assertNotIn("rh_f1_play", tick6_qs)
         self.assertEqual(tick6_qs, ["rh_f2_play", "rh_f3_play", "rh_f4_play", "rh_f5_play"])
 
@@ -1256,50 +1260,43 @@ class TestDecisionEngine(unittest.TestCase):
         self.assertEqual(on_2a, {("LH", "C2"), ("LH", "C3"), ("RH", "C4"), ("RH", "A4")})
 
     def test_producer_consumer_prebuffer_and_gapless_queued_playback(self) -> None:
-        tick_idx = {"n": 0}
         strike_times: list[float] = []
 
         def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
-            if len(questions) == 1:
-                ans = self._answer_setup_if_applicable(
-                    questions[0],
-                    {"tempo_bpm": "124", "musical_style": "minimalist_pulse"},
-                )
-                if ans is not None:
-                    return ans
+            setup_ans = self._answer_setup_if_applicable(
+                questions, {"tempo_bpm": "124", "musical_style": "minimalist_pulse"}
+            )
+            if setup_ans is not None:
+                return setup_ans
 
             keys = {q.key for q in questions}
-            if "superposition_choice" in keys:
-                return self._superposition_answers(winner=1)
-
-            q = questions[0]
-            if q.key == "lh_play":
-                tick_idx["n"] += 1
-                if tick_idx["n"] <= 4:
+            total_ticks = int(state["composition_so_far"]["total_ticks"])
+            if keys == {"lh_mode", "rh_mode"}:
+                if total_ticks <= 3:
                     time.sleep(0.002)
                 else:
                     time.sleep(0.28)
-                return {"lh_play": _noul("lh_play", 0.05)}
-            if q.key == "rh_play":
-                return {"rh_play": _noul("rh_play", 0.9)}
-            if q.key.startswith("rh_f") and q.key.endswith("_play"):
-                target = {1: "rh_f1_play", 2: "rh_f2_play", 3: "rh_f3_play", 4: "rh_f5_play"}.get(
-                    tick_idx["n"], "rh_f2_play"
+                return {
+                    "lh_mode": _choice("lh_mode", "rest_or_hold"),
+                    "rh_mode": _choice("rh_mode", "one_finger"),
+                }
+            if keys == {"rh_finger"}:
+                finger = {0: "f1", 1: "f2", 2: "f3", 3: "f5"}.get(total_ticks, "f2")
+                return {"rh_finger": _choice("rh_finger", finger)}
+            if any(q.key.endswith("_pitch") for q in questions):
+                pitch = {0: "C4", 1: "D4", 2: "E4", 3: "F4"}.get(total_ticks, "G4")
+                return {questions[0].key: _choice(questions[0].key, pitch)}
+            if "sustain_pedal" in keys:
+                return self._answer_step3_batch(
+                    questions,
+                    durations="sixteenth",
+                    articulations="staccato",
+                    dynamics="mp",
                 )
-                return {q.key: _noul(q.key, 0.9 if q.key == target else 0.05)}
-            if q.key.endswith("_pitch"):
-                pitch_by_tick = {1: "C4", 2: "D4", 3: "E4", 4: "F4"}
-                return {q.key: _choice(q.key, pitch_by_tick.get(tick_idx["n"], "G4"))}
-            if q.key.endswith("_duration"):
-                return {q.key: _choice(q.key, "sixteenth")}
-            if q.key == "rh_articulation":
-                return {"rh_articulation": _choice("rh_articulation", "staccato")}
-            if q.key == "rh_dynamic":
-                return {"rh_dynamic": _choice("rh_dynamic", "mp")}
-            if q.key in ("sustain_pedal", "soft_pedal"):
-                return {q.key: _choice(q.key, "up")}
-            if q.key == "is_song_done":
-                return {"is_song_done": _noul("is_song_done", 0.95 if tick_idx["n"] >= 5 else 0.1)}
+            if "superposition_choice" in keys:
+                return self._superposition_answers(
+                    winner=1, is_song_done=0.95 if total_ticks >= 4 else 0.1
+                )
             raise AssertionError(f"Unexpected batch: {keys}")
 
         snapshots: list[PianoStateSnapshot] = []
@@ -1313,6 +1310,7 @@ class TestDecisionEngine(unittest.TestCase):
             audio_enabled=False,
             prebuffer_events=4,
             queue_maxsize=12,
+            speculative_prefetch=False,
         )
         engine = PianoDecisionEngine(
             client=FakeDecisionClient(resolver),
@@ -1340,34 +1338,25 @@ class TestDecisionEngine(unittest.TestCase):
         playing_started = threading.Event()
 
         def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
-            if len(questions) == 1:
-                ans = self._answer_setup_if_applicable(questions[0], {"tempo_bpm": "72"})
-                if ans is not None:
-                    return ans
+            setup_ans = self._answer_setup_if_applicable(questions, {"tempo_bpm": "72"})
+            if setup_ans is not None:
+                return setup_ans
             keys = {q.key for q in questions}
-            if "superposition_choice" in keys:
-                return self._superposition_answers(winner=1)
-            q = questions[0]
-            if q.key == "lh_play":
-                return {"lh_play": _noul("lh_play", 0.05)}
-            if q.key in ("rh_play", "rh_f2_play"):
-                return {q.key: _noul(q.key, 0.9)}
-            if q.key.endswith("_play"):
-                return {q.key: _noul(q.key, 0.05)}
-            if q.key == "rh_f2_pitch":
+            if keys == {"lh_mode", "rh_mode"}:
+                return {
+                    "lh_mode": _choice("lh_mode", "rest_or_hold"),
+                    "rh_mode": _choice("rh_mode", "one_finger"),
+                }
+            if keys == {"rh_finger"}:
+                return {"rh_finger": _choice("rh_finger", "f2")}
+            if keys == {"rh_f2_pitch"}:
                 return {"rh_f2_pitch": _choice("rh_f2_pitch", "C4")}
-            if q.key == "rh_f2_duration":
-                return {"rh_f2_duration": _choice("rh_f2_duration", "whole")}
-            if q.key == "rh_articulation":
-                return {"rh_articulation": _choice("rh_articulation", "legato")}
-            if q.key == "rh_dynamic":
-                return {"rh_dynamic": _choice("rh_dynamic", "mf")}
-            if q.key == "sustain_pedal":
-                return {"sustain_pedal": _choice("sustain_pedal", "down")}
-            if q.key == "soft_pedal":
-                return {"soft_pedal": _choice("soft_pedal", "up")}
-            if q.key == "is_song_done":
-                return {"is_song_done": _noul("is_song_done", 0.0)}
+            if "sustain_pedal" in keys:
+                return self._answer_step3_batch(
+                    questions, durations="whole", sustain="down", soft="up"
+                )
+            if "superposition_choice" in keys:
+                return self._superposition_answers(winner=1, is_song_done=0.0)
             raise AssertionError(f"Unexpected batch: {keys}")
 
         snapshots: list[PianoStateSnapshot] = []
@@ -1425,50 +1414,57 @@ class TestDecisionEngine(unittest.TestCase):
         pitch_instructions: dict[str, str] = {}
         duration_instructions: dict[str, str] = {}
         all_instructions: list[str] = []
+        inst_lock = threading.Lock()
 
         def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
-            for q in questions:
-                all_instructions.append(q.instructions)
-            if len(questions) == 1:
+            with inst_lock:
+                for q in questions:
+                    all_instructions.append(q.instructions)
+            setup_ans = self._answer_setup_if_applicable(
+                questions, {"opening_dynamic": "mf"}
+            )
+            if setup_ans is not None:
                 if questions[0].key == "key_signature":
                     self.assertGreaterEqual(len(questions[0].criteria), 24)
-                ans = self._answer_setup_if_applicable(
-                    questions[0], {"opening_dynamic": "mf"}
-                )
-                if ans is not None:
-                    return ans
+                return setup_ans
 
             keys = {q.key for q in questions}
-            if "superposition_choice" in keys:
-                return self._superposition_answers(winner=1)
-
-            q = questions[0]
-            if q.key in ("lh_play", "lh_f5_play", "lh_f1_play", "rh_play", "rh_f3_play"):
-                return {q.key: _noul(q.key, 0.9)}
-            if q.key.endswith("_play"):
-                return {q.key: _noul(q.key, 0.05)}
-            if q.key in ("lh_f5_pitch", "lh_f1_pitch"):
-                pitch_instructions[q.key] = q.instructions
+            if keys == {"lh_mode", "rh_mode"}:
+                return {
+                    "lh_mode": _choice("lh_mode", "individual_fingers"),
+                    "rh_mode": _choice("rh_mode", "one_finger"),
+                }
+            if any(q.key.startswith("lh_f") and q.key.endswith("_play") for q in questions):
+                return {
+                    q.key: _noul(
+                        q.key, 0.9 if q.key in ("lh_f5_play", "lh_f1_play") else 0.05
+                    )
+                    for q in questions
+                }
+            if keys == {"rh_finger"}:
+                return {"rh_finger": _choice("rh_finger", "f3")}
+            if keys <= {"lh_f5_pitch", "lh_f1_pitch"}:
+                with inst_lock:
+                    pitch_instructions[questions[0].key] = questions[0].instructions
                 # Force duplicate C2 for both LH fingers -> harmonious +7 (G2) fallback!
-                return {q.key: _choice(q.key, "C2")}
-            if q.key == "rh_f3_pitch":
-                pitch_instructions[q.key] = q.instructions
+                return {questions[0].key: _choice(questions[0].key, "C2")}
+            if keys == {"rh_f3_pitch"}:
+                with inst_lock:
+                    pitch_instructions["rh_f3_pitch"] = questions[0].instructions
                 return {"rh_f3_pitch": _choice("rh_f3_pitch", "E4")}
-            if q.key.endswith("_duration"):
-                duration_instructions[q.key] = q.instructions
-                return {q.key: _choice(q.key, "eighth")}
-            if q.key == "lh_action":
-                return {"lh_action": _choice("lh_action", "chord_block")}
-            if q.key.endswith("_articulation"):
-                return {q.key: _choice(q.key, "legato")}
-            if q.key == "lh_dynamic":
-                return {"lh_dynamic": _choice("lh_dynamic", "mf")}
-            if q.key == "rh_dynamic":
-                return {"rh_dynamic": _choice("rh_dynamic", "f")}
-            if q.key in ("sustain_pedal", "soft_pedal"):
-                return {q.key: _choice(q.key, "up")}
-            if q.key == "is_song_done":
-                return {"is_song_done": _noul("is_song_done", 0.95)}
+            if "sustain_pedal" in keys:
+                with inst_lock:
+                    for q in questions:
+                        if q.key.endswith("_duration"):
+                            duration_instructions[q.key] = q.instructions
+                return self._answer_step3_batch(
+                    questions,
+                    durations="eighth",
+                    actions="chord_block",
+                    dynamics={"lh_dynamic": "mf", "rh_dynamic": "f"},
+                )
+            if "superposition_choice" in keys:
+                return self._superposition_answers(winner=1, is_song_done=0.95)
             raise AssertionError(f"Unexpected batch: {keys}")
 
         client = FakeDecisionClient(resolver)
@@ -1522,29 +1518,33 @@ class TestDecisionEngine(unittest.TestCase):
 
     def test_both_hands_simultaneous_chord_block(self) -> None:
         def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
-            if len(questions) == 1:
-                ans = self._answer_setup_if_applicable(
-                    questions[0], {"opening_dynamic": "mf"}
-                )
-                if ans is not None:
-                    return ans
+            setup_ans = self._answer_setup_if_applicable(
+                questions, {"opening_dynamic": "mf"}
+            )
+            if setup_ans is not None:
+                return setup_ans
             keys = {q.key for q in questions}
-            if "superposition_choice" in keys:
-                return self._superposition_answers(winner=1)
-            q = questions[0]
-            if q.key in (
-                "lh_play",
-                "lh_f5_play",
-                "lh_f3_play",
-                "lh_f1_play",
-                "rh_play",
-                "rh_f1_play",
-                "rh_f3_play",
-                "rh_f5_play",
-            ):
-                return {q.key: _noul(q.key, 0.9)}
-            if q.key.endswith("_play"):
-                return {q.key: _noul(q.key, 0.05)}
+            if keys == {"lh_mode", "rh_mode"}:
+                return {
+                    "lh_mode": _choice("lh_mode", "individual_fingers"),
+                    "rh_mode": _choice("rh_mode", "individual_fingers"),
+                }
+            if any(q.key.startswith("lh_f") and q.key.endswith("_play") for q in questions):
+                return {
+                    q.key: _noul(
+                        q.key,
+                        0.9 if q.key in ("lh_f5_play", "lh_f3_play", "lh_f1_play") else 0.05,
+                    )
+                    for q in questions
+                }
+            if any(q.key.startswith("rh_f") and q.key.endswith("_play") for q in questions):
+                return {
+                    q.key: _noul(
+                        q.key,
+                        0.9 if q.key in ("rh_f1_play", "rh_f3_play", "rh_f5_play") else 0.05,
+                    )
+                    for q in questions
+                }
             pitches = {
                 "lh_f5_pitch": "C2",
                 "lh_f3_pitch": "G2",
@@ -1553,26 +1553,20 @@ class TestDecisionEngine(unittest.TestCase):
                 "rh_f3_pitch": "G4",
                 "rh_f5_pitch": "C5",
             }
-            if q.key in pitches:
-                return {q.key: _choice(q.key, pitches[q.key])}
-            if q.key.endswith("_duration"):
-                return {q.key: _choice(q.key, "quarter")}
-            if q.key in ("lh_action", "rh_action"):
-                return {q.key: _choice(q.key, "chord_block")}
-            if q.key == "lh_articulation":
-                return {"lh_articulation": _choice("lh_articulation", "tenuto")}
-            if q.key == "lh_dynamic":
-                return {"lh_dynamic": _choice("lh_dynamic", "mf")}
-            if q.key == "rh_articulation":
-                return {"rh_articulation": _choice("rh_articulation", "legato")}
-            if q.key == "rh_dynamic":
-                return {"rh_dynamic": _choice("rh_dynamic", "f")}
-            if q.key == "sustain_pedal":
-                return {"sustain_pedal": _choice("sustain_pedal", "down")}
-            if q.key == "soft_pedal":
-                return {"soft_pedal": _choice("soft_pedal", "up")}
-            if q.key == "is_song_done":
-                return {"is_song_done": _noul("is_song_done", 0.95)}
+            if len(questions) == 1 and questions[0].key in pitches:
+                return {questions[0].key: _choice(questions[0].key, pitches[questions[0].key])}
+            if "sustain_pedal" in keys:
+                return self._answer_step3_batch(
+                    questions,
+                    durations="quarter",
+                    actions="chord_block",
+                    articulations={"lh_articulation": "tenuto", "rh_articulation": "legato"},
+                    dynamics={"lh_dynamic": "mf", "rh_dynamic": "f"},
+                    sustain="down",
+                    soft="up",
+                )
+            if "superposition_choice" in keys:
+                return self._superposition_answers(winner=1, is_song_done=0.95)
             raise AssertionError(f"Unexpected batch: {keys}")
 
         snapshots: list[PianoStateSnapshot] = []
@@ -1612,36 +1606,40 @@ class TestDecisionEngine(unittest.TestCase):
         hand_span_called = {"n": 0}
 
         def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
-            if len(questions) == 1:
-                ans = self._answer_setup_if_applicable(
-                    questions[0],
-                    {
-                        "key_signature": "Eb major",
-                        "tempo_bpm": "96",
-                        "musical_style": "romantic_expressive",
-                    },
-                )
-                if ans is not None:
-                    return ans
+            setup_ans = self._answer_setup_if_applicable(
+                questions,
+                {
+                    "key_signature": "Eb major",
+                    "tempo_bpm": "96",
+                    "musical_style": "romantic_expressive",
+                },
+            )
+            if setup_ans is not None:
+                return setup_ans
             keys = {q.key for q in questions}
-            if "superposition_choice" in keys:
-                return self._superposition_answers(winner=1)
-            q = questions[0]
-            if q.key == "hand_span_adaptation":
+            if "hand_span_adaptation" in keys:
                 hand_span_called["n"] += 1
-            if q.key in (
-                "lh_play",
-                "lh_f5_play",
-                "lh_f3_play",
-                "lh_f1_play",
-                "rh_play",
-                "rh_f1_play",
-                "rh_f3_play",
-                "rh_f5_play",
-            ):
-                return {q.key: _noul(q.key, 0.9)}
-            if q.key.endswith("_play"):
-                return {q.key: _noul(q.key, 0.05)}
+            if keys == {"lh_mode", "rh_mode"}:
+                return {
+                    "lh_mode": _choice("lh_mode", "individual_fingers"),
+                    "rh_mode": _choice("rh_mode", "individual_fingers"),
+                }
+            if any(q.key.startswith("lh_f") and q.key.endswith("_play") for q in questions):
+                return {
+                    q.key: _noul(
+                        q.key,
+                        0.9 if q.key in ("lh_f5_play", "lh_f3_play", "lh_f1_play") else 0.05,
+                    )
+                    for q in questions
+                }
+            if any(q.key.startswith("rh_f") and q.key.endswith("_play") for q in questions):
+                return {
+                    q.key: _noul(
+                        q.key,
+                        0.9 if q.key in ("rh_f1_play", "rh_f3_play", "rh_f5_play") else 0.05,
+                    )
+                    for q in questions
+                }
             pitches = {
                 "lh_f5_pitch": "C2",
                 "lh_f3_pitch": "G2",
@@ -1650,24 +1648,18 @@ class TestDecisionEngine(unittest.TestCase):
                 "rh_f3_pitch": "G4",
                 "rh_f5_pitch": "C5",
             }
-            if q.key in pitches:
-                return {q.key: _choice(q.key, pitches[q.key])}
-            if q.key.endswith("_duration"):
-                return {q.key: _choice(q.key, "quarter")}
-            if q.key in ("lh_action", "rh_action"):
-                return {q.key: _choice(q.key, "chord_roll")}
-            if q.key.endswith("_articulation"):
-                return {q.key: _choice(q.key, "legato")}
-            if q.key == "lh_dynamic":
-                return {"lh_dynamic": _choice("lh_dynamic", "mf")}
-            if q.key == "rh_dynamic":
-                return {"rh_dynamic": _choice("rh_dynamic", "f")}
-            if q.key == "sustain_pedal":
-                return {"sustain_pedal": _choice("sustain_pedal", "down")}
-            if q.key == "soft_pedal":
-                return {"soft_pedal": _choice("soft_pedal", "up")}
-            if q.key == "is_song_done":
-                return {"is_song_done": _noul("is_song_done", 0.95)}
+            if len(questions) == 1 and questions[0].key in pitches:
+                return {questions[0].key: _choice(questions[0].key, pitches[questions[0].key])}
+            if "sustain_pedal" in keys:
+                return self._answer_step3_batch(
+                    questions,
+                    durations="quarter",
+                    actions="chord_roll",
+                    dynamics={"lh_dynamic": "mf", "rh_dynamic": "f"},
+                    sustain="down",
+                )
+            if "superposition_choice" in keys:
+                return self._superposition_answers(winner=1, is_song_done=0.95)
             raise AssertionError(f"Unexpected batch: {keys}")
 
         snapshots: list[PianoStateSnapshot] = []
@@ -1693,7 +1685,7 @@ class TestDecisionEngine(unittest.TestCase):
 
         final_snap = engine.run_sync(max_steps=1)
         self.assertEqual(final_snap.status, "done")
-        # Already rolled in Step 1/2 -> Hand-Span Gate is NOT called!
+        # Already rolled in Step 3 -> Hand-Span Gate is NOT called!
         self.assertEqual(hand_span_called["n"], 0)
 
         self.assertEqual(len(captured_events), 1)
@@ -1724,64 +1716,59 @@ class TestDecisionEngine(unittest.TestCase):
     def test_single_note_fingering_respects_model_choice_without_directive_override(self) -> None:
         # Verify rh_action ONLY exposes chord_block & chord_roll when >=2 fingers play,
         # is NOT asked when 1 finger plays, and single-finger choices are respected directly.
-        tick_idx = {"n": 0}
-        rh_fingers_played: list[list[int]] = []
+        rh_fingers_played: dict[int, list[int]] = {}
 
         def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
-            if len(questions) == 1:
-                ans = self._answer_setup_if_applicable(questions[0])
-                if ans is not None:
-                    return ans
+            setup_ans = self._answer_setup_if_applicable(questions)
+            if setup_ans is not None:
+                return setup_ans
             keys = {q.key for q in questions}
-            if "superposition_choice" in keys:
-                return self._superposition_answers(winner=1)
-            q = questions[0]
-            if q.key == "lh_play":
-                tick_idx["n"] += 1
-                return {"lh_play": _noul("lh_play", 0.05)}
-            if q.key == "rh_play":
-                return {"rh_play": _noul("rh_play", 0.9)}
-            if q.key.startswith("rh_f") and q.key.endswith("_play"):
-                self.assertEqual(q.qtype, "noul")
-                self.assertEqual(q.criteria, {"true": "Yes", "false": "No"})
-                active = {
-                    1: {"rh_f1_play", "rh_f3_play", "rh_f5_play"},
-                    2: {"rh_f1_play"},
-                    3: {"rh_f3_play"},
-                    4: {"rh_f4_play"},
-                }[tick_idx["n"]]
-                return {q.key: _noul(q.key, 0.9 if q.key in active else 0.05)}
-            if q.key == "rh_action":
-                self.assertEqual(set(q.criteria.keys()), {"chord_block", "chord_roll"})
-                self.assertEqual(tick_idx["n"], 1)
-                return {"rh_action": _choice("rh_action", "chord_block")}
-            if q.key.endswith("_pitch"):
-                finger = int(q.key.split("_")[1][1:])
-                if tick_idx["n"] == 1:
-                    if not rh_fingers_played or len(rh_fingers_played[-1]) == 3:
-                        rh_fingers_played.append([])
-                    rh_fingers_played[-1].append(finger)
-                else:
-                    rh_fingers_played.append([finger])
-                pitches = {
-                    (1, 1): "C4",
-                    (1, 3): "E4",
-                    (1, 5): "G4",
-                    (2, 1): "D4",
-                    (3, 3): "E4",
-                    (4, 4): "F4",
+            total_ticks = int(state["composition_so_far"]["total_ticks"])
+            if keys == {"lh_mode", "rh_mode"}:
+                return {
+                    "lh_mode": _choice("lh_mode", "rest_or_hold"),
+                    "rh_mode": _choice("rh_mode", "individual_fingers"),
                 }
-                return {q.key: _choice(q.key, pitches[(tick_idx["n"], finger)])}
-            if q.key.endswith("_duration"):
-                return {q.key: _choice(q.key, "sixteenth")}
-            if q.key == "rh_articulation":
-                return {"rh_articulation": _choice("rh_articulation", "legato")}
-            if q.key == "rh_dynamic":
-                return {"rh_dynamic": _choice("rh_dynamic", "mp")}
-            if q.key in ("sustain_pedal", "soft_pedal"):
-                return {q.key: _choice(q.key, "up")}
-            if q.key == "is_song_done":
-                return {"is_song_done": _noul("is_song_done", 0.95 if tick_idx["n"] >= 4 else 0.1)}
+            if any(q.key.startswith("rh_f") and q.key.endswith("_play") for q in questions):
+                for q in questions:
+                    self.assertEqual(q.qtype, "noul")
+                    self.assertEqual(q.criteria, {"true": "Yes", "false": "No"})
+                active = {
+                    0: {"rh_f1_play", "rh_f3_play", "rh_f5_play"},
+                    1: {"rh_f1_play"},
+                    2: {"rh_f3_play"},
+                    3: {"rh_f4_play"},
+                }[total_ticks]
+                return {
+                    q.key: _noul(q.key, 0.9 if q.key in active else 0.05)
+                    for q in questions
+                }
+            if len(questions) == 1 and questions[0].key.endswith("_pitch"):
+                finger = int(questions[0].key.split("_")[1][1:])
+                rh_fingers_played.setdefault(total_ticks, []).append(finger)
+                pitches = {
+                    (0, 1): "C4",
+                    (0, 3): "E4",
+                    (0, 5): "G4",
+                    (1, 1): "D4",
+                    (2, 3): "E4",
+                    (3, 4): "F4",
+                }
+                return {questions[0].key: _choice(questions[0].key, pitches[(total_ticks, finger)])}
+            if "sustain_pedal" in keys:
+                if total_ticks == 0:
+                    self.assertIn("rh_action", keys)
+                    rh_action_q = next(q for q in questions if q.key == "rh_action")
+                    self.assertEqual(set(rh_action_q.criteria.keys()), {"chord_block", "chord_roll"})
+                else:
+                    self.assertNotIn("rh_action", keys)
+                return self._answer_step3_batch(
+                    questions, durations="sixteenth", actions="chord_block", dynamics="mp"
+                )
+            if "superposition_choice" in keys:
+                return self._superposition_answers(
+                    winner=1, is_song_done=0.95 if total_ticks >= 3 else 0.1
+                )
             raise AssertionError(f"Unexpected batch: {keys}")
 
         engine = PianoDecisionEngine(
@@ -1791,32 +1778,40 @@ class TestDecisionEngine(unittest.TestCase):
         engine._sleep_until = lambda _end: None  # type: ignore[method-assign]
         final_snap = engine.run_sync()
         self.assertEqual(final_snap.status, "done")
-        self.assertEqual(rh_fingers_played, [[1, 3, 5], [1], [3], [4]])
+        self.assertEqual(
+            [rh_fingers_played[t] for t in sorted(rh_fingers_played)],
+            [[1, 3, 5], [1], [3], [4]],
+        )
 
     def test_anatomical_finger_pitch_alignment_preserves_durations(self) -> None:
         def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
-            if len(questions) == 1:
-                ans = self._answer_setup_if_applicable(
-                    questions[0], {"key_signature": "A minor"}
-                )
-                if ans is not None:
-                    return ans
+            setup_ans = self._answer_setup_if_applicable(
+                questions, {"key_signature": "A minor"}
+            )
+            if setup_ans is not None:
+                return setup_ans
             keys = {q.key for q in questions}
-            if "superposition_choice" in keys:
-                return self._superposition_answers(winner=1)
-            q = questions[0]
-            if q.key in (
-                "lh_play",
-                "lh_f5_play",
-                "lh_f3_play",
-                "lh_f1_play",
-                "rh_play",
-                "rh_f2_play",
-                "rh_f4_play",
-            ):
-                return {q.key: _noul(q.key, 0.9)}
-            if q.key.endswith("_play"):
-                return {q.key: _noul(q.key, 0.05)}
+            if keys == {"lh_mode", "rh_mode"}:
+                return {
+                    "lh_mode": _choice("lh_mode", "individual_fingers"),
+                    "rh_mode": _choice("rh_mode", "individual_fingers"),
+                }
+            if any(q.key.startswith("lh_f") and q.key.endswith("_play") for q in questions):
+                return {
+                    q.key: _noul(
+                        q.key,
+                        0.9 if q.key in ("lh_f5_play", "lh_f3_play", "lh_f1_play") else 0.05,
+                    )
+                    for q in questions
+                }
+            if any(q.key.startswith("rh_f") and q.key.endswith("_play") for q in questions):
+                return {
+                    q.key: _noul(
+                        q.key,
+                        0.9 if q.key in ("rh_f2_play", "rh_f4_play") else 0.05,
+                    )
+                    for q in questions
+                }
             pitches = {
                 "lh_f5_pitch": "C3",
                 "lh_f3_pitch": "C2",
@@ -1824,33 +1819,31 @@ class TestDecisionEngine(unittest.TestCase):
                 "rh_f2_pitch": "B4",
                 "rh_f4_pitch": "Ab4",
             }
-            durs = {
-                "lh_f5_duration": "half",
-                "lh_f3_duration": "eighth",
-                "lh_f1_duration": "eighth",
-                "rh_f2_duration": "quarter",
-                "rh_f4_duration": "eighth",
-            }
-            if q.key in pitches:
-                return {q.key: _choice(q.key, pitches[q.key])}
-            if q.key in durs:
-                return {q.key: _choice(q.key, durs[q.key])}
-            if q.key in ("lh_action", "rh_action"):
-                return {q.key: _choice(q.key, "chord_block")}
-            if q.key.endswith("_articulation"):
-                return {q.key: _choice(q.key, "legato")}
-            if q.key.endswith("_dynamic"):
-                return {q.key: _choice(q.key, "mf")}
-            if q.key in ("sustain_pedal", "soft_pedal"):
-                return {q.key: _choice(q.key, "up")}
-            if q.key == "is_song_done":
-                return {"is_song_done": _noul("is_song_done", 0.95)}
+            if len(questions) == 1 and questions[0].key in pitches:
+                return {questions[0].key: _choice(questions[0].key, pitches[questions[0].key])}
+            if "sustain_pedal" in keys:
+                return self._answer_step3_batch(
+                    questions,
+                    durations={
+                        "lh_f5_duration": "half",
+                        "lh_f3_duration": "eighth",
+                        "lh_f1_duration": "eighth",
+                        "rh_f2_duration": "quarter",
+                        "rh_f4_duration": "eighth",
+                    },
+                    actions="chord_block",
+                    dynamics="mf",
+                )
+            if "superposition_choice" in keys:
+                return self._superposition_answers(winner=1, is_song_done=0.95)
             raise AssertionError(f"Unexpected batch: {keys}")
 
         snapshots: list[PianoStateSnapshot] = []
+        cfg = self._fast_config()
+        cfg.parallel_hands = False
         engine = PianoDecisionEngine(
             client=FakeDecisionClient(resolver),
-            config=self._fast_config(),
+            config=cfg,
             on_state=snapshots.append,
         )
         final_snap = engine.run_sync(max_steps=1)
@@ -1877,45 +1870,30 @@ class TestDecisionEngine(unittest.TestCase):
     def test_superposition_evaluates_candidates_and_collapses_to_highest_scoring_candidate(
         self,
     ) -> None:
-        # Tick 1: LH f2 ("C3":0.50, "E3":0.35, "G3":0.15) and RH f1 ("C4":0.45, "E4":0.35, "G4":0.20)
+        # Tick 1 (total_ticks=0): LH f2 ("C3":0.50, "E3":0.35, "G3":0.15) and RH f1 ("C4":0.45, "E4":0.35, "G4":0.20)
         # Candidate 2 wins (0.94) -> collapses to ("E3", "E4")!
-        # Tick 2: Candidate 2 and 3 tie at 0.88 -> tie-broken by superposition_choice="candidate_3" -> ("A2", "C5")!
-        tick_idx = {"n": 0}
+        # Tick 2 (total_ticks=1): Candidate 2 and 3 tie at 0.88 -> tie-broken by superposition_choice="candidate_3" -> ("A2", "C5")!
         sp_states_seen: list[dict] = []
         sp_questions_seen: list[list[DecisionQuestion]] = []
+        sp_lock = threading.Lock()
 
         def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
-            if len(questions) == 1:
-                ans = self._answer_setup_if_applicable(questions[0])
-                if ans is not None:
-                    return ans
+            setup_ans = self._answer_setup_if_applicable(questions)
+            if setup_ans is not None:
+                return setup_ans
             keys = {q.key for q in questions}
-            if "superposition_choice" in keys:
-                sp_states_seen.append(dict(state))
-                sp_questions_seen.append(list(questions))
-                if tick_idx["n"] == 1:
-                    return self._superposition_answers(
-                        winner=2,
-                        scores={1: 0.35, 2: 0.94, 3: 0.60},
-                    )
-                return self._superposition_answers(
-                    winner=3,
-                    scores={1: 0.40, 2: 0.88, 3: 0.88},
-                )
+            total_ticks = int(state["composition_so_far"]["total_ticks"])
 
-            q = questions[0]
-            if q.key == "lh_play":
-                tick_idx["n"] += 1
-                return {"lh_play": _noul("lh_play", 0.9)}
-            if q.key == "rh_play":
-                return {"rh_play": _noul("rh_play", 0.9)}
-            if q.key.startswith("lh_f") and q.key.endswith("_play"):
-                target = "lh_f2_play" if tick_idx["n"] == 1 else "lh_f4_play"
-                return {q.key: _noul(q.key, 0.9 if q.key == target else 0.05)}
-            if q.key.startswith("rh_f") and q.key.endswith("_play"):
-                target = "rh_f1_play" if tick_idx["n"] == 1 else "rh_f5_play"
-                return {q.key: _noul(q.key, 0.9 if q.key == target else 0.05)}
-            if q.key == "lh_f2_pitch":
+            if keys == {"lh_mode", "rh_mode"}:
+                return {
+                    "lh_mode": _choice("lh_mode", "one_finger"),
+                    "rh_mode": _choice("rh_mode", "one_finger"),
+                }
+            if keys == {"lh_finger"}:
+                return {"lh_finger": _choice("lh_finger", "f2" if total_ticks == 0 else "f4")}
+            if keys == {"rh_finger"}:
+                return {"rh_finger": _choice("rh_finger", "f1" if total_ticks == 0 else "f5")}
+            if keys == {"lh_f2_pitch"}:
                 return {
                     "lh_f2_pitch": DecisionAnswer(
                         key="lh_f2_pitch",
@@ -1925,7 +1903,7 @@ class TestDecisionEngine(unittest.TestCase):
                         confidence=0.50,
                     )
                 }
-            if q.key == "rh_f1_pitch":
+            if keys == {"rh_f1_pitch"}:
                 return {
                     "rh_f1_pitch": DecisionAnswer(
                         key="rh_f1_pitch",
@@ -1935,7 +1913,7 @@ class TestDecisionEngine(unittest.TestCase):
                         confidence=0.45,
                     )
                 }
-            if q.key == "lh_f4_pitch":
+            if keys == {"lh_f4_pitch"}:
                 return {
                     "lh_f4_pitch": DecisionAnswer(
                         key="lh_f4_pitch",
@@ -1945,7 +1923,7 @@ class TestDecisionEngine(unittest.TestCase):
                         confidence=0.45,
                     )
                 }
-            if q.key == "rh_f5_pitch":
+            if keys == {"rh_f5_pitch"}:
                 return {
                     "rh_f5_pitch": DecisionAnswer(
                         key="rh_f5_pitch",
@@ -1955,18 +1933,29 @@ class TestDecisionEngine(unittest.TestCase):
                         confidence=0.40,
                     )
                 }
-            if q.key.endswith("_duration"):
-                return {q.key: _choice(q.key, "sixteenth")}
-            if q.key.endswith("_articulation"):
-                return {q.key: _choice(q.key, "legato")}
-            if q.key == "lh_dynamic":
-                return {"lh_dynamic": _choice("lh_dynamic", "mp")}
-            if q.key == "rh_dynamic":
-                return {"rh_dynamic": _choice("rh_dynamic", "mf")}
-            if q.key in ("sustain_pedal", "soft_pedal"):
-                return {q.key: _choice(q.key, "up")}
-            if q.key == "is_song_done":
-                return {"is_song_done": _noul("is_song_done", 0.95 if tick_idx["n"] >= 2 else 0.1)}
+            if "sustain_pedal" in keys:
+                return self._answer_step3_batch(
+                    questions,
+                    durations="sixteenth",
+                    dynamics={"lh_dynamic": "mp", "rh_dynamic": "mf"},
+                )
+            if "superposition_choice" in keys:
+                with sp_lock:
+                    sp_states_seen.append(dict(state))
+                    sp_questions_seen.append(list(questions))
+                if total_ticks == 0:
+                    return self._superposition_answers(
+                        winner=2,
+                        scores={1: 0.35, 2: 0.94, 3: 0.60},
+                        is_song_done=0.1,
+                    )
+                return self._superposition_answers(
+                    winner=3,
+                    scores={1: 0.40, 2: 0.88, 3: 0.88},
+                    is_song_done=0.95,
+                )
+            if keys == {"is_song_done"}:
+                return {"is_song_done": _noul("is_song_done", 0.95 if total_ticks >= 2 else 0.1)}
             raise AssertionError(f"Unexpected batch: {keys}")
 
         snapshots: list[PianoStateSnapshot] = []
@@ -1996,6 +1985,7 @@ class TestDecisionEngine(unittest.TestCase):
                 "candidate_3_makes_sense": "Candidate 3: Given what has been played so far, does this make sense for this composition?",
                 "candidate_3_too_repetitive": "Candidate 3: Given what has been played so far, is this too repetitive?",
                 "superposition_choice": "Given what has been played so far, which candidate continuation sounds best and makes the most sense for this composition?",
+                "is_song_done": "Given what has been played so far in this composition, is this musical composition done?",
             },
         )
         cands_t1 = sp_states_seen[0]["superposition_candidates"]
@@ -2035,31 +2025,24 @@ class TestDecisionEngine(unittest.TestCase):
         sp_questions_seen: list[list[DecisionQuestion]] = []
 
         def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
-            if len(questions) == 1:
-                ans = self._answer_setup_if_applicable(questions[0])
-                if ans is not None:
-                    return ans
+            setup_ans = self._answer_setup_if_applicable(questions)
+            if setup_ans is not None:
+                return setup_ans
             keys = {q.key for q in questions}
+            if keys == {"lh_mode", "rh_mode"}:
+                return {
+                    "lh_mode": _choice("lh_mode", "one_finger"),
+                    "rh_mode": _choice("rh_mode", "rest_or_hold"),
+                }
+            if keys == {"lh_finger"}:
+                return {"lh_finger": _choice("lh_finger", "f5")}
+            if keys == {"lh_f5_pitch"}:
+                return {"lh_f5_pitch": _choice("lh_f5_pitch", "C3")}
+            if "sustain_pedal" in keys:
+                return self._answer_step3_batch(questions, durations="quarter", dynamics="mp")
             if "candidate_1_sound_good" in keys:
                 sp_questions_seen.append(list(questions))
-                return self._superposition_answers(winner=1, k=1)
-            q = questions[0]
-            if q.key in ("lh_play", "lh_f5_play"):
-                return {q.key: _noul(q.key, 0.9)}
-            if q.key.endswith("_play"):
-                return {q.key: _noul(q.key, 0.05)}
-            if q.key == "lh_f5_pitch":
-                return {"lh_f5_pitch": _choice("lh_f5_pitch", "C3")}
-            if q.key == "lh_f5_duration":
-                return {"lh_f5_duration": _choice("lh_f5_duration", "quarter")}
-            if q.key == "lh_articulation":
-                return {"lh_articulation": _choice("lh_articulation", "legato")}
-            if q.key == "lh_dynamic":
-                return {"lh_dynamic": _choice("lh_dynamic", "mp")}
-            if q.key in ("sustain_pedal", "soft_pedal"):
-                return {q.key: _choice(q.key, "up")}
-            if q.key == "is_song_done":
-                return {"is_song_done": _noul("is_song_done", 0.95)}
+                return self._superposition_answers(winner=1, k=1, is_song_done=0.95)
             raise AssertionError(f"Unexpected batch: {keys}")
 
         cfg = self._fast_config()
@@ -2074,19 +2057,44 @@ class TestDecisionEngine(unittest.TestCase):
                 "candidate_1_sound_good": "Given what has been played so far, would this sound good?",
                 "candidate_1_makes_sense": "Given what has been played so far, does this make sense for this composition?",
                 "candidate_1_too_repetitive": "Given what has been played so far, is this too repetitive?",
+                "is_song_done": "Given what has been played so far in this composition, is this musical composition done?",
             },
         )
 
     def test_superposition_discard_and_retry_when_sound_good_no(self) -> None:
-        lh_play_states: list[dict] = []
+        mode_states: list[dict] = []
         sp_attempts = {"n": 0}
 
         def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
-            if len(questions) == 1:
-                ans = self._answer_setup_if_applicable(questions[0])
-                if ans is not None:
-                    return ans
+            setup_ans = self._answer_setup_if_applicable(questions)
+            if setup_ans is not None:
+                return setup_ans
             keys = {q.key for q in questions}
+            if keys == {"lh_mode", "rh_mode"}:
+                mode_states.append(dict(state))
+                return {
+                    "lh_mode": _choice("lh_mode", "one_finger"),
+                    "rh_mode": _choice("rh_mode", "one_finger"),
+                }
+            is_retry = bool(state.get("rejected_attempts"))
+            if keys == {"lh_finger"}:
+                return {"lh_finger": _choice("lh_finger", "f4" if is_retry else "f2")}
+            if keys == {"rh_finger"}:
+                return {"rh_finger": _choice("rh_finger", "f5" if is_retry else "f3")}
+            if keys == {"lh_f2_pitch"}:
+                return {"lh_f2_pitch": _choice("lh_f2_pitch", "C3")}
+            if keys == {"rh_f3_pitch"}:
+                return {"rh_f3_pitch": _choice("rh_f3_pitch", "E4")}
+            if keys == {"lh_f4_pitch"}:
+                return {"lh_f4_pitch": _choice("lh_f4_pitch", "G2")}
+            if keys == {"rh_f5_pitch"}:
+                return {"rh_f5_pitch": _choice("rh_f5_pitch", "G4")}
+            if "sustain_pedal" in keys:
+                return self._answer_step3_batch(
+                    questions,
+                    durations="quarter",
+                    dynamics={"lh_dynamic": "mp", "rh_dynamic": "mf"},
+                )
             if "superposition_choice" in keys:
                 sp_attempts["n"] += 1
                 if sp_attempts["n"] == 1:
@@ -2094,44 +2102,14 @@ class TestDecisionEngine(unittest.TestCase):
                         winner=1,
                         scores={1: 0.85, 2: 0.80, 3: 0.75},
                         verdicts={1: "no", 2: "no", 3: "no"},
+                        is_song_done=0.1,
                     )
                 return self._superposition_answers(
                     winner=1,
                     scores={1: 0.92, 2: 0.40, 3: 0.40},
                     verdicts={1: "yes", 2: "no", 3: "no"},
+                    is_song_done=0.95,
                 )
-            q = questions[0]
-            if q.key == "lh_play":
-                lh_play_states.append(dict(state))
-                return {"lh_play": _noul("lh_play", 0.9)}
-            if q.key == "rh_play":
-                return {"rh_play": _noul("rh_play", 0.9)}
-            if q.key.startswith("lh_f") and q.key.endswith("_play"):
-                target = "lh_f2_play" if len(lh_play_states) == 1 else "lh_f4_play"
-                return {q.key: _noul(q.key, 0.9 if q.key == target else 0.05)}
-            if q.key.startswith("rh_f") and q.key.endswith("_play"):
-                target = "rh_f3_play" if len(lh_play_states) == 1 else "rh_f5_play"
-                return {q.key: _noul(q.key, 0.9 if q.key == target else 0.05)}
-            if q.key == "lh_f2_pitch":
-                return {"lh_f2_pitch": _choice("lh_f2_pitch", "C3")}
-            if q.key == "rh_f3_pitch":
-                return {"rh_f3_pitch": _choice("rh_f3_pitch", "E4")}
-            if q.key == "lh_f4_pitch":
-                return {"lh_f4_pitch": _choice("lh_f4_pitch", "G2")}
-            if q.key == "rh_f5_pitch":
-                return {"rh_f5_pitch": _choice("rh_f5_pitch", "G4")}
-            if q.key.endswith("_duration"):
-                return {q.key: _choice(q.key, "quarter")}
-            if q.key.endswith("_articulation"):
-                return {q.key: _choice(q.key, "legato")}
-            if q.key == "lh_dynamic":
-                return {"lh_dynamic": _choice("lh_dynamic", "mp")}
-            if q.key == "rh_dynamic":
-                return {"rh_dynamic": _choice("rh_dynamic", "mf")}
-            if q.key in ("sustain_pedal", "soft_pedal"):
-                return {q.key: _choice(q.key, "up")}
-            if q.key == "is_song_done":
-                return {"is_song_done": _noul("is_song_done", 0.95)}
             raise AssertionError(f"Unexpected batch: {keys}")
 
         snapshots: list[PianoStateSnapshot] = []
@@ -2145,11 +2123,11 @@ class TestDecisionEngine(unittest.TestCase):
         final_snap = engine.run_sync(max_steps=1)
         self.assertEqual(final_snap.status, "done")
 
-        self.assertEqual(len(lh_play_states), 2)
-        self.assertEqual(lh_play_states[0]["rejected_attempts"], [])
-        self.assertEqual(len(lh_play_states[1]["rejected_attempts"]), 1)
-        self.assertIn("sound_good=no", lh_play_states[1]["rejected_attempts"][0]["reason"])
-        self.assertIn("V:1(RH): E4 | V:2(LH): C,4", lh_play_states[1]["rejected_attempts"][0]["summary"])
+        self.assertEqual(len(mode_states), 2)
+        self.assertEqual(mode_states[0]["rejected_attempts"], [])
+        self.assertEqual(len(mode_states[1]["rejected_attempts"]), 1)
+        self.assertIn("sound_good=no", mode_states[1]["rejected_attempts"][0]["reason"])
+        self.assertIn("V:1(RH): E4 | V:2(LH): C,4", mode_states[1]["rejected_attempts"][0]["summary"])
 
         # Attempt 1 was NOT committed to _planned_composition_history; only Attempt 2 was committed!
         self.assertEqual(len(engine._planned_composition_history), 1)
@@ -2174,15 +2152,35 @@ class TestDecisionEngine(unittest.TestCase):
         )
 
     def test_superposition_discard_and_retry_when_makes_sense_below_threshold(self) -> None:
-        lh_play_states: list[dict] = []
+        mode_states: list[dict] = []
         sp_attempts = {"n": 0}
 
         def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
-            if len(questions) == 1:
-                ans = self._answer_setup_if_applicable(questions[0])
-                if ans is not None:
-                    return ans
+            setup_ans = self._answer_setup_if_applicable(questions)
+            if setup_ans is not None:
+                return setup_ans
             keys = {q.key for q in questions}
+            if keys == {"lh_mode", "rh_mode"}:
+                mode_states.append(dict(state))
+                return {
+                    "lh_mode": _choice("lh_mode", "one_finger"),
+                    "rh_mode": _choice("rh_mode", "one_finger"),
+                }
+            if keys == {"lh_finger"}:
+                return {"lh_finger": _choice("lh_finger", "f3")}
+            if keys == {"rh_finger"}:
+                return {"rh_finger": _choice("rh_finger", "f2")}
+            if keys == {"lh_f3_pitch"}:
+                return {"lh_f3_pitch": _choice("lh_f3_pitch", "C3")}
+            if keys == {"rh_f2_pitch"}:
+                pitch_rh = "E4" if state.get("rejected_attempts") else "D4"
+                return {"rh_f2_pitch": _choice("rh_f2_pitch", pitch_rh)}
+            if "sustain_pedal" in keys:
+                return self._answer_step3_batch(
+                    questions,
+                    durations="quarter",
+                    dynamics={"lh_dynamic": "mp", "rh_dynamic": "mf"},
+                )
             if "superposition_choice" in keys:
                 sp_attempts["n"] += 1
                 if sp_attempts["n"] == 1:
@@ -2190,37 +2188,14 @@ class TestDecisionEngine(unittest.TestCase):
                         winner=1,
                         scores={1: 0.35, 2: 0.25, 3: 0.10},
                         verdicts={1: "yes", 2: "yes", 3: "yes"},
+                        is_song_done=0.1,
                     )
                 return self._superposition_answers(
                     winner=1,
                     scores={1: 0.89, 2: 0.40, 3: 0.40},
                     verdicts={1: "yes", 2: "no", 3: "no"},
+                    is_song_done=0.95,
                 )
-            q = questions[0]
-            if q.key == "lh_play":
-                lh_play_states.append(dict(state))
-                return {"lh_play": _noul("lh_play", 0.9)}
-            if q.key in ("lh_f3_play", "rh_play", "rh_f2_play"):
-                return {q.key: _noul(q.key, 0.9)}
-            if q.key.endswith("_play"):
-                return {q.key: _noul(q.key, 0.05)}
-            if q.key == "lh_f3_pitch":
-                return {"lh_f3_pitch": _choice("lh_f3_pitch", "C3")}
-            if q.key == "rh_f2_pitch":
-                pitch_rh = "D4" if len(lh_play_states) == 1 else "E4"
-                return {"rh_f2_pitch": _choice("rh_f2_pitch", pitch_rh)}
-            if q.key.endswith("_duration"):
-                return {q.key: _choice(q.key, "quarter")}
-            if q.key.endswith("_articulation"):
-                return {q.key: _choice(q.key, "legato")}
-            if q.key == "lh_dynamic":
-                return {"lh_dynamic": _choice("lh_dynamic", "mp")}
-            if q.key == "rh_dynamic":
-                return {"rh_dynamic": _choice("rh_dynamic", "mf")}
-            if q.key in ("sustain_pedal", "soft_pedal"):
-                return {q.key: _choice(q.key, "up")}
-            if q.key == "is_song_done":
-                return {"is_song_done": _noul("is_song_done", 0.95)}
             raise AssertionError(f"Unexpected batch: {keys}")
 
         engine = PianoDecisionEngine(
@@ -2229,48 +2204,34 @@ class TestDecisionEngine(unittest.TestCase):
         )
         final_snap = engine.run_sync(max_steps=1)
         self.assertEqual(final_snap.status, "done")
-        self.assertEqual(len(lh_play_states), 2)
-        self.assertIn("makes_sense=no", lh_play_states[1]["rejected_attempts"][0]["reason"])
+        self.assertEqual(len(mode_states), 2)
+        self.assertIn("makes_sense=no", mode_states[1]["rejected_attempts"][0]["reason"])
         self.assertEqual(len(engine._planned_composition_history), 1)
         self.assertIn("E4/f2", engine._planned_composition_history[0]["summary"])
         self.assertEqual(engine._planned_composition_history[0]["superposition_retries"], 1)
 
     def test_superposition_discard_and_retry_when_too_repetitive(self) -> None:
-        lh_play_states: list[dict] = []
+        mode_states: list[dict] = []
         sp_attempts = {"n": 0}
 
         def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
-            if len(questions) == 1:
-                ans = self._answer_setup_if_applicable(questions[0])
-                if ans is not None:
-                    return ans
+            setup_ans = self._answer_setup_if_applicable(questions)
+            if setup_ans is not None:
+                return setup_ans
             keys = {q.key for q in questions}
-            if "superposition_choice" in keys:
-                sp_attempts["n"] += 1
-                if sp_attempts["n"] == 1:
-                    return self._superposition_answers(
-                        winner=1,
-                        scores={1: 0.92, 2: 0.88, 3: 0.85},
-                        verdicts={1: "yes", 2: "yes", 3: "yes"},
-                        too_repetitive={1: 0.85, 2: 0.62, 3: 0.50},
-                    )
-                return self._superposition_answers(
-                    winner=1,
-                    scores={1: 0.95, 2: 0.89, 3: 0.40},
-                    verdicts={1: "yes", 2: "yes", 3: "no"},
-                    too_repetitive={1: 0.78, 2: 0.12, 3: 0.10},
-                )
-            q = questions[0]
-            if q.key == "lh_play":
-                lh_play_states.append(dict(state))
-                return {"lh_play": _noul("lh_play", 0.9)}
-            if q.key in ("lh_f5_play", "rh_play", "rh_f3_play"):
-                return {q.key: _noul(q.key, 0.9)}
-            if q.key.endswith("_play"):
-                return {q.key: _noul(q.key, 0.05)}
-            if q.key == "lh_f5_pitch":
+            if keys == {"lh_mode", "rh_mode"}:
+                mode_states.append(dict(state))
+                return {
+                    "lh_mode": _choice("lh_mode", "one_finger"),
+                    "rh_mode": _choice("rh_mode", "one_finger"),
+                }
+            if keys == {"lh_finger"}:
+                return {"lh_finger": _choice("lh_finger", "f5")}
+            if keys == {"rh_finger"}:
+                return {"rh_finger": _choice("rh_finger", "f3")}
+            if keys == {"lh_f5_pitch"}:
                 return {"lh_f5_pitch": _choice("lh_f5_pitch", "C3")}
-            if q.key == "rh_f3_pitch":
+            if keys == {"rh_f3_pitch"}:
                 return {
                     "rh_f3_pitch": DecisionAnswer(
                         key="rh_f3_pitch",
@@ -2280,17 +2241,30 @@ class TestDecisionEngine(unittest.TestCase):
                         confidence=0.55,
                     )
                 }
-            if q.key.endswith("_duration"):
-                return {q.key: _choice(q.key, "quarter")}
-            if q.key.endswith("_articulation"):
-                return {q.key: _choice(q.key, "legato")}
-            if q.key == "lh_dynamic":
-                return {"lh_dynamic": _choice("lh_dynamic", "mp")}
-            if q.key == "rh_dynamic":
-                return {"rh_dynamic": _choice("rh_dynamic", "mf")}
-            if q.key in ("sustain_pedal", "soft_pedal"):
-                return {q.key: _choice(q.key, "up")}
-            if q.key == "is_song_done":
+            if "sustain_pedal" in keys:
+                return self._answer_step3_batch(
+                    questions,
+                    durations="quarter",
+                    dynamics={"lh_dynamic": "mp", "rh_dynamic": "mf"},
+                )
+            if "superposition_choice" in keys:
+                sp_attempts["n"] += 1
+                if sp_attempts["n"] == 1:
+                    return self._superposition_answers(
+                        winner=1,
+                        scores={1: 0.92, 2: 0.88, 3: 0.85},
+                        verdicts={1: "yes", 2: "yes", 3: "yes"},
+                        too_repetitive={1: 0.85, 2: 0.62, 3: 0.50},
+                        is_song_done=0.1,
+                    )
+                return self._superposition_answers(
+                    winner=1,
+                    scores={1: 0.95, 2: 0.89, 3: 0.40},
+                    verdicts={1: "yes", 2: "yes", 3: "no"},
+                    too_repetitive={1: 0.78, 2: 0.12, 3: 0.10},
+                    is_song_done=0.1,
+                )
+            if keys == {"is_song_done"}:
                 return {"is_song_done": _noul("is_song_done", 0.95)}
             raise AssertionError(f"Unexpected batch: {keys}")
 
@@ -2301,8 +2275,8 @@ class TestDecisionEngine(unittest.TestCase):
         engine._sleep_until = lambda _end: None  # type: ignore[method-assign]
         final_snap = engine.run_sync(max_steps=1)
         self.assertEqual(final_snap.status, "done")
-        self.assertEqual(len(lh_play_states), 2)
-        rej = lh_play_states[1]["rejected_attempts"][0]
+        self.assertEqual(len(mode_states), 2)
+        rej = mode_states[1]["rejected_attempts"][0]
         self.assertIn("too_repetitive=yes", rej["reason"])
         self.assertTrue(all(c["reason"] == "too_repetitive=yes" for c in rej["candidates"]))
         # On Attempt 2, Candidate 1 was rejected as too_repetitive=0.78, so Candidate 2 (G4) won!
@@ -2315,15 +2289,43 @@ class TestDecisionEngine(unittest.TestCase):
         # Tick 1 (1): sound_good="yes_with_resolution", makes_sense=0.90 -> accepted, unresolved_tension_beats=1!
         # Tick 2 (1e) attempt 1: sound_good="yes_with_resolution" -> rejected ("tension_cap_reached")!
         # Tick 2 (1e) attempt 2: sound_good="yes" -> accepted, resolves unresolved_tension_beats back to 0!
-        tick2_lh_states: list[dict] = []
+        tick2_mode_states: list[dict] = []
         sp_calls = {"n": 0}
 
         def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
-            if len(questions) == 1:
-                ans = self._answer_setup_if_applicable(questions[0])
-                if ans is not None:
-                    return ans
+            setup_ans = self._answer_setup_if_applicable(questions)
+            if setup_ans is not None:
+                return setup_ans
             keys = {q.key for q in questions}
+            total_ticks = int(state["composition_so_far"]["total_ticks"])
+            is_t2 = total_ticks >= 1
+
+            if keys == {"lh_mode", "rh_mode"}:
+                if is_t2:
+                    tick2_mode_states.append(dict(state))
+                return {
+                    "lh_mode": _choice("lh_mode", "one_finger"),
+                    "rh_mode": _choice("rh_mode", "one_finger"),
+                }
+            if keys == {"lh_finger"}:
+                return {"lh_finger": _choice("lh_finger", "f5")}
+            if keys == {"rh_finger"}:
+                return {"rh_finger": _choice("rh_finger", "f3")}
+            if keys == {"lh_f5_pitch"}:
+                return {"lh_f5_pitch": _choice("lh_f5_pitch", "C3")}
+            if keys == {"rh_f3_pitch"}:
+                rh_note = (
+                    "F#4"
+                    if not is_t2
+                    else ("G4" if state.get("rejected_attempts") else "B4")
+                )
+                return {"rh_f3_pitch": _choice("rh_f3_pitch", rh_note)}
+            if "sustain_pedal" in keys:
+                return self._answer_step3_batch(
+                    questions,
+                    durations="sixteenth",
+                    dynamics={"lh_dynamic": "mp", "rh_dynamic": "mf"},
+                )
             if "superposition_choice" in keys:
                 sp_calls["n"] += 1
                 if sp_calls["n"] == 1:
@@ -2331,6 +2333,7 @@ class TestDecisionEngine(unittest.TestCase):
                         winner=1,
                         scores={1: 0.90, 2: 0.30, 3: 0.30},
                         verdicts={1: "yes_with_resolution", 2: "no", 3: "no"},
+                        is_song_done=0.1,
                     )
                 if sp_calls["n"] == 2:
                     return self._superposition_answers(
@@ -2341,50 +2344,20 @@ class TestDecisionEngine(unittest.TestCase):
                             2: "yes_with_resolution",
                             3: "yes_with_resolution",
                         },
+                        is_song_done=0.1,
                     )
                 return self._superposition_answers(
                     winner=1,
                     scores={1: 0.93, 2: 0.40, 3: 0.40},
                     verdicts={1: "yes", 2: "no", 3: "no"},
+                    is_song_done=0.95,
                 )
-
-            q = questions[0]
-            is_t2 = state["composition_so_far"]["total_ticks"] >= 1
-            if q.key == "lh_play":
-                if is_t2:
-                    tick2_lh_states.append(dict(state))
-                return {"lh_play": _noul("lh_play", 0.9)}
-            if q.key in ("lh_f5_play", "rh_play", "rh_f3_play"):
-                return {q.key: _noul(q.key, 0.9)}
-            if q.key.endswith("_play"):
-                return {q.key: _noul(q.key, 0.05)}
-            if q.key == "lh_f5_pitch":
-                return {"lh_f5_pitch": _choice("lh_f5_pitch", "C3")}
-            if q.key == "rh_f3_pitch":
-                rh_note = (
-                    "F#4"
-                    if not is_t2
-                    else ("B4" if len(tick2_lh_states) == 1 else "G4")
-                )
-                return {"rh_f3_pitch": _choice("rh_f3_pitch", rh_note)}
-            if q.key.endswith("_duration"):
-                return {q.key: _choice(q.key, "sixteenth")}
-            if q.key.endswith("_articulation"):
-                return {q.key: _choice(q.key, "legato")}
-            if q.key == "lh_dynamic":
-                return {"lh_dynamic": _choice("lh_dynamic", "mp")}
-            if q.key == "rh_dynamic":
-                return {"rh_dynamic": _choice("rh_dynamic", "mf")}
-            if q.key in ("sustain_pedal", "soft_pedal"):
-                return {q.key: _choice(q.key, "up")}
-            if q.key == "is_song_done":
-                done_now = state["composition_so_far"]["total_ticks"] >= 2
-                return {"is_song_done": _noul("is_song_done", 0.95 if done_now else 0.1)}
             raise AssertionError(f"Unexpected batch: {keys}")
 
         cfg = self._fast_config()
         setattr(cfg, "max_tension_beats", 1)
         setattr(cfg, "superposition_max_retries", 2)
+        setattr(cfg, "speculative_prefetch", False)
         engine = PianoDecisionEngine(
             client=FakeDecisionClient(resolver),
             config=cfg,
@@ -2393,12 +2366,12 @@ class TestDecisionEngine(unittest.TestCase):
         final_snap = engine.run_sync()
         self.assertEqual(final_snap.status, "done")
 
-        self.assertEqual(len(tick2_lh_states), 2)
-        self.assertEqual(tick2_lh_states[0]["unresolved_tension_beats"], 1)
-        self.assertIn("^F", tick2_lh_states[0]["tension_origin"])
+        self.assertEqual(len(tick2_mode_states), 2)
+        self.assertEqual(tick2_mode_states[0]["unresolved_tension_beats"], 1)
+        self.assertIn("^F", tick2_mode_states[0]["tension_origin"])
         self.assertIn(
             "tension_cap_reached",
-            tick2_lh_states[1]["rejected_attempts"][0]["reason"],
+            tick2_mode_states[1]["rejected_attempts"][0]["reason"],
         )
 
         self.assertEqual(len(engine._planned_composition_history), 1)
@@ -2412,38 +2385,38 @@ class TestDecisionEngine(unittest.TestCase):
         sp_calls = {"n": 0}
 
         def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
-            if len(questions) == 1:
-                ans = self._answer_setup_if_applicable(questions[0])
-                if ans is not None:
-                    return ans
+            setup_ans = self._answer_setup_if_applicable(questions)
+            if setup_ans is not None:
+                return setup_ans
             keys = {q.key for q in questions}
+            if keys == {"lh_mode", "rh_mode"}:
+                return {
+                    "lh_mode": _choice("lh_mode", "one_finger"),
+                    "rh_mode": _choice("rh_mode", "one_finger"),
+                }
+            if keys == {"lh_finger"}:
+                return {"lh_finger": _choice("lh_finger", "f5")}
+            if keys == {"rh_finger"}:
+                return {"rh_finger": _choice("rh_finger", "f3")}
+            if keys == {"lh_f5_pitch"}:
+                return {"lh_f5_pitch": _choice("lh_f5_pitch", "C3")}
+            if keys == {"rh_f3_pitch"}:
+                return {"rh_f3_pitch": _choice("rh_f3_pitch", "E4")}
+            if "sustain_pedal" in keys:
+                return self._answer_step3_batch(
+                    questions,
+                    durations="quarter",
+                    dynamics={"lh_dynamic": "mp", "rh_dynamic": "mf"},
+                )
             if "superposition_choice" in keys:
                 sp_calls["n"] += 1
                 return self._superposition_answers(
                     winner=1,
                     scores={1: 0.30, 2: 0.20, 3: 0.10},
                     verdicts={1: "no", 2: "no", 3: "no"},
+                    is_song_done=0.1,
                 )
-            q = questions[0]
-            if q.key in ("lh_play", "lh_f5_play", "rh_play", "rh_f3_play"):
-                return {q.key: _noul(q.key, 0.9)}
-            if q.key.endswith("_play"):
-                return {q.key: _noul(q.key, 0.05)}
-            if q.key == "lh_f5_pitch":
-                return {"lh_f5_pitch": _choice("lh_f5_pitch", "C3")}
-            if q.key == "rh_f3_pitch":
-                return {"rh_f3_pitch": _choice("rh_f3_pitch", "E4")}
-            if q.key.endswith("_duration"):
-                return {q.key: _choice(q.key, "quarter")}
-            if q.key.endswith("_articulation"):
-                return {q.key: _choice(q.key, "legato")}
-            if q.key == "lh_dynamic":
-                return {"lh_dynamic": _choice("lh_dynamic", "mp")}
-            if q.key == "rh_dynamic":
-                return {"rh_dynamic": _choice("rh_dynamic", "mf")}
-            if q.key in ("sustain_pedal", "soft_pedal"):
-                return {q.key: _choice(q.key, "up")}
-            if q.key == "is_song_done":
+            if keys == {"is_song_done"}:
                 return {"is_song_done": _noul("is_song_done", 0.95)}
             raise AssertionError(f"Unexpected batch: {keys}")
 
@@ -2537,45 +2510,50 @@ class TestDecisionEngine(unittest.TestCase):
 
     def test_composition_continues_past_16_measures_and_ends_when_model_decides_done(self) -> None:
         measures_seen: list[int] = []
+        measures_lock = threading.Lock()
 
         def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
-            if len(questions) == 1:
-                ans = self._answer_setup_if_applicable(
-                    questions[0],
-                    {"time_signature": "2/4", "musical_style": "minimalist_pulse"},
-                )
-                if ans is not None:
-                    return ans
+            setup_ans = self._answer_setup_if_applicable(
+                questions,
+                {"time_signature": "2/4", "musical_style": "minimalist_pulse"},
+            )
+            if setup_ans is not None:
+                return setup_ans
             keys = {q.key for q in questions}
-            if "superposition_choice" in keys:
-                return self._superposition_answers(winner=1)
-            q = questions[0]
-            if q.key == "lh_play":
-                measures_seen.append(int(state["measure"]))
+            if keys == {"lh_mode", "rh_mode"}:
+                with measures_lock:
+                    measures_seen.append(int(state["measure"]))
                 play_beat = state["subdivision_index"] == 0
-                return {"lh_play": _noul("lh_play", 0.9 if play_beat else 0.05)}
-            if q.key == "rh_play":
-                play_beat = state["subdivision_index"] == 0
-                return {"rh_play": _noul("rh_play", 0.9 if play_beat else 0.05)}
-            if q.key in ("lh_f5_play", "rh_f3_play"):
-                return {q.key: _noul(q.key, 0.9)}
-            if q.key.endswith("_play"):
-                return {q.key: _noul(q.key, 0.05)}
-            if q.key == "lh_f5_pitch":
+                mode = "one_finger" if play_beat else "rest_or_hold"
+                return {
+                    "lh_mode": _choice("lh_mode", mode),
+                    "rh_mode": _choice("rh_mode", mode),
+                }
+            if keys == {"lh_finger"}:
+                return {"lh_finger": _choice("lh_finger", "f5")}
+            if keys == {"rh_finger"}:
+                return {"rh_finger": _choice("rh_finger", "f3")}
+            if keys == {"lh_f5_pitch"}:
                 return {"lh_f5_pitch": _choice("lh_f5_pitch", "C3")}
-            if q.key == "rh_f3_pitch":
+            if keys == {"rh_f3_pitch"}:
                 return {"rh_f3_pitch": _choice("rh_f3_pitch", "E4")}
-            if q.key.endswith("_duration"):
-                return {q.key: _choice(q.key, "quarter")}
-            if q.key.endswith("_articulation"):
-                return {q.key: _choice(q.key, "legato")}
-            if q.key == "lh_dynamic":
-                return {"lh_dynamic": _choice("lh_dynamic", "mp")}
-            if q.key == "rh_dynamic":
-                return {"rh_dynamic": _choice("rh_dynamic", "mf")}
-            if q.key in ("sustain_pedal", "soft_pedal"):
-                return {q.key: _choice(q.key, "up")}
-            if q.key == "is_song_done":
+            if "sustain_pedal" in keys:
+                return self._answer_step3_batch(
+                    questions,
+                    durations="quarter",
+                    dynamics={"lh_dynamic": "mp", "rh_dynamic": "mf"},
+                )
+            if "superposition_choice" in keys:
+                done_score = (
+                    0.55
+                    if (
+                        int(state["measure"]) >= 18
+                        and (float(state["beat"]) > 1.0 or int(state["subdivision_index"]) >= 1)
+                    )
+                    else 0.10
+                )
+                return self._superposition_answers(winner=1, is_song_done=done_score)
+            if keys == {"is_song_done"}:
                 done_score = (
                     0.55
                     if (
@@ -2651,24 +2629,22 @@ class TestDecisionEngine(unittest.TestCase):
     def test_linearity_of_expectation_finger_fallback_when_hand_yes_and_all_fingers_below_half(
         self,
     ) -> None:
-        # LH says lh_play=0.90 (Yes), and all 5 LH fingers return 0.24..0.39 (sum = 1.60 -> round = 2)
-        # -> LH picks top 2 fingers (f5=0.39, f3=0.37) and asks their pitch -> duration sequentially!
-        # RH says rh_play=0.85 (Yes), and all 5 RH fingers return sub-0.5 (sum = 1.31 -> round = 1, max f2=0.46)
-        # -> RH picks f2 (E4) and asks its pitch -> duration sequentially!
+        # Both hands choose individual_fingers, and all 5 fingers return < 0.5:
+        # LH sums to 1.60 -> round=2 -> top 2 fingers (f5=0.39, f3=0.37)
+        # RH sums to 1.31 -> round=1 -> top 1 finger (f2=0.46)
         lh_pitch_keys: list[str] = []
         rh_pitch_keys: list[str] = []
 
         def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
-            if len(questions) == 1:
-                ans = self._answer_setup_if_applicable(questions[0])
-                if ans is not None:
-                    return ans
+            setup_ans = self._answer_setup_if_applicable(questions)
+            if setup_ans is not None:
+                return setup_ans
             keys = {q.key for q in questions}
-            if "superposition_choice" in keys:
-                return self._superposition_answers(winner=1)
-            q = questions[0]
-            if q.key in ("lh_play", "rh_play"):
-                return {q.key: _noul(q.key, 0.9)}
+            if keys == {"lh_mode", "rh_mode"}:
+                return {
+                    "lh_mode": _choice("lh_mode", "individual_fingers"),
+                    "rh_mode": _choice("rh_mode", "individual_fingers"),
+                }
             lh_nouls = {
                 "lh_f5_play": 0.39,
                 "lh_f4_play": 0.24,
@@ -2683,30 +2659,27 @@ class TestDecisionEngine(unittest.TestCase):
                 "rh_f4_play": 0.18,
                 "rh_f5_play": 0.12,
             }
-            if q.key in lh_nouls:
-                return {q.key: _noul(q.key, lh_nouls[q.key])}
-            if q.key in rh_nouls:
-                return {q.key: _noul(q.key, rh_nouls[q.key])}
-            if q.key.startswith("lh_f") and q.key.endswith("_pitch"):
+            if any(q.key in lh_nouls for q in questions):
+                return {q.key: _noul(q.key, lh_nouls[q.key]) for q in questions}
+            if any(q.key in rh_nouls for q in questions):
+                return {q.key: _noul(q.key, rh_nouls[q.key]) for q in questions}
+            if len(questions) == 1 and questions[0].key.startswith("lh_f") and questions[0].key.endswith("_pitch"):
+                q = questions[0]
                 lh_pitch_keys.append(q.key)
                 return {q.key: _choice(q.key, "C2" if q.key == "lh_f5_pitch" else "G2")}
-            if q.key.startswith("rh_f") and q.key.endswith("_pitch"):
+            if len(questions) == 1 and questions[0].key.startswith("rh_f") and questions[0].key.endswith("_pitch"):
+                q = questions[0]
                 rh_pitch_keys.append(q.key)
                 return {q.key: _choice(q.key, "E4")}
-            if q.key.endswith("_duration"):
-                return {q.key: _choice(q.key, "quarter")}
-            if q.key == "lh_action":
-                return {"lh_action": _choice("lh_action", "chord_block")}
-            if q.key.endswith("_articulation"):
-                return {q.key: _choice(q.key, "legato")}
-            if q.key == "lh_dynamic":
-                return {"lh_dynamic": _choice("lh_dynamic", "mp")}
-            if q.key == "rh_dynamic":
-                return {"rh_dynamic": _choice("rh_dynamic", "mf")}
-            if q.key in ("sustain_pedal", "soft_pedal"):
-                return {q.key: _choice(q.key, "up")}
-            if q.key == "is_song_done":
-                return {"is_song_done": _noul("is_song_done", 0.95)}
+            if "sustain_pedal" in keys:
+                return self._answer_step3_batch(
+                    questions,
+                    durations="quarter",
+                    actions="chord_block",
+                    dynamics={"lh_dynamic": "mp", "rh_dynamic": "mf"},
+                )
+            if "superposition_choice" in keys:
+                return self._superposition_answers(winner=1, is_song_done=0.95)
             raise AssertionError(f"Unexpected batch: {keys}")
 
         engine = PianoDecisionEngine(
@@ -2770,6 +2743,426 @@ class TestDecisionEngine(unittest.TestCase):
         ]
         self.assertIn(True, bernoulli_draws)
         self.assertIn(False, bernoulli_draws)
+
+    def test_build_chord_pitches_dyads_triads_sevenths_inversions_and_clamping(self) -> None:
+        # Dyads
+        self.assertEqual(build_chord_pitches(48, "fifth", "root_position"), [48, 55])
+        self.assertEqual(build_chord_pitches(48, "octave", "root_position"), [48, 60])
+        self.assertEqual(build_chord_pitches(60, "major_third", "first_inversion"), [64, 72])
+        self.assertEqual(build_chord_pitches(60, "minor_third", "second_inversion"), [60, 63])
+        # Triads + inversions
+        self.assertEqual(build_chord_pitches(60, "major", "root_position"), [60, 64, 67])
+        self.assertEqual(build_chord_pitches(60, "major", "first_inversion"), [64, 67, 72])
+        self.assertEqual(build_chord_pitches(60, "major", "second_inversion"), [67, 72, 76])
+        self.assertEqual(build_chord_pitches(57, "minor", "root_position"), [57, 60, 64])
+        self.assertEqual(build_chord_pitches(62, "diminished", "root_position"), [62, 65, 68])
+        self.assertEqual(build_chord_pitches(60, "augmented", "root_position"), [60, 64, 68])
+        self.assertEqual(build_chord_pitches(60, "sus2", "root_position"), [60, 62, 67])
+        self.assertEqual(build_chord_pitches(60, "sus4", "root_position"), [60, 65, 67])
+        # Sevenths + max_notes + clamping 21..108 + dedup
+        self.assertEqual(build_chord_pitches(60, "major7", "root_position"), [60, 64, 67, 71])
+        self.assertEqual(build_chord_pitches(60, "minor7", "first_inversion"), [63, 67, 70, 72])
+        self.assertEqual(build_chord_pitches(55, "dominant7", "second_inversion"), [62, 65, 67, 71])
+        self.assertEqual(build_chord_pitches(60, "major7", "root_position", max_notes=3), [60, 64, 67])
+        self.assertEqual(build_chord_pitches(105, "major", "first_inversion"), [108])
+        self.assertEqual(build_chord_pitches(10, "fifth", "root_position"), [21, 28])
+
+    def test_chord_mode_builds_inverted_and_7th_chords_in_two_hand_calls_with_root_propagation(
+        self,
+    ) -> None:
+        lh_detail_decisions: list[dict] = []
+        rh_detail_decisions: list[dict] = []
+        step3_keys_seen: set[str] = set()
+        hand_call_counts = {"LH": 0, "RH": 0}
+
+        def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
+            setup_ans = self._answer_setup_if_applicable(questions)
+            if setup_ans is not None:
+                return setup_ans
+
+            keys = {q.key for q in questions}
+            if keys == {"lh_mode", "rh_mode"}:
+                return {
+                    "lh_mode": _choice("lh_mode", "chord"),
+                    "rh_mode": _choice("rh_mode", "chord"),
+                }
+            if keys == {"lh_chord_root"}:
+                hand_call_counts["LH"] += 1
+                return {"lh_chord_root": _choice("lh_chord_root", "C3")}
+            if keys == {
+                "lh_chord_quality",
+                "lh_chord_inversion",
+                "lh_chord_style",
+                "lh_chord_duration",
+            }:
+                hand_call_counts["LH"] += 1
+                lh_detail_decisions.extend(state.get("current_tick_decisions", []))
+                return {
+                    "lh_chord_quality": _choice("lh_chord_quality", "major"),
+                    "lh_chord_inversion": _choice("lh_chord_inversion", "first_inversion"),
+                    "lh_chord_style": _choice("lh_chord_style", "chord_block"),
+                    "lh_chord_duration": _choice("lh_chord_duration", "half"),
+                }
+            if keys == {"rh_chord_root"}:
+                hand_call_counts["RH"] += 1
+                return {"rh_chord_root": _choice("rh_chord_root", "G4")}
+            if keys == {
+                "rh_chord_quality",
+                "rh_chord_inversion",
+                "rh_chord_style",
+                "rh_chord_duration",
+            }:
+                hand_call_counts["RH"] += 1
+                rh_detail_decisions.extend(state.get("current_tick_decisions", []))
+                return {
+                    "rh_chord_quality": _choice("rh_chord_quality", "dominant7"),
+                    "rh_chord_inversion": _choice("rh_chord_inversion", "root_position"),
+                    "rh_chord_style": _choice("rh_chord_style", "chord_roll"),
+                    "rh_chord_duration": _choice("rh_chord_duration", "quarter"),
+                }
+            if "sustain_pedal" in keys:
+                step3_keys_seen.update(keys)
+                return self._answer_step3_batch(
+                    questions,
+                    articulations={"lh_articulation": "tenuto", "rh_articulation": "legato"},
+                    dynamics={"lh_dynamic": "mp", "rh_dynamic": "f"},
+                    sustain="down",
+                )
+            if "superposition_choice" in keys:
+                return self._superposition_answers(winner=1, is_song_done=0.95)
+            raise AssertionError(f"Unexpected batch: {keys}")
+
+        snapshots: list[PianoStateSnapshot] = []
+        engine = PianoDecisionEngine(
+            client=FakeDecisionClient(resolver),
+            config=self._fast_config(),
+            on_state=snapshots.append,
+        )
+        final_snap = engine.run_sync(max_steps=1)
+        self.assertEqual(final_snap.status, "done")
+
+        # Each hand took <= 2 calls total in chord mode!
+        self.assertEqual(hand_call_counts, {"LH": 2, "RH": 2})
+
+        # Root note was passed down to quality/inversion/style/duration!
+        self.assertIn(
+            {"decision": "lh_chord_root", "hand": "LH", "answer": "C3", "abc": "C,", "midi": 48},
+            lh_detail_decisions,
+        )
+        self.assertIn(
+            {"decision": "rh_chord_root", "hand": "RH", "answer": "G4", "abc": "G", "midi": 67},
+            rh_detail_decisions,
+        )
+
+        # Step 3 skipped duration and action questions for chord mode!
+        self.assertEqual(
+            step3_keys_seen,
+            {
+                "lh_articulation",
+                "lh_dynamic",
+                "rh_articulation",
+                "rh_dynamic",
+                "sustain_pedal",
+                "soft_pedal",
+            },
+        )
+
+        # LH C3 major first_inversion = E3, G3, C4 mapped anatomically onto LH fingers 5, 3, 1!
+        # RH G4 dominant7 root_position = G4, B4, D5, F5 mapped anatomically onto RH fingers 1, 2, 3, 5!
+        playing = [
+            s for s in snapshots if s.status == "playing" and s.current_stage == "Playing"
+        ]
+        self.assertTrue(playing)
+        final_play = playing[-1]
+        self.assertEqual(final_play.lh_technique, "chord_block")
+        self.assertEqual(final_play.rh_technique, "chord_roll")
+        lh_map = {n.finger: (n.note_name, n.duration_beats) for n in final_play.active_notes if n.hand == "LH"}
+        rh_map = {n.finger: (n.note_name, n.duration_beats) for n in final_play.active_notes if n.hand == "RH"}
+        self.assertEqual(lh_map, {5: ("E3", 2.0), 3: ("G3", 2.0), 1: ("C4", 2.0)})
+        self.assertEqual(
+            rh_map,
+            {1: ("G4", 1.0), 2: ("B4", 1.0), 3: ("D5", 1.0), 5: ("F5", 1.0)},
+        )
+
+    def test_chord_mode_filters_qualities_by_free_fingers_and_rolls_wide_chords(self) -> None:
+        # Tick 1: RH holds 3 fingers (f1, f3, f5) for half note (2.0b), leaving 2 free fingers (f2, f4).
+        # Tick 2: RH chooses chord mode with 2 free fingers -> quality criteria must ONLY have 2-note dyads!
+        # Also LH chooses chord mode with octave (12 semitones) vs wide span (>12 semitones when combined with held note) -> auto-rolled!
+        rh_t2_quality_keys: set[str] = set()
+
+        def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
+            setup_ans = self._answer_setup_if_applicable(questions)
+            if setup_ans is not None:
+                return setup_ans
+            keys = {q.key for q in questions}
+            total_ticks = int(state["composition_so_far"]["total_ticks"])
+
+            if keys == {"lh_mode", "rh_mode"}:
+                if total_ticks == 0:
+                    return {
+                        "lh_mode": _choice("lh_mode", "one_finger"),
+                        "rh_mode": _choice("rh_mode", "chord"),
+                    }
+                return {
+                    "lh_mode": _choice("lh_mode", "chord"),
+                    "rh_mode": _choice("rh_mode", "chord"),
+                }
+            if keys == {"lh_finger"}:
+                return {"lh_finger": _choice("lh_finger", "f5")}
+            if keys == {"lh_f5_pitch"}:
+                return {"lh_f5_pitch": _choice("lh_f5_pitch", "C2")}
+            if keys == {"lh_chord_root"}:
+                return {"lh_chord_root": _choice("lh_chord_root", "G2")}
+            if "lh_chord_quality" in keys:
+                # LH holds C2 + strikes G2..G3 -> span 19 semitones > 12 -> marked rolled!
+                return {
+                    "lh_chord_quality": _choice("lh_chord_quality", "octave"),
+                    "lh_chord_inversion": _choice("lh_chord_inversion", "root_position"),
+                    "lh_chord_style": _choice("lh_chord_style", "chord_block"),
+                    "lh_chord_duration": _choice("lh_chord_duration", "quarter"),
+                }
+            if keys == {"rh_chord_root"}:
+                return {"rh_chord_root": _choice("rh_chord_root", "C4" if total_ticks == 0 else "D4")}
+            if "rh_chord_quality" in keys:
+                if total_ticks == 1:
+                    q_qual = next(q for q in questions if q.key == "rh_chord_quality")
+                    rh_t2_quality_keys.update(q_qual.criteria.keys())
+                    return {
+                        "rh_chord_quality": _choice("rh_chord_quality", "fifth"),
+                        "rh_chord_inversion": _choice("rh_chord_inversion", "root_position"),
+                        "rh_chord_style": _choice("rh_chord_style", "chord_block"),
+                        "rh_chord_duration": _choice("rh_chord_duration", "quarter"),
+                    }
+                return {
+                    "rh_chord_quality": _choice("rh_chord_quality", "major"),
+                    "rh_chord_inversion": _choice("rh_chord_inversion", "root_position"),
+                    "rh_chord_style": _choice("rh_chord_style", "chord_block"),
+                    "rh_chord_duration": _choice("rh_chord_duration", "half"),
+                }
+            if "sustain_pedal" in keys:
+                return self._answer_step3_batch(questions, durations="half")
+            if "superposition_choice" in keys:
+                return self._superposition_answers(
+                    winner=1, is_song_done=0.95 if total_ticks >= 1 else 0.1
+                )
+            raise AssertionError(f"Unexpected batch: {keys}")
+
+        snapshots: list[PianoStateSnapshot] = []
+        engine = PianoDecisionEngine(
+            client=FakeDecisionClient(resolver),
+            config=self._fast_config(),
+            on_state=snapshots.append,
+        )
+        engine._sleep_until = lambda _end: None  # type: ignore[method-assign]
+        final_snap = engine.run_sync()
+        self.assertEqual(final_snap.status, "done")
+        self.assertEqual(
+            rh_t2_quality_keys,
+            {"fifth", "octave", "major_third", "minor_third"},
+        )
+        t2_lh_roll = [
+            s
+            for s in snapshots
+            if s.status == "playing"
+            and s.subdivision_label == "1e"
+            and s.lh_technique == "chord_roll"
+        ]
+        self.assertTrue(t2_lh_roll)
+
+    def test_parallel_hands_concurrent_execution_is_faster_than_sequential(self) -> None:
+        def make_resolver(delay_sec: float):
+            def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
+                setup_ans = self._answer_setup_if_applicable(questions)
+                if setup_ans is not None:
+                    return setup_ans
+                keys = {q.key for q in questions}
+                if keys == {"lh_mode", "rh_mode"}:
+                    return {
+                        "lh_mode": _choice("lh_mode", "chord"),
+                        "rh_mode": _choice("rh_mode", "chord"),
+                    }
+                if keys == {"lh_chord_root"}:
+                    time.sleep(delay_sec)
+                    return {"lh_chord_root": _choice("lh_chord_root", "C3")}
+                if keys == {"rh_chord_root"}:
+                    time.sleep(delay_sec)
+                    return {"rh_chord_root": _choice("rh_chord_root", "C4")}
+                if "lh_chord_quality" in keys:
+                    time.sleep(delay_sec)
+                    return {
+                        "lh_chord_quality": _choice("lh_chord_quality", "major"),
+                        "lh_chord_inversion": _choice("lh_chord_inversion", "root_position"),
+                        "lh_chord_style": _choice("lh_chord_style", "chord_block"),
+                        "lh_chord_duration": _choice("lh_chord_duration", "quarter"),
+                    }
+                if "rh_chord_quality" in keys:
+                    time.sleep(delay_sec)
+                    return {
+                        "rh_chord_quality": _choice("rh_chord_quality", "major"),
+                        "rh_chord_inversion": _choice("rh_chord_inversion", "root_position"),
+                        "rh_chord_style": _choice("rh_chord_style", "chord_block"),
+                        "rh_chord_duration": _choice("rh_chord_duration", "quarter"),
+                    }
+                if "sustain_pedal" in keys:
+                    return self._answer_step3_batch(questions)
+                if "superposition_choice" in keys:
+                    return self._superposition_answers(winner=1, is_song_done=0.95)
+                raise AssertionError(f"Unexpected batch: {keys}")
+
+            return resolver
+
+        delay = 0.08
+        cfg_seq = self._fast_config()
+        cfg_seq.parallel_hands = False
+        cfg_seq.speculative_prefetch = False
+        t0 = time.monotonic()
+        snap_seq = PianoDecisionEngine(
+            client=FakeDecisionClient(make_resolver(delay)), config=cfg_seq
+        ).run_sync(max_steps=1)
+        seq_elapsed = time.monotonic() - t0
+        self.assertEqual(snap_seq.status, "done")
+
+        cfg_par = self._fast_config()
+        cfg_par.parallel_hands = True
+        cfg_par.speculative_prefetch = False
+        t1 = time.monotonic()
+        snap_par = PianoDecisionEngine(
+            client=FakeDecisionClient(make_resolver(delay)), config=cfg_par
+        ).run_sync(max_steps=1)
+        par_elapsed = time.monotonic() - t1
+        self.assertEqual(snap_par.status, "done")
+
+        # Sequential does 4 * 0.08s = 0.32s; parallel does 2 * 0.08s = 0.16s!
+        self.assertGreaterEqual(seq_elapsed, 0.30)
+        self.assertLess(par_elapsed, seq_elapsed * 0.75)
+
+    def test_speculative_prefetch_reuses_tick_t_plus_1_call1_when_candidate_1_wins(self) -> None:
+        mode_calls: list[int] = []
+        mode_threads: list[str] = []
+        sp_entered = threading.Event()
+        spec_started = threading.Event()
+        lock = threading.Lock()
+
+        def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
+            setup_ans = self._answer_setup_if_applicable(questions)
+            if setup_ans is not None:
+                return setup_ans
+            keys = {q.key for q in questions}
+            total_ticks = int(state["composition_so_far"]["total_ticks"])
+            if keys == {"lh_mode", "rh_mode"}:
+                with lock:
+                    mode_calls.append(total_ticks)
+                    mode_threads.append(threading.current_thread().name)
+                if total_ticks == 1:
+                    spec_started.set()
+                    self.assertTrue(
+                        sp_entered.wait(timeout=1.0),
+                        "Speculative Tick 2 Call 1 did not run concurrently with Tick 1 Super-Positioning",
+                    )
+                return {
+                    "lh_mode": _choice("lh_mode", "rest_or_hold"),
+                    "rh_mode": _choice("rh_mode", "one_finger"),
+                }
+            if keys == {"rh_finger"}:
+                return {"rh_finger": _choice("rh_finger", "f1")}
+            if keys == {"rh_f1_pitch"}:
+                return {"rh_f1_pitch": _choice("rh_f1_pitch", "C4" if total_ticks == 0 else "D4")}
+            if "sustain_pedal" in keys:
+                return self._answer_step3_batch(questions, durations="sixteenth")
+            if "superposition_choice" in keys:
+                if total_ticks == 0:
+                    sp_entered.set()
+                    self.assertTrue(
+                        spec_started.wait(timeout=1.0),
+                        "Speculative prefetch was not submitted before Tick 1 Super-Positioning",
+                    )
+                return self._superposition_answers(
+                    winner=1, is_song_done=0.95 if total_ticks >= 1 else 0.1
+                )
+            raise AssertionError(f"Unexpected batch: {keys}")
+
+        cfg = self._fast_config()
+        cfg.speculative_prefetch = True
+        engine = PianoDecisionEngine(client=FakeDecisionClient(resolver), config=cfg)
+        engine._sleep_until = lambda _end: None  # type: ignore[method-assign]
+        final_snap = engine.run_sync(max_steps=2)
+        self.assertEqual(final_snap.status, "done")
+
+        # Tick 1's Call 1 ran once (total_ticks=0) and Tick 2's Call 1 ran ONCE (prefetched concurrently on piano-decider thread)!
+        self.assertEqual(mode_calls, [0, 1])
+        self.assertIn("piano-decider", mode_threads[1])
+
+    def test_speculative_prefetch_discards_when_candidate_2_wins_or_attempt_rejects(self) -> None:
+        # Tick 1 (total_ticks=0): Attempt 1 rejects (sound_good=no) -> speculative prefetch #1 MUST be cancelled/discarded!
+        # Tick 1 Attempt 2: Candidate 2 wins (E4 over C4) -> speculative prefetch #2 (projected for C4) MUST be cancelled/discarded!
+        # Tick 2 (total_ticks=1): MUST issue a fresh Call 1 seeing E4 in ABC (NOT stale C4)!
+        spec_cancel_events: list[threading.Event] = []
+        tick2_abc_seen: list[str] = []
+
+        def resolver(state, questions: list[DecisionQuestion], _call_no: int, cancel_event):
+            setup_ans = self._answer_setup_if_applicable(questions)
+            if setup_ans is not None:
+                return setup_ans
+            keys = {q.key for q in questions}
+            total_ticks = int(state["composition_so_far"]["total_ticks"])
+            if keys == {"lh_mode", "rh_mode"}:
+                if total_ticks == 1:
+                    if threading.current_thread().name.startswith("piano-decider"):
+                        if cancel_event is not None:
+                            spec_cancel_events.append(cancel_event)
+                    else:
+                        tick2_abc_seen.append(str(state["composition_played_so_far"]))
+                return {
+                    "lh_mode": _choice("lh_mode", "rest_or_hold"),
+                    "rh_mode": _choice("rh_mode", "one_finger"),
+                }
+            if keys == {"rh_finger"}:
+                return {"rh_finger": _choice("rh_finger", "f1")}
+            if keys == {"rh_f1_pitch"}:
+                return {
+                    "rh_f1_pitch": DecisionAnswer(
+                        key="rh_f1_pitch",
+                        qtype="choice",
+                        choice="C4",
+                        probabilities={"C4": 0.55, "E4": 0.35, "G4": 0.10},
+                        confidence=0.55,
+                    )
+                }
+            if "sustain_pedal" in keys:
+                return self._answer_step3_batch(questions, durations="sixteenth")
+            if "superposition_choice" in keys:
+                if total_ticks == 0 and not state.get("rejected_attempts"):
+                    return self._superposition_answers(
+                        winner=1,
+                        scores={1: 0.4, 2: 0.3, 3: 0.2},
+                        verdicts={1: "no", 2: "no", 3: "no"},
+                        is_song_done=0.1,
+                    )
+                if total_ticks == 0:
+                    return self._superposition_answers(
+                        winner=2,
+                        scores={1: 0.4, 2: 0.94, 3: 0.3},
+                        verdicts={1: "no", 2: "yes", 3: "no"},
+                        is_song_done=0.1,
+                    )
+                return self._superposition_answers(winner=1, is_song_done=0.95)
+            if keys == {"is_song_done"}:
+                return {"is_song_done": _noul("is_song_done", 0.1)}
+            raise AssertionError(f"Unexpected batch: {keys}")
+
+        cfg = self._fast_config()
+        cfg.speculative_prefetch = True
+        engine = PianoDecisionEngine(client=FakeDecisionClient(resolver), config=cfg)
+        engine._sleep_until = lambda _end: None  # type: ignore[method-assign]
+        final_snap = engine.run_sync(max_steps=2)
+        self.assertEqual(final_snap.status, "done")
+
+        # Both speculative futures (from rejected Attempt 1 AND from Candidate-1-losing Attempt 2) were cancelled!
+        self.assertGreaterEqual(len(spec_cancel_events), 1)
+        self.assertTrue(all(ev.is_set() for ev in spec_cancel_events))
+        # Tick 2's fresh Call 1 saw the real committed E4, not Candidate 1's C4!
+        self.assertEqual(len(tick2_abc_seen), 1)
+        self.assertIn("E", tick2_abc_seen[0])
 
 
 if __name__ == "__main__":
