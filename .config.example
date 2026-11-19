@@ -1,0 +1,10 @@
+{
+  "provider": "opencode",
+  "model": "opencode/jev-1.13-free",
+  "api_base_url": "https://opencode.ai/inference/systemone/v1",
+  "api_key": "YOUR_OPENCODE_API_KEY",
+  "timeout_seconds": 30.0,
+  "audio_enabled": true,
+  "default_bpm": 100,
+  "max_measures": 16
+}

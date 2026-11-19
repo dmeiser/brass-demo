@@ -1,0 +1,766 @@
+"""GTK4 studio UI and testable controller for the Human Pianist Decision Tree demo."""
+
+from __future__ import annotations
+
+from collections import deque
+from pathlib import Path
+from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
+from gi.repository import Gdk, Gio, GLib, Gtk, Pango
+
+from piano_demo.audio import PianoAudioSynth
+from piano_demo.config import AppConfig, load_config
+from piano_demo.decision_client import SystemOneDecisionClient
+from piano_demo.decision_tree import PianoDecisionEngine
+from piano_demo.models import DecisionTraceEntry, PianoStateSnapshot
+from piano_demo.piano_canvas import PianoCanvas
+
+RUNNING_STATUSES = frozenset({"starting", "thinking", "playing", "stopping"})
+TERMINAL_OR_IDLE_STATUSES = frozenset({"idle", "done", "error"})
+
+FLOWCHART_STAGES: List[Tuple[str, str]] = [
+    ("setup", "Setup"),
+    ("count", "Event Count"),
+    ("notes", "Hand Split & Notes"),
+    ("span", "Hand-Span"),
+    ("pedals", "Pedals"),
+    ("strike", "Strike & Polyphony"),
+    ("nav", "Done / Next"),
+]
+
+STATUS_LABELS: Dict[str, str] = {
+    "idle": "Idle",
+    "starting": "Starting...",
+    "thinking": "Thinking...",
+    "playing": "Playing",
+    "stopping": "Stopping...",
+    "done": "Done",
+    "error": "Error",
+}
+
+STUDIO_CSS = """
+window.piano-studio {
+    background-color: #0d1117;
+    color: #e6edf3;
+}
+.studio-header {
+    background-color: #161b22;
+    border: 1px solid #262f3d;
+    border-radius: 10px;
+    padding: 10px 14px;
+}
+.studio-title {
+    font-size: 15px;
+    font-weight: 800;
+    color: #f8fafc;
+    letter-spacing: 0.6px;
+}
+.studio-subtitle {
+    font-size: 11px;
+    color: #8b949e;
+}
+button.btn-start {
+    background-image: none;
+    background-color: #16a34a;
+    color: #ffffff;
+    font-weight: 700;
+    border-radius: 8px;
+    padding: 8px 18px;
+    border: 1px solid #22c55e;
+}
+button.btn-start:hover:not(:disabled) {
+    background-color: #15803d;
+}
+button.btn-start:disabled {
+    background-color: #1b2822;
+    color: #5b7565;
+    border-color: #24362c;
+}
+button.btn-stop {
+    background-image: none;
+    background-color: #dc2626;
+    color: #ffffff;
+    font-weight: 700;
+    border-radius: 8px;
+    padding: 8px 18px;
+    border: 1px solid #ef4444;
+}
+button.btn-stop:hover:not(:disabled) {
+    background-color: #b91c1c;
+}
+button.btn-stop:disabled {
+    background-color: #2a1c20;
+    color: #7c585e;
+    border-color: #3a2429;
+}
+.telemetry-pill {
+    background-color: #0f141c;
+    border: 1px solid #263041;
+    border-radius: 7px;
+    padding: 4px 10px;
+}
+.telemetry-key {
+    font-size: 10px;
+    color: #7d8590;
+    font-weight: 700;
+}
+.telemetry-val {
+    font-size: 12px;
+    color: #e2e8f0;
+    font-weight: 700;
+}
+.status-badge {
+    border-radius: 999px;
+    padding: 5px 12px;
+    font-size: 12px;
+    font-weight: 800;
+}
+.status-idle {
+    background-color: #1f2937;
+    color: #cbd5e1;
+    border: 1px solid #374151;
+}
+.status-starting, .status-thinking {
+    background-color: #172554;
+    color: #93c5fd;
+    border: 1px solid #3b82f6;
+}
+.status-playing {
+    background-color: #064e3b;
+    color: #6ee7b7;
+    border: 1px solid #10b981;
+}
+.status-stopping {
+    background-color: #451a03;
+    color: #fcd34d;
+    border: 1px solid #f59e0b;
+}
+.status-done {
+    background-color: #1e293b;
+    color: #38bdf8;
+    border: 1px solid #0ea5e9;
+}
+.status-error {
+    background-color: #450a0a;
+    color: #fca5a5;
+    border: 1px solid #ef4444;
+}
+.error-banner {
+    background-color: #450a0a;
+    border: 1px solid #ef4444;
+    border-radius: 8px;
+    padding: 8px 12px;
+    color: #fecaca;
+    font-weight: 600;
+}
+.piano-frame {
+    background-color: #11151d;
+    border: 1px solid #262f3d;
+    border-radius: 10px;
+    padding: 6px;
+}
+.decision-panel {
+    background-color: #131820;
+    border: 1px solid #262f3d;
+    border-radius: 10px;
+    padding: 12px;
+}
+.panel-heading {
+    font-size: 13px;
+    font-weight: 800;
+    color: #f1f5f9;
+    letter-spacing: 0.4px;
+}
+.stage-node {
+    background-color: #1a212d;
+    border: 1px solid #2b3648;
+    border-radius: 6px;
+    padding: 5px 10px;
+    font-size: 11px;
+    font-weight: 600;
+    color: #8b949e;
+}
+.stage-node-active {
+    background-color: #172554;
+    border: 1px solid #38bdf8;
+    color: #e0f2fe;
+    font-weight: 800;
+}
+.stage-arrow {
+    color: #475569;
+    font-weight: 700;
+}
+.trace-card {
+    background-color: #181f2a;
+    border: 1px solid #273142;
+    border-radius: 8px;
+    padding: 8px 12px;
+}
+.trace-stage {
+    background-color: #1e293b;
+    color: #38bdf8;
+    border-radius: 4px;
+    padding: 2px 7px;
+    font-size: 10px;
+    font-weight: 800;
+}
+.trace-question {
+    font-size: 12px;
+    font-weight: 700;
+    color: #e2e8f0;
+}
+.trace-choice {
+    font-size: 12px;
+    font-weight: 800;
+    color: #fbbf24;
+}
+.trace-confidence {
+    font-size: 11px;
+    font-weight: 700;
+    color: #34d399;
+}
+.trace-probs {
+    font-size: 11px;
+    color: #94a3b8;
+}
+"""
+
+
+def status_display_text(status: str) -> str:
+    """Return a user-friendly status badge label."""
+    key = (status or "idle").strip().lower()
+    return STATUS_LABELS.get(key, key.capitalize())
+
+
+def match_flowchart_stage(stage_text: str) -> str:
+    """Map an arbitrary stage/trace label onto one of FLOWCHART_STAGES keys."""
+    s = (stage_text or "").strip().lower()
+    if not s or "idle" in s:
+        return ""
+    if any(tok in s for tok in ("setup", "prep", "start", "init", "key", "tempo")):
+        return "setup"
+    if any(tok in s for tok in ("count", "rest", "event")):
+        return "count"
+    if any(tok in s for tok in ("span", "adapt", "roll", "borrow")):
+        return "span"
+    if any(tok in s for tok in ("pedal", "sustain", "soft")):
+        return "pedals"
+    if any(tok in s for tok in ("strike", "play", "release", "polyphon", "ear", "hold")):
+        return "strike"
+    if any(tok in s for tok in ("done", "nav", "form", "end", "complete", "next")):
+        return "nav"
+    if any(tok in s for tok in ("note", "hand", "split", "pitch", "dur", "finger", "feel")):
+        return "notes"
+    return "notes"
+
+
+def format_probabilities(probabilities: Optional[Dict[str, float]], top_k: int = 3) -> str:
+    """Format top probabilities concisely for display."""
+    if not probabilities:
+        return ""
+    sorted_items = sorted(probabilities.items(), key=lambda kv: kv[1], reverse=True)[:top_k]
+    return " · ".join(f"{name}: {prob * 100:.0f}%" for name, prob in sorted_items)
+
+
+def compute_button_states(status: str, engine_running: bool) -> Tuple[bool, bool]:
+    """Compute (start_enabled, stop_enabled) sensitivity states."""
+    norm = (status or "idle").strip().lower()
+    is_active = engine_running or norm in RUNNING_STATUSES
+    start_enabled = (norm in TERMINAL_OR_IDLE_STATUSES) and not engine_running
+    stop_enabled = is_active
+    return start_enabled, stop_enabled
+
+
+def _glib_dispatch(fn: Callable[..., Any], *args: Any) -> int:
+    """Schedule a one-shot callback on the GTK main loop via GLib.idle_add."""
+    def _runner() -> bool:
+        fn(*args)
+        return GLib.SOURCE_REMOVE
+
+    return GLib.idle_add(_runner)
+
+
+class PianoUIController:
+    """Thread-safe controller managing engine Start/Stop, audio toggle, and UI state."""
+
+    def __init__(
+        self,
+        engine: Any = None,
+        config: Optional[AppConfig] = None,
+        audio: Optional[PianoAudioSynth] = None,
+        main_thread_dispatch: Optional[Callable[..., Any]] = None,
+        on_snapshot_ui: Optional[Callable[[PianoStateSnapshot], None]] = None,
+        on_decision_ui: Optional[Callable[[DecisionTraceEntry], None]] = None,
+        on_controls_ui: Optional[Callable[[bool, bool], None]] = None,
+        max_history: int = 60,
+    ) -> None:
+        self.engine = engine
+        self.config = config
+        self.audio = audio
+        self._dispatch = main_thread_dispatch or _glib_dispatch
+        self.on_snapshot_ui = on_snapshot_ui
+        self.on_decision_ui = on_decision_ui
+        self.on_controls_ui = on_controls_ui
+
+        default_bpm = config.default_bpm if config is not None else 100
+        self.snapshot = PianoStateSnapshot(status="idle", bpm=default_bpm)
+        self.decision_history: Deque[DecisionTraceEntry] = deque(maxlen=max_history)
+        self.active_stage_key: str = ""
+        self.audio_enabled: bool = config.audio_enabled if config is not None else True
+        self.start_enabled: bool = True
+        self.stop_enabled: bool = False
+
+    def bind_engine(self, engine: Any) -> None:
+        """Attach the PianoDecisionEngine after construction."""
+        self.engine = engine
+        self._refresh_button_states()
+
+    def _is_engine_running(self) -> bool:
+        if self.engine is None:
+            return False
+        try:
+            return bool(self.engine.is_running())
+        except Exception:
+            return False
+
+    def _refresh_button_states(self) -> None:
+        start_en, stop_en = compute_button_states(
+            self.snapshot.status,
+            self._is_engine_running(),
+        )
+        self.start_enabled = start_en
+        self.stop_enabled = stop_en
+        if self.on_controls_ui is not None:
+            self.on_controls_ui(start_en, stop_en)
+
+    def _apply_snapshot_on_main(self, snapshot: PianoStateSnapshot) -> None:
+        self.snapshot = snapshot
+        stage_src = snapshot.current_stage or (
+            snapshot.last_decision.stage if snapshot.last_decision else ""
+        )
+        self.active_stage_key = match_flowchart_stage(stage_src)
+        self._refresh_button_states()
+        if self.on_snapshot_ui is not None:
+            self.on_snapshot_ui(snapshot)
+
+    def _apply_decision_on_main(self, entry: DecisionTraceEntry) -> None:
+        self.decision_history.appendleft(entry)
+        mapped = match_flowchart_stage(entry.stage)
+        if mapped:
+            self.active_stage_key = mapped
+        if self.on_decision_ui is not None:
+            self.on_decision_ui(entry)
+
+    def on_engine_state(self, snapshot: PianoStateSnapshot) -> None:
+        """Engine callback (any thread): marshals state snapshot to the GTK main thread."""
+        self._dispatch(self._apply_snapshot_on_main, snapshot)
+
+    def on_engine_decision(self, entry: DecisionTraceEntry) -> None:
+        """Engine callback (any thread): marshals decision trace entry to GTK main thread."""
+        self._dispatch(self._apply_decision_on_main, entry)
+
+    def start_clicked(self) -> None:
+        """Start button handler: starts engine and updates sensitivity."""
+        if self.engine is None or self._is_engine_running():
+            return
+        starting_snap = PianoStateSnapshot(
+            status="starting",
+            key_signature=self.snapshot.key_signature,
+            time_signature=self.snapshot.time_signature,
+            bpm=self.snapshot.bpm,
+            measure=1,
+            beat=1.0,
+            current_stage="Setup",
+        )
+        self._apply_snapshot_on_main(starting_snap)
+        # Immediately disable Start / enable Stop while engine boots
+        self.start_enabled = False
+        self.stop_enabled = True
+        if self.on_controls_ui is not None:
+            self.on_controls_ui(False, True)
+        try:
+            self.engine.start()
+        except Exception as exc:
+            err_snap = PianoStateSnapshot(
+                status="error",
+                key_signature=self.snapshot.key_signature,
+                time_signature=self.snapshot.time_signature,
+                bpm=self.snapshot.bpm,
+                current_stage="Error",
+                error_message=str(exc),
+            )
+            self._apply_snapshot_on_main(err_snap)
+
+    def stop_clicked(self) -> None:
+        """Stop button handler: stops engine cleanly and halts audio."""
+        if self.engine is not None:
+            stopping_snap = PianoStateSnapshot(
+                status="stopping",
+                key_signature=self.snapshot.key_signature,
+                time_signature=self.snapshot.time_signature,
+                bpm=self.snapshot.bpm,
+                measure=self.snapshot.measure,
+                beat=self.snapshot.beat,
+                active_notes=list(self.snapshot.active_notes),
+                pedals=self.snapshot.pedals,
+                lh_free_fingers=self.snapshot.lh_free_fingers,
+                rh_free_fingers=self.snapshot.rh_free_fingers,
+                current_stage="Stopping",
+                last_decision=self.snapshot.last_decision,
+            )
+            self._apply_snapshot_on_main(stopping_snap)
+            self.engine.stop()
+
+        if self.audio is not None:
+            self.audio.stop_all()
+
+        # If engine stopped synchronously (e.g. test mock or already exited), return to idle
+        if not self._is_engine_running():
+            idle_snap = PianoStateSnapshot(
+                status="idle",
+                key_signature=self.snapshot.key_signature,
+                time_signature=self.snapshot.time_signature,
+                bpm=self.snapshot.bpm,
+                current_stage="Idle",
+            )
+            self._apply_snapshot_on_main(idle_snap)
+
+    def set_audio_enabled(self, enabled: bool) -> None:
+        """Toggle synthesizer audio output."""
+        self.audio_enabled = bool(enabled)
+        if self.audio is not None:
+            self.audio.set_enabled(self.audio_enabled)
+
+    def handle_close(self) -> None:
+        """Clean shutdown when the window closes."""
+        if self.engine is not None:
+            self.engine.stop()
+        if self.audio is not None:
+            self.audio.stop_all()
+
+
+class PianoDemoWindow(Gtk.ApplicationWindow):
+    """Main GTK4 window housing controls, 88-key piano canvas, and live decision panel."""
+
+    def __init__(
+        self,
+        application: Gtk.Application,
+        config: Optional[AppConfig] = None,
+        config_path: Optional[Path | str] = None,
+        engine: Optional[PianoDecisionEngine] = None,
+        audio: Optional[PianoAudioSynth] = None,
+    ) -> None:
+        super().__init__(application=application, title="Human Pianist Decision Tree — Live Studio")
+        self.set_default_size(1340, 820)
+        self.add_css_class("piano-studio")
+        self._apply_css()
+
+        self.config: AppConfig = config or load_config(config_path)
+        self.audio: PianoAudioSynth = audio or PianoAudioSynth(enabled=self.config.audio_enabled)
+
+        self.controller = PianoUIController(
+            engine=None,
+            config=self.config,
+            audio=self.audio,
+            on_snapshot_ui=self._render_snapshot,
+            on_decision_ui=self._append_decision_row,
+            on_controls_ui=self._apply_control_sensitivity,
+        )
+
+        self._stage_labels: Dict[str, Gtk.Label] = {}
+        self._build_ui()
+
+        if engine is None:
+            client = SystemOneDecisionClient(self.config)
+            engine = PianoDecisionEngine(
+                client=client,
+                audio=self.audio,
+                config=self.config,
+                on_state=self.controller.on_engine_state,
+                on_decision=self.controller.on_engine_decision,
+            )
+        self.engine = engine
+        self.controller.bind_engine(self.engine)
+        self.connect("close-request", self._on_close_request)
+        self._render_snapshot(self.controller.snapshot)
+
+    def _apply_css(self) -> None:
+        provider = Gtk.CssProvider()
+        provider.load_from_string(STUDIO_CSS)
+        display = Gdk.Display.get_default()
+        if display is not None:
+            Gtk.StyleContext.add_provider_for_display(
+                display,
+                provider,
+                Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
+            )
+
+    def _make_telemetry_pill(self, title: str, initial_val: str) -> Tuple[Gtk.Box, Gtk.Label]:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+        box.add_css_class("telemetry-pill")
+        k_lbl = Gtk.Label(label=title)
+        k_lbl.add_css_class("telemetry-key")
+        k_lbl.set_xalign(0.0)
+        v_lbl = Gtk.Label(label=initial_val)
+        v_lbl.add_css_class("telemetry-val")
+        v_lbl.set_xalign(0.0)
+        box.append(k_lbl)
+        box.append(v_lbl)
+        return box, v_lbl
+
+    def _build_ui(self) -> None:
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        root.set_margin_top(14)
+        root.set_margin_bottom(14)
+        root.set_margin_start(14)
+        root.set_margin_end(14)
+        self.set_child(root)
+
+        # 1. Header / Transport & Telemetry Bar
+        header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        header.add_css_class("studio-header")
+
+        title_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        title_lbl = Gtk.Label(label="HUMAN PIANIST STUDIO")
+        title_lbl.add_css_class("studio-title")
+        title_lbl.set_xalign(0.0)
+        subtitle_lbl = Gtk.Label(label="System One Live Decision Performer")
+        subtitle_lbl.add_css_class("studio-subtitle")
+        subtitle_lbl.set_xalign(0.0)
+        title_box.append(title_lbl)
+        title_box.append(subtitle_lbl)
+        header.append(title_box)
+
+        # Prominent Start & Stop buttons
+        self.start_button = Gtk.Button(label="▶  Start")
+        self.start_button.add_css_class("btn-start")
+        self.start_button.connect("clicked", lambda _b: self.controller.start_clicked())
+        header.append(self.start_button)
+
+        self.stop_button = Gtk.Button(label="■  Stop")
+        self.stop_button.add_css_class("btn-stop")
+        self.stop_button.set_sensitive(False)
+        self.stop_button.connect("clicked", lambda _b: self.controller.stop_clicked())
+        header.append(self.stop_button)
+
+        self.status_badge = Gtk.Label(label="Idle")
+        self.status_badge.add_css_class("status-badge")
+        self.status_badge.add_css_class("status-idle")
+        header.append(self.status_badge)
+
+        spacer = Gtk.Box()
+        spacer.set_hexpand(True)
+        header.append(spacer)
+
+        # Telemetry pills
+        key_pill, self.key_label = self._make_telemetry_pill("KEY", "C major")
+        meter_pill, self.meter_label = self._make_telemetry_pill("METER", "4/4")
+        bpm_pill, self.bpm_label = self._make_telemetry_pill("TEMPO", f"{self.config.default_bpm} BPM")
+        measure_pill, self.measure_label = self._make_telemetry_pill("POS", "M1 · B1.0")
+        model_pill, self.model_label = self._make_telemetry_pill("MODEL", self.config.model)
+
+        for pill in (key_pill, meter_pill, bpm_pill, measure_pill, model_pill):
+            header.append(pill)
+
+        # Audio toggle
+        audio_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        audio_box.add_css_class("telemetry-pill")
+        audio_lbl = Gtk.Label(label="Audio")
+        audio_lbl.add_css_class("telemetry-val")
+        self.audio_switch = Gtk.Switch()
+        self.audio_switch.set_active(self.config.audio_enabled)
+        self.audio_switch.set_valign(Gtk.Align.CENTER)
+        self.audio_switch.connect("notify::active", self._on_audio_toggled)
+        audio_box.append(audio_lbl)
+        audio_box.append(self.audio_switch)
+        header.append(audio_box)
+
+        root.append(header)
+
+        # 2. Error banner (hidden unless status == "error")
+        self.error_banner = Gtk.Label(label="")
+        self.error_banner.add_css_class("error-banner")
+        self.error_banner.set_xalign(0.0)
+        self.error_banner.set_wrap(True)
+        self.error_banner.set_visible(False)
+        root.append(self.error_banner)
+
+        # 3. Live 88-Key Piano Canvas
+        piano_frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        piano_frame.add_css_class("piano-frame")
+        self.piano_canvas = PianoCanvas(self.controller.snapshot)
+        piano_frame.append(self.piano_canvas)
+        root.append(piano_frame)
+
+        # 4. Live Decision Tree Panel
+        decision_panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        decision_panel.add_css_class("decision-panel")
+        decision_panel.set_vexpand(True)
+
+        stage_header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        panel_title = Gtk.Label(label="LIVE DECISION TREE")
+        panel_title.add_css_class("panel-heading")
+        panel_title.set_xalign(0.0)
+        stage_header.append(panel_title)
+
+        self.stage_detail_label = Gtk.Label(label="Stage: Idle")
+        self.stage_detail_label.add_css_class("studio-subtitle")
+        self.stage_detail_label.set_xalign(0.0)
+        stage_header.append(self.stage_detail_label)
+        decision_panel.append(stage_header)
+
+        # Flowchart Stage Pipeline bar
+        pipeline_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        for idx, (stage_key, stage_label) in enumerate(FLOWCHART_STAGES):
+            if idx > 0:
+                arrow = Gtk.Label(label="→")
+                arrow.add_css_class("stage-arrow")
+                pipeline_box.append(arrow)
+            node_lbl = Gtk.Label(label=stage_label)
+            node_lbl.add_css_class("stage-node")
+            self._stage_labels[stage_key] = node_lbl
+            pipeline_box.append(node_lbl)
+        decision_panel.append(pipeline_box)
+
+        # Scrollable feed of DecisionTraceEntry items
+        scrolled = Gtk.ScrolledWindow()
+        scrolled.set_vexpand(True)
+        scrolled.set_hexpand(True)
+        scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+
+        self.decision_feed_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        scrolled.set_child(self.decision_feed_box)
+        decision_panel.append(scrolled)
+
+        root.append(decision_panel)
+
+    def _on_audio_toggled(self, switch: Gtk.Switch, _pspec: Any) -> None:
+        self.controller.set_audio_enabled(switch.get_active())
+
+    def _on_close_request(self, _window: Gtk.Window) -> bool:
+        self.controller.handle_close()
+        return False
+
+    def _apply_control_sensitivity(self, start_enabled: bool, stop_enabled: bool) -> None:
+        self.start_button.set_sensitive(start_enabled)
+        self.stop_button.set_sensitive(stop_enabled)
+
+    def _render_snapshot(self, snapshot: PianoStateSnapshot) -> None:
+        self.piano_canvas.update_snapshot(snapshot)
+
+        # Update status badge
+        for cls in (
+            "status-idle",
+            "status-starting",
+            "status-thinking",
+            "status-playing",
+            "status-stopping",
+            "status-done",
+            "status-error",
+        ):
+            self.status_badge.remove_css_class(cls)
+        norm_status = (snapshot.status or "idle").strip().lower()
+        self.status_badge.add_css_class(f"status-{norm_status}")
+        self.status_badge.set_text(status_display_text(norm_status))
+
+        # Update telemetry labels
+        self.key_label.set_text(snapshot.key_signature or "C major")
+        self.meter_label.set_text(snapshot.time_signature or "4/4")
+        self.bpm_label.set_text(f"{snapshot.bpm} BPM")
+        self.measure_label.set_text(f"M{snapshot.measure} · B{snapshot.beat:.1f}")
+        self.stage_detail_label.set_text(f"Stage: {snapshot.current_stage or 'Idle'}")
+
+        # Highlight active flowchart stage
+        active_key = self.controller.active_stage_key
+        for key, lbl in self._stage_labels.items():
+            if key == active_key:
+                lbl.add_css_class("stage-node-active")
+            else:
+                lbl.remove_css_class("stage-node-active")
+
+        # Show/hide error banner
+        if norm_status == "error" and snapshot.error_message:
+            self.error_banner.set_text(f"Error: {snapshot.error_message}")
+            self.error_banner.set_visible(True)
+        else:
+            self.error_banner.set_visible(False)
+
+    def _append_decision_row(self, entry: DecisionTraceEntry) -> None:
+        # Highlight active stage immediately when a decision arrives
+        mapped = match_flowchart_stage(entry.stage)
+        if mapped:
+            for key, lbl in self._stage_labels.items():
+                if key == mapped:
+                    lbl.add_css_class("stage-node-active")
+                else:
+                    lbl.remove_css_class("stage-node-active")
+
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        card.add_css_class("trace-card")
+
+        top_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        stage_lbl = Gtk.Label(label=f"#{entry.step_id} · {entry.stage}")
+        stage_lbl.add_css_class("trace-stage")
+        top_row.append(stage_lbl)
+
+        q_lbl = Gtk.Label(label=entry.question)
+        q_lbl.add_css_class("trace-question")
+        q_lbl.set_xalign(0.0)
+        q_lbl.set_hexpand(True)
+        q_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+        top_row.append(q_lbl)
+
+        choice_lbl = Gtk.Label(label=f"→ {entry.choice}")
+        choice_lbl.add_css_class("trace-choice")
+        top_row.append(choice_lbl)
+
+        conf_lbl = Gtk.Label(label=f"{entry.confidence * 100:.0f}%")
+        conf_lbl.add_css_class("trace-confidence")
+        top_row.append(conf_lbl)
+
+        card.append(top_row)
+
+        prob_str = format_probabilities(entry.probabilities)
+        sub_parts = [part for part in (prob_str, entry.detail) if part]
+        if sub_parts:
+            sub_lbl = Gtk.Label(label="  |  ".join(sub_parts))
+            sub_lbl.add_css_class("trace-probs")
+            sub_lbl.set_xalign(0.0)
+            sub_lbl.set_wrap(True)
+            card.append(sub_lbl)
+
+        self.decision_feed_box.prepend(card)
+
+        # Keep UI feed bounded
+        children_count = 0
+        child = self.decision_feed_box.get_first_child()
+        last_child = None
+        while child is not None:
+            children_count += 1
+            last_child = child
+            child = child.get_next_sibling()
+        if children_count > 60 and last_child is not None:
+            self.decision_feed_box.remove(last_child)
+
+
+class PianoDemoApp(Gtk.Application):
+    """GTK4 Application entrypoint for the Human Pianist Decision Tree demo."""
+
+    def __init__(self, config_path: Optional[Path | str] = None) -> None:
+        super().__init__(
+            application_id="ai.opencode.PianoDemo",
+            flags=Gio.ApplicationFlags.FLAGS_NONE,
+        )
+        self.config_path = config_path
+        self.window: Optional[PianoDemoWindow] = None
+
+    def do_activate(self) -> None:
+        win = self.get_active_window()
+        if win is None:
+            win = PianoDemoWindow(application=self, config_path=self.config_path)
+            self.window = win
+        win.present()

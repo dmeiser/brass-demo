@@ -1,0 +1,62 @@
+# Piano Song Decision Flowcharts (Human Performer Model)
+
+A complete decision-path model of playing a song on a piano, grown from a core seed sequence and scoped to a **single standard human performer**.
+
+## Seed Questions
+Every flowchart in this repository preserves and expands this core backbone:
+1. *"What note or notes do I start with?"*
+2. *"Should I play one note, two notes, three notes, etc.?"*
+3. If more than one note: *"Which note is note 1?"*, *"Which note is note 2?"*, etc.
+4. *"Should note 1 be a sixteenth, eighth, etc.?"* (and likewise for each additional note)
+5. *"What note or notes should I play next?"*
+6. *"Is this song done?"*
+
+## Model Scope: Standard Human Performer
+To keep the model practical and intuitive, we bake in the physical realities of **one human pianist**:
+- **2 hands × 5 fingers** (max **10 simultaneous finger-struck notes**, further constrained to `5 minus currently held fingers` per hand)
+- **~1-octave hand span** per hand (wider chords trigger hand-sharing, rolling/arpeggiation, pedal-catching, or re-voicing)
+- **2 feet** (Right foot on sustain/damper pedal; left foot on soft/una corda or sostenuto)
+- **Human feedback loop** (listening for mistakes and branching on *performing* vs. *practicing*)
+
+## Files in This Directory
+
+| File | Description |
+| --- | --- |
+| [`human-pianist-flowchart.md`](./human-pianist-flowchart.md) | **Start here.** Single unified end-to-end flowchart for a human pianist. |
+| [`detailed-subflows.md`](./detailed-subflows.md) | Full modular breakdown expanding every branch across Master + Sub-Flows A–E + Hand-Span Adaptation. |
+| [`diagrams/human-pianist.mmd`](./diagrams/human-pianist.mmd) | Raw Mermaid source for the unified Human Pianist Flowchart. |
+| [`diagrams/master.mmd`](./diagrams/master.mmd) | Raw Mermaid source for the modular Master Flowchart. |
+| [`diagrams/subflow-a-setup.mmd`](./diagrams/subflow-a-setup.mmd) | Sub-Flow A: Pre-song setup (source, key, meter, tempo, pickup, hand/foot placement). |
+| [`diagrams/subflow-b-event-count.mmd`](./diagrams/subflow-b-event-count.mmd) | Sub-Flow B: Event type & note count (0 rest, 1–10 notes split across LH/RH, onset style). |
+| [`diagrams/subflow-c-per-note.mmd`](./diagrams/subflow-c-per-note.mmd) | Sub-Flow C: Per-note loop (pitch, octave, accidental, duration, ornaments, finger, articulation, dynamics). |
+| [`diagrams/hand-span-adaptation.mmd`](./diagrams/hand-span-adaptation.mmd) | Human Hand-Span Adaptation Gate (hand-sharing, rolling, pedal-catch & jump, re-voicing). |
+| [`diagrams/subflow-d-pedals-polyphony.mmd`](./diagrams/subflow-d-pedals-polyphony.mmd) | Sub-Flow D: Pedaling, key strike, ear/mistake check, and polyphonic finger hold/release loop. |
+| [`diagrams/subflow-e-navigation-ending.mmd`](./diagrams/subflow-e-navigation-ending.mmd) | Sub-Flow E: Form navigation (repeats, endings, D.C./D.S./Coda), mid-song changes, and ending sequence. |
+
+## Running the App & Tests
+
+### Graphical Piano UI (GTK4)
+Launch the interactive 88-key piano desktop application with Start/Stop controls, pedal & free-finger telemetry, audio synthesis, and the live `opencode/jev-1.13-free` decision trace:
+
+```bash
+python3 main.py
+# or directly via the system Python shebang:
+./main.py
+```
+
+### Headless Verification & Preview Rendering
+Run a quick terminal-only decision loop or render a sample 88-key keyboard state to PNG without opening a GTK window:
+
+```bash
+python3 main.py --headless-steps 3
+python3 main.py --render-preview /tmp/piano_preview.png
+```
+
+### Configuration
+Runtime settings live in `.config` (gitignored, `0600` permissions; see [`.config.example`](./.config.example) for the schema). By default, `.config` is bootstrapped from `~/.local/share/opencode/auth.json` (`bootstrap_config_from_opencode()`) targeting `opencode/jev-1.13-free` via OpenCode System One (`https://opencode.ai/inference/systemone/v1`). Pass `--config <path>` to `main.py` to use an alternate config file.
+
+### Running Tests
+```bash
+python3 -m unittest discover -s tests -v
+```
+

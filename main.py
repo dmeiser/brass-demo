@@ -1,0 +1,230 @@
+#!/usr/bin/python3
+"""CLI and GTK4 application entrypoint for the Human Pianist Decision Tree demo."""
+
+from __future__ import annotations
+
+import argparse
+import os
+from pathlib import Path
+import sys
+from typing import List, Optional
+
+from piano_demo.audio import PianoAudioSynth
+from piano_demo.config import load_config
+from piano_demo.decision_client import SystemOneDecisionClient
+from piano_demo.decision_tree import PianoDecisionEngine
+from piano_demo.models import (
+    ActiveNote,
+    DecisionTraceEntry,
+    PedalState,
+    PianoStateSnapshot,
+)
+
+SYSTEM_PYTHON = "/usr/bin/python3"
+
+
+def _maybe_reexec_system_python() -> None:
+    """Re-exec with /usr/bin/python3 when a non-system Python lacks gi or cairo."""
+    if (
+        os.path.realpath(sys.executable) != os.path.realpath(SYSTEM_PYTHON)
+        and os.path.exists(SYSTEM_PYTHON)
+        and os.environ.get("PIANO_DEMO_REEXEC") != "1"
+    ):
+        env = os.environ.copy()
+        env["PIANO_DEMO_REEXEC"] = "1"
+        os.execve(SYSTEM_PYTHON, [SYSTEM_PYTHON, str(Path(__file__).resolve()), *sys.argv[1:]], env)
+
+
+def build_sample_preview_snapshot() -> PianoStateSnapshot:
+    """Create a rich multi-hand + sustain-pedal snapshot for preview rendering."""
+    notes = [
+        ActiveNote(
+            midi=36,
+            note_name="C2",
+            hand="LH",
+            finger=5,
+            duration_beats=2.0,
+            remaining_beats=0.5,
+            velocity=72,
+            articulation="legato",
+            sustained_by_pedal=True,
+        ),
+        ActiveNote(
+            midi=48,
+            note_name="C3",
+            hand="LH",
+            finger=5,
+            duration_beats=1.0,
+            remaining_beats=1.0,
+            velocity=84,
+            articulation="legato",
+        ),
+        ActiveNote(
+            midi=55,
+            note_name="G3",
+            hand="LH",
+            finger=1,
+            duration_beats=1.0,
+            remaining_beats=1.0,
+            velocity=80,
+            articulation="legato",
+        ),
+        ActiveNote(
+            midi=64,
+            note_name="E4",
+            hand="RH",
+            finger=1,
+            duration_beats=0.5,
+            remaining_beats=0.5,
+            velocity=92,
+            articulation="accent",
+        ),
+        ActiveNote(
+            midi=68,
+            note_name="G#4",
+            hand="RH",
+            finger=3,
+            duration_beats=0.5,
+            remaining_beats=0.5,
+            velocity=90,
+            articulation="legato",
+        ),
+        ActiveNote(
+            midi=71,
+            note_name="B4",
+            hand="RH",
+            finger=5,
+            duration_beats=0.5,
+            remaining_beats=0.5,
+            velocity=96,
+            articulation="legato",
+        ),
+    ]
+    return PianoStateSnapshot(
+        status="playing",
+        key_signature="A minor",
+        time_signature="4/4",
+        bpm=100,
+        measure=2,
+        beat=2.5,
+        active_notes=notes,
+        pedals=PedalState(sustain=True, soft=False),
+        lh_free_fingers=3,
+        rh_free_fingers=2,
+        current_stage="Strike & Polyphony",
+    )
+
+
+def render_preview_png(output_path: Path | str, width: int = 1280, height: int = 280) -> Path:
+    """Render a sample 88-key preview PNG to disk."""
+    from piano_demo.piano_canvas import render_piano_to_surface
+
+    out = Path(output_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    surface = render_piano_to_surface(build_sample_preview_snapshot(), width=width, height=height)
+    surface.write_to_png(str(out))
+    return out
+
+
+def run_headless(config_path: Optional[str], max_steps: int) -> int:
+    """Run the decision tree synchronously in headless terminal mode."""
+    cfg = load_config(config_path)
+    client = SystemOneDecisionClient(cfg)
+    audio = PianoAudioSynth(enabled=False)
+
+    def _on_decision(entry: DecisionTraceEntry) -> None:
+        probs = ", ".join(
+            f"{k}={v:.2f}"
+            for k, v in sorted(entry.probabilities.items(), key=lambda kv: kv[1], reverse=True)[:3]
+        )
+        print(
+            f"[Decision #{entry.step_id} | {entry.stage}] "
+            f"{entry.question} -> {entry.choice} ({entry.confidence * 100:.0f}%)"
+            + (f" [{probs}]" if probs else "")
+        )
+
+    def _on_state(snap: PianoStateSnapshot) -> None:
+        if snap.status == "playing":
+            chord = ", ".join(
+                f"{n.note_name}({n.hand}:f{n.finger})"
+                + ("*" if n.sustained_by_pedal else "")
+                for n in snap.active_notes
+            ) or "(rest)"
+            print(
+                f"[State M{snap.measure} B{snap.beat:.1f} | {snap.key_signature} "
+                f"{snap.time_signature} @ {snap.bpm} BPM | "
+                f"Sustain={'ON' if snap.pedals.sustain else 'OFF'} "
+                f"Soft={'ON' if snap.pedals.soft else 'OFF'}] {chord}"
+            )
+        elif snap.status == "error":
+            print(f"[Error] {snap.error_message}", file=sys.stderr)
+
+    engine = PianoDecisionEngine(
+        client=client,
+        audio=audio,
+        config=cfg,
+        on_state=_on_state,
+        on_decision=_on_decision,
+    )
+    final_snap = engine.run_sync(max_steps=max_steps)
+    print(f"[Done] Final status={final_snap.status} measure={final_snap.measure}")
+    return 1 if final_snap.status == "error" else 0
+
+
+def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Human Pianist Decision Tree Live Studio")
+    parser.add_argument(
+        "--config",
+        type=str,
+        default=None,
+        help="Path to alternate .config JSON file.",
+    )
+    parser.add_argument(
+        "--headless-steps",
+        type=int,
+        default=None,
+        help="Run PianoDecisionEngine.run_sync(max_steps=N) in terminal without GUI.",
+    )
+    parser.add_argument(
+        "--render-preview",
+        type=str,
+        default=None,
+        help="Render a sample 88-key piano state PNG to the given path and exit.",
+    )
+    return parser.parse_args(argv)
+
+
+def _is_gui_dep_missing(exc: ModuleNotFoundError) -> bool:
+    top_pkg = (exc.name or "").split(".", 1)[0]
+    return top_pkg in {"gi", "cairo"}
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    args = parse_args(argv)
+
+    if args.render_preview:
+        try:
+            out = render_preview_png(args.render_preview)
+        except ModuleNotFoundError as exc:
+            if _is_gui_dep_missing(exc):
+                _maybe_reexec_system_python()
+            raise
+        print(f"Rendered preview PNG to {out}")
+        return 0
+
+    if args.headless_steps is not None:
+        return run_headless(args.config, args.headless_steps)
+
+    try:
+        from piano_demo.ui import PianoDemoApp
+    except ModuleNotFoundError as exc:
+        if _is_gui_dep_missing(exc):
+            _maybe_reexec_system_python()
+        raise
+
+    app = PianoDemoApp(config_path=args.config)
+    return int(app.run(None))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

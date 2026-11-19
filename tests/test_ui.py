@@ -1,0 +1,428 @@
+"""Unit tests for 88-key Cairo piano rendering, GTK4 UI controller, and CLI preview."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import sys
+import tempfile
+import threading
+import unittest
+from unittest import mock
+
+_REPO_ROOT = str(Path(__file__).resolve().parents[1])
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+
+import cairo
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
+from gi.repository import Gdk, Gio, GLib, Gtk
+
+import main as main_mod
+from main import build_sample_preview_snapshot, render_preview_png
+from piano_demo.config import AppConfig
+from piano_demo.models import (
+    ActiveNote,
+    DecisionTraceEntry,
+    PedalState,
+    PianoStateSnapshot,
+)
+from piano_demo.piano_canvas import PianoCanvas, render_piano, render_piano_to_surface
+from piano_demo.ui import (
+    PianoDemoWindow,
+    PianoUIController,
+    compute_button_states,
+    format_probabilities,
+    match_flowchart_stage,
+    status_display_text,
+)
+
+
+class _MockEngine:
+    def __init__(self) -> None:
+        self.running = False
+        self.start_calls = 0
+        self.stop_calls = 0
+
+    def start(self) -> None:
+        self.start_calls += 1
+        self.running = True
+
+    def stop(self) -> None:
+        self.stop_calls += 1
+        self.running = False
+
+    def is_running(self) -> bool:
+        return self.running
+
+
+class _MockAudio:
+    def __init__(self) -> None:
+        self.enabled = True
+        self.stop_all_calls = 0
+        self.set_enabled_calls: list[bool] = []
+
+    def set_enabled(self, enabled: bool) -> None:
+        self.enabled = enabled
+        self.set_enabled_calls.append(enabled)
+
+    def stop_all(self) -> None:
+        self.stop_all_calls += 1
+
+
+class TestPianoCanvasRendering(unittest.TestCase):
+    def test_idle_and_active_surfaces_export_valid_distinct_pngs(self) -> None:
+        idle_snap = PianoStateSnapshot(status="idle")
+        active_snap = PianoStateSnapshot(
+            status="playing",
+            key_signature="G major",
+            time_signature="4/4",
+            bpm=112,
+            measure=3,
+            beat=1.5,
+            active_notes=[
+                ActiveNote(
+                    midi=36,
+                    note_name="C2",
+                    hand="LH",
+                    finger=5,
+                    duration_beats=2.0,
+                    remaining_beats=1.0,
+                    velocity=70,
+                    articulation="legato",
+                    sustained_by_pedal=True,
+                ),
+                ActiveNote(
+                    midi=49,
+                    note_name="C#3",
+                    hand="LH",
+                    finger=3,
+                    duration_beats=1.0,
+                    remaining_beats=1.0,
+                    velocity=85,
+                    articulation="legato",
+                ),
+                ActiveNote(
+                    midi=60,
+                    note_name="C4",
+                    hand="RH",
+                    finger=1,
+                    duration_beats=1.0,
+                    remaining_beats=1.0,
+                    velocity=92,
+                    articulation="accent",
+                ),
+                ActiveNote(
+                    midi=66,
+                    note_name="F#4",
+                    hand="RH",
+                    finger=3,
+                    duration_beats=1.0,
+                    remaining_beats=1.0,
+                    velocity=90,
+                    articulation="legato",
+                ),
+            ],
+            pedals=PedalState(sustain=True, soft=True),
+            lh_free_fingers=4,
+            rh_free_fingers=3,
+            current_stage="Strike & Polyphony",
+        )
+
+        idle_surf = render_piano_to_surface(idle_snap, width=1280, height=280)
+        active_surf = render_piano_to_surface(active_snap, width=1280, height=280)
+
+        idle_bytes = bytes(idle_surf.get_data())
+        active_bytes = bytes(active_surf.get_data())
+
+        self.assertGreater(len(idle_bytes), 0)
+        self.assertEqual(len(idle_bytes), len(active_bytes))
+        self.assertNotEqual(idle_bytes, active_bytes)
+        self.assertGreater(len(set(active_bytes)), 10)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            idle_png = Path(tmpdir) / "idle.png"
+            active_png = Path(tmpdir) / "active.png"
+            idle_surf.write_to_png(str(idle_png))
+            active_surf.write_to_png(str(active_png))
+
+            for path in (idle_png, active_png):
+                raw = path.read_bytes()
+                self.assertTrue(raw.startswith(b"\x89PNG\r\n\x1a\n"))
+                self.assertGreater(len(raw), 5000)
+
+    def test_render_piano_handles_none_and_zero_dimensions(self) -> None:
+        surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 640, 180)
+        ctx = cairo.Context(surf)
+        render_piano(ctx, 0.0, 0.0, None)
+        render_piano(ctx, 640.0, 180.0, None)
+        surf.flush()
+        self.assertGreater(len(set(bytes(surf.get_data()))), 5)
+
+    def test_main_render_preview_png(self) -> None:
+        snap = build_sample_preview_snapshot()
+        self.assertEqual(snap.status, "playing")
+        self.assertGreaterEqual(len(snap.active_notes), 4)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out = render_preview_png(Path(tmpdir) / "preview.png")
+            self.assertTrue(out.exists())
+            raw = out.read_bytes()
+            self.assertTrue(raw.startswith(b"\x89PNG\r\n\x1a\n"))
+            self.assertGreater(len(raw), 5000)
+
+    def test_reexec_helper_and_missing_dep_check(self) -> None:
+        self.assertTrue(main_mod._is_gui_dep_missing(ModuleNotFoundError("No module named 'gi'", name="gi")))
+        self.assertTrue(main_mod._is_gui_dep_missing(ModuleNotFoundError("No module named 'cairo'", name="cairo")))
+        self.assertFalse(main_mod._is_gui_dep_missing(ModuleNotFoundError("No module named 'other'", name="other")))
+
+        with (
+            mock.patch.object(main_mod.sys, "executable", "/opt/venv/bin/python3"),
+            mock.patch.object(main_mod.os.path, "exists", return_value=True),
+            mock.patch.dict(main_mod.os.environ, {}, clear=False),
+            mock.patch.object(main_mod.os, "execve") as mock_execve,
+        ):
+            main_mod.os.environ.pop("PIANO_DEMO_REEXEC", None)
+            main_mod._maybe_reexec_system_python()
+            mock_execve.assert_called_once()
+            exec_path, exec_argv, exec_env = mock_execve.call_args[0]
+            self.assertEqual(exec_path, "/usr/bin/python3")
+            self.assertEqual(exec_argv[0], "/usr/bin/python3")
+            self.assertEqual(exec_env["PIANO_DEMO_REEXEC"], "1")
+
+
+class TestPianoUIController(unittest.TestCase):
+    def _make_config(self) -> AppConfig:
+        return AppConfig(
+            provider="opencode",
+            model="opencode/jev-1.13-free",
+            api_model="jev-1.13-free",
+            api_base_url="https://opencode.ai/inference/systemone/v1",
+            api_key="",
+            timeout_seconds=10.0,
+            audio_enabled=True,
+            default_bpm=100,
+            max_measures=8,
+        )
+
+    def test_helper_functions(self) -> None:
+        self.assertEqual(status_display_text("thinking"), "Thinking...")
+        self.assertEqual(status_display_text("playing"), "Playing")
+        self.assertEqual(match_flowchart_stage("Setup & Tempo"), "setup")
+        self.assertEqual(match_flowchart_stage("Event Count (0-10)"), "count")
+        self.assertEqual(match_flowchart_stage("Hand-Span Adaptation"), "span")
+        self.assertEqual(match_flowchart_stage("Pedals"), "pedals")
+        self.assertEqual(match_flowchart_stage("Strike & Release"), "strike")
+        self.assertEqual(match_flowchart_stage("Is Song Done?"), "nav")
+        self.assertEqual(
+            format_probabilities({"quarter": 0.72, "eighth": 0.20, "half": 0.08}),
+            "quarter: 72% · eighth: 20% · half: 8%",
+        )
+        self.assertEqual(compute_button_states("idle", False), (True, False))
+        self.assertEqual(compute_button_states("playing", True), (False, True))
+        self.assertEqual(compute_button_states("done", False), (True, False))
+        self.assertEqual(compute_button_states("error", False), (True, False))
+
+    def test_start_stop_state_transitions_and_callbacks(self) -> None:
+        engine = _MockEngine()
+        audio = _MockAudio()
+        snapshots: list[PianoStateSnapshot] = []
+        decisions: list[DecisionTraceEntry] = []
+        controls: list[tuple[bool, bool]] = []
+
+        controller = PianoUIController(
+            engine=engine,
+            config=self._make_config(),
+            audio=audio,
+            main_thread_dispatch=lambda fn, *args: fn(*args),
+            on_snapshot_ui=snapshots.append,
+            on_decision_ui=decisions.append,
+            on_controls_ui=lambda s, p: controls.append((s, p)),
+        )
+
+        self.assertTrue(controller.start_enabled)
+        self.assertFalse(controller.stop_enabled)
+
+        controller.start_clicked()
+        self.assertEqual(engine.start_calls, 1)
+        self.assertFalse(controller.start_enabled)
+        self.assertTrue(controller.stop_enabled)
+
+        controller.on_engine_state(
+            PianoStateSnapshot(
+                status="thinking",
+                current_stage="Event Count",
+                measure=1,
+                beat=1.0,
+            )
+        )
+        self.assertFalse(controller.start_enabled)
+        self.assertTrue(controller.stop_enabled)
+        self.assertEqual(controller.active_stage_key, "count")
+
+        entry = DecisionTraceEntry(
+            step_id=1,
+            stage="Pedals",
+            question="Right foot sustain pedal?",
+            choice="down",
+            confidence=0.88,
+            probabilities={"down": 0.88, "up": 0.12},
+        )
+        controller.on_engine_decision(entry)
+        self.assertEqual(len(decisions), 1)
+        self.assertEqual(controller.active_stage_key, "pedals")
+
+        controller.stop_clicked()
+        self.assertEqual(engine.stop_calls, 1)
+        self.assertEqual(audio.stop_all_calls, 1)
+        self.assertTrue(controller.start_enabled)
+        self.assertFalse(controller.stop_enabled)
+        self.assertEqual(controller.snapshot.status, "idle")
+
+        controller.on_engine_state(PianoStateSnapshot(status="done", current_stage="Done"))
+        self.assertTrue(controller.start_enabled)
+        self.assertFalse(controller.stop_enabled)
+
+        controller.on_engine_state(
+            PianoStateSnapshot(status="error", error_message="API failure")
+        )
+        self.assertTrue(controller.start_enabled)
+        self.assertFalse(controller.stop_enabled)
+        self.assertEqual(controller.snapshot.error_message, "API failure")
+
+        controller.set_audio_enabled(False)
+        self.assertFalse(controller.audio_enabled)
+        self.assertEqual(audio.set_enabled_calls, [False])
+
+        controller.handle_close()
+        self.assertEqual(engine.stop_calls, 2)
+        self.assertEqual(audio.stop_all_calls, 2)
+
+    def test_glib_idle_add_marshaling_from_worker_thread(self) -> None:
+        engine = _MockEngine()
+        received: list[str] = []
+        done_evt = threading.Event()
+
+        def _on_snap(snap: PianoStateSnapshot) -> None:
+            received.append(snap.status)
+            done_evt.set()
+
+        controller = PianoUIController(
+            engine=engine,
+            config=self._make_config(),
+            on_snapshot_ui=_on_snap,
+        )
+
+        worker = threading.Thread(
+            target=lambda: controller.on_engine_state(
+                PianoStateSnapshot(status="playing", current_stage="Strike")
+            )
+        )
+        worker.start()
+        worker.join(timeout=2.0)
+
+        ctx = GLib.MainContext.default()
+        for _ in range(50):
+            if done_evt.is_set():
+                break
+            ctx.iteration(False)
+
+        self.assertTrue(done_evt.is_set())
+        self.assertEqual(received, ["playing"])
+
+
+class TestLiveGtkWidgets(unittest.TestCase):
+    def test_gtk_window_and_canvas_when_display_available(self) -> None:
+        Gtk.init_check()
+        if Gdk.Display.get_default() is None:
+            self.skipTest("No Wayland/X11 display socket available in headless environment")
+
+        cfg = AppConfig(
+            provider="opencode",
+            model="opencode/jev-1.13-free",
+            api_model="jev-1.13-free",
+            api_base_url="https://opencode.ai/inference/systemone/v1",
+            api_key="",
+            timeout_seconds=10.0,
+            audio_enabled=False,
+            default_bpm=100,
+            max_measures=4,
+        )
+        app = Gtk.Application(
+            application_id="ai.opencode.PianoDemo.Test",
+            flags=Gio.ApplicationFlags.NON_UNIQUE,
+        )
+        app.register(None)
+        engine = _MockEngine()
+        audio = _MockAudio()
+        win = PianoDemoWindow(application=app, config=cfg, engine=engine, audio=audio)
+        self.assertIsInstance(win.piano_canvas, PianoCanvas)
+        self.assertTrue(win.start_button.get_sensitive())
+        self.assertFalse(win.stop_button.get_sensitive())
+
+        win.start_button.emit("clicked")
+        self.assertEqual(engine.start_calls, 1)
+        self.assertFalse(win.start_button.get_sensitive())
+        self.assertTrue(win.stop_button.get_sensitive())
+
+        playing_snap = PianoStateSnapshot(
+            status="playing",
+            key_signature="D major",
+            time_signature="3/4",
+            bpm=120,
+            measure=2,
+            beat=1.0,
+            active_notes=[
+                ActiveNote(
+                    midi=62,
+                    note_name="D4",
+                    hand="RH",
+                    finger=1,
+                    duration_beats=1.0,
+                    remaining_beats=1.0,
+                    velocity=90,
+                    articulation="legato",
+                )
+            ],
+            current_stage="Strike & Polyphony",
+        )
+        win.controller.on_engine_state(playing_snap)
+        win.controller.on_engine_decision(
+            DecisionTraceEntry(
+                step_id=1,
+                stage="Strike & Polyphony",
+                question="Which note is note 1?",
+                choice="D4",
+                confidence=0.91,
+                probabilities={"D4": 0.91, "A4": 0.09},
+            )
+        )
+        ctx = GLib.MainContext.default()
+        for _ in range(30):
+            if win.piano_canvas.snapshot.status == "playing" and len(win.controller.decision_history) == 1:
+                break
+            ctx.iteration(False)
+
+        self.assertEqual(win.piano_canvas.snapshot.status, "playing")
+        self.assertEqual(win.key_label.get_text(), "D major")
+        self.assertEqual(win.bpm_label.get_text(), "120 BPM")
+        self.assertIsNotNone(win.decision_feed_box.get_first_child())
+
+        win.audio_switch.set_active(True)
+        win.audio_switch.set_active(False)
+        self.assertIn(False, audio.set_enabled_calls)
+
+        win.stop_button.emit("clicked")
+        self.assertEqual(engine.stop_calls, 1)
+        self.assertTrue(win.start_button.get_sensitive())
+        self.assertFalse(win.stop_button.get_sensitive())
+
+        win.emit("close-request")
+        self.assertEqual(engine.stop_calls, 2)
+        win.destroy()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,183 @@
+"""Configuration loading and OpenCode auth bootstrapping for piano_demo."""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+DEFAULT_PROVIDER = "opencode"
+DEFAULT_MODEL = "opencode/jev-1.13-free"
+DEFAULT_API_BASE_URL = "https://opencode.ai/inference/systemone/v1"
+DEFAULT_TIMEOUT_SECONDS = 30.0
+DEFAULT_AUDIO_ENABLED = True
+DEFAULT_BPM = 100
+DEFAULT_MAX_MEASURES = 16
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_CONFIG_PATH = REPO_ROOT / ".config"
+DEFAULT_AUTH_PATH = Path.home() / ".local" / "share" / "opencode" / "auth.json"
+
+
+def normalize_model_name(model: str) -> tuple[str, str]:
+    """Normalize a model identifier into `(canonical_model, api_model)`.
+
+    Normalizes the typo prefix ``ooencode/`` to ``opencode/`` and strips the
+    provider prefix for the wire ``api_model`` field.
+    """
+    if not isinstance(model, str):
+        raise ValueError("Model name must be a string")
+    stripped = model.strip()
+    if not stripped:
+        raise ValueError("Model name cannot be empty")
+
+    lower = stripped.lower()
+    if lower.startswith("ooencode/") or lower.startswith("opencode/"):
+        _, rest = stripped.split("/", 1)
+        api_model = rest.strip()
+        if not api_model:
+            raise ValueError(f"Invalid model name without model suffix: {model!r}")
+        return f"opencode/{api_model}", api_model
+
+    if "/" in stripped:
+        provider, rest = stripped.split("/", 1)
+        provider_clean = provider.strip()
+        api_model = rest.strip()
+        if not provider_clean or not api_model:
+            raise ValueError(f"Invalid model name: {model!r}")
+        return f"{provider_clean}/{api_model}", api_model
+
+    return f"opencode/{stripped}", stripped
+
+
+def _normalize_provider(provider: str | None) -> str:
+    if not provider:
+        return DEFAULT_PROVIDER
+    cleaned = provider.strip()
+    if cleaned.lower() in ("opencode", "ooencode"):
+        return DEFAULT_PROVIDER
+    return cleaned
+
+
+@dataclass
+class AppConfig:
+    """Application configuration for the Piano Demo."""
+
+    provider: str = DEFAULT_PROVIDER
+    model: str = DEFAULT_MODEL
+    api_model: str = ""
+    api_base_url: str = DEFAULT_API_BASE_URL
+    api_key: str = ""
+    timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS
+    audio_enabled: bool = DEFAULT_AUDIO_ENABLED
+    default_bpm: int = DEFAULT_BPM
+    max_measures: int = DEFAULT_MAX_MEASURES
+
+    def __post_init__(self) -> None:
+        canonical_model, derived_api_model = normalize_model_name(self.model)
+        self.model = canonical_model
+        if not self.api_model or self.api_model.lower().startswith(("opencode/", "ooencode/")):
+            self.api_model = derived_api_model
+        self.provider = _normalize_provider(self.provider)
+        self.api_base_url = str(self.api_base_url).rstrip("/")
+        self.api_key = str(self.api_key) if self.api_key is not None else ""
+        self.timeout_seconds = float(self.timeout_seconds)
+        self.audio_enabled = bool(self.audio_enabled)
+        self.default_bpm = int(self.default_bpm)
+        self.max_measures = int(self.max_measures)
+
+    def to_dict(self, include_api_key: bool = True) -> dict[str, Any]:
+        """Serialize configuration to a JSON-compatible dictionary."""
+        return {
+            "provider": self.provider,
+            "model": self.model,
+            "api_base_url": self.api_base_url,
+            "api_key": self.api_key if include_api_key else ("***" if self.api_key else ""),
+            "timeout_seconds": self.timeout_seconds,
+            "audio_enabled": self.audio_enabled,
+            "default_bpm": self.default_bpm,
+            "max_measures": self.max_measures,
+        }
+
+    def __repr__(self) -> str:
+        redacted = "<set>" if self.api_key else "<empty>"
+        return (
+            f"AppConfig(provider={self.provider!r}, model={self.model!r}, "
+            f"api_model={self.api_model!r}, api_base_url={self.api_base_url!r}, "
+            f"api_key={redacted!r}, timeout_seconds={self.timeout_seconds!r}, "
+            f"audio_enabled={self.audio_enabled!r}, default_bpm={self.default_bpm!r}, "
+            f"max_measures={self.max_measures!r})"
+        )
+
+
+def load_config(config_path: Path | str | None = None) -> AppConfig:
+    """Load `AppConfig` from a JSON config file (defaults to `<repo_root>/.config`)."""
+    path = Path(config_path) if config_path is not None else DEFAULT_CONFIG_PATH
+    with path.open("r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    if not isinstance(data, dict):
+        raise ValueError(f"Config file {path} must contain a JSON object")
+
+    raw_model = str(data.get("model") or DEFAULT_MODEL)
+    canonical_model, api_model = normalize_model_name(raw_model)
+
+    return AppConfig(
+        provider=_normalize_provider(data.get("provider")),
+        model=canonical_model,
+        api_model=api_model,
+        api_base_url=str(data.get("api_base_url") or DEFAULT_API_BASE_URL),
+        api_key=str(data.get("api_key") or ""),
+        timeout_seconds=float(data.get("timeout_seconds", DEFAULT_TIMEOUT_SECONDS)),
+        audio_enabled=bool(data.get("audio_enabled", DEFAULT_AUDIO_ENABLED)),
+        default_bpm=int(data.get("default_bpm", DEFAULT_BPM)),
+        max_measures=int(data.get("max_measures", DEFAULT_MAX_MEASURES)),
+    )
+
+
+def _extract_opencode_key(auth_path: Path) -> str:
+    if not auth_path.exists():
+        return ""
+    with auth_path.open("r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    if not isinstance(data, dict):
+        return ""
+    for section_name in ("opencode", "ooencode"):
+        section = data.get(section_name)
+        if isinstance(section, dict):
+            key = section.get("key")
+            if isinstance(key, str) and key.strip():
+                return key.strip()
+    return ""
+
+
+def bootstrap_config_from_opencode(
+    config_path: Path | str | None = None,
+    auth_path: Path | str | None = None,
+    model: str = DEFAULT_MODEL,
+) -> AppConfig:
+    """Create or update `.config` from OpenCode `auth.json` with mode `0600`."""
+    target_path = Path(config_path) if config_path is not None else DEFAULT_CONFIG_PATH
+    source_auth = Path(auth_path) if auth_path is not None else DEFAULT_AUTH_PATH
+
+    canonical_model, api_model = normalize_model_name(model)
+    api_key = _extract_opencode_key(source_auth)
+
+    config = AppConfig(
+        provider=DEFAULT_PROVIDER,
+        model=canonical_model,
+        api_model=api_model,
+        api_base_url=DEFAULT_API_BASE_URL,
+        api_key=api_key,
+        timeout_seconds=DEFAULT_TIMEOUT_SECONDS,
+        audio_enabled=DEFAULT_AUDIO_ENABLED,
+        default_bpm=DEFAULT_BPM,
+        max_measures=DEFAULT_MAX_MEASURES,
+    )
+
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    serialized = json.dumps(config.to_dict(include_api_key=True), indent=2) + "\n"
+    target_path.write_text(serialized, encoding="utf-8")
+    os.chmod(target_path, 0o600)
+    return config

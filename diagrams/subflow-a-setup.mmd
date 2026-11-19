@@ -1,0 +1,23 @@
+flowchart TD
+    S0(["Before Beat 1: Sit at Piano"]) --> Source{"What is the musical source?"}
+    Source -->|"Written Score"| ReadScore["Follow exact notation"]
+    Source -->|"Lead Sheet / Chords"| VoicingMode["Choose chord voicings & accompaniment pattern"]
+    Source -->|"By Ear / Memory / Improv"| ImprovMode["Choose tonal center & harmonic plan"]
+
+    ReadScore --> KeySig
+    VoicingMode --> KeySig
+    ImprovMode --> KeySig
+
+    KeySig{"Key Signature?"} -->|"0-7 Sharps / 0-7 Flats / Atonal"| SetKey["Set default pitch alterations"]
+    SetKey --> Meter{"Time Signature / Meter?"}
+    Meter -->|"Simple: 2/4, 3/4, 4/4, 2/2"| SetBeat["Set beat unit & bar length"]
+    Meter -->|"Compound: 6/8, 9/8, 12/8"| SetBeat
+    Meter -->|"Asymmetric: 5/4, 7/8 or Free"| SetBeat
+
+    SetBeat --> Tempo{"Initial Tempo?"}
+    Tempo -->|"Largo to Presto / Exact BPM"| SetClock["Count yourself in & set internal pulse"]
+    SetClock --> Pickup{"Start on Beat 1 or Pickup (Anacrusis)?"}
+    Pickup -->|"Beat 1"| HandPos
+    Pickup -->|"Pickup Measure"| SetOffset["Start on partial measure beat"] --> HandPos
+
+    HandPos["Place Left Hand & Right Hand on Starting Positions, Rest Right Foot on Sustain Pedal"] --> ToSeed(["Proceed to Starting Note(s)"])

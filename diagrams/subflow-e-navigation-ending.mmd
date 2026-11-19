@@ -1,0 +1,36 @@
+flowchart TD
+    E0(["Ready for Next Musical Event"]) --> QDone{"SEED: Is this song done? (At Final Bar or Fine on final pass?)"}
+
+    QDone -->|"No"| Form{"Any Structural Navigation Marker Here?"}
+    Form -->|"None (Standard Progression)"| Seq["Move to Next Beat / Next Measure"]
+    Form -->|"End Repeat Sign"| RepCheck{"Already taken this repeat?"}
+    RepCheck -->|"No"| JumpRep["Jump back to Start Repeat or Beginning"]
+    RepCheck -->|"Yes"| Seq
+    Form -->|"Volta Bracket (1st, 2nd, nth Ending)"| TakeVolta["Follow bracket matching current pass"]
+    Form -->|"D.C. (Da Capo)"| JumpDC["Jump to Measure 1 (mark final pass)"]
+    Form -->|"D.S. (Dal Segno)"| JumpDS["Jump to Segno Sign (mark final pass)"]
+    Form -->|"To Coda (on final pass)"| JumpCoda["Jump forward to Coda Section"]
+
+    Seq --> Boundary
+    JumpRep --> Boundary
+    TakeVolta --> Boundary
+    JumpDC --> Boundary
+    JumpDS --> Boundary
+    JumpCoda --> Boundary
+
+    Boundary{"Crossed a Measure Barline?"}
+    Boundary -->|"Yes"| ResetAcc["Reset Temporary Measure Accidentals"] --> GlobalChg
+    Boundary -->|"No"| GlobalChg
+
+    GlobalChg{"Any Mid-Song Global Change Here?"}
+    GlobalChg -->|"None"| QNext
+    GlobalChg -->|"Key / Time / Tempo / Clef Change"| ApplyChg["Update Active Key, Meter, BPM, or Clef"] --> QNext
+
+    QNext["SEED: What note or notes should I play next?"] --> BackToB(["Loop Back to Sub-Flow B (Note Count / Rest)"])
+
+    QDone -->|"Yes"| FinalHold{"Final Note(s) Ending Style?"}
+    FinalHold -->|"Hold for written value / Fermata / Let ring (Morendo)"| EndKeys["Release All Remaining Fingers"]
+    FinalHold -->|"Abrupt Cutoff (Secco)"| EndKeys
+    EndKeys --> EndPedal{"Sustain / Sostenuto Pedal Down?"}
+    EndPedal -->|"Yes"| LiftPedals["Lift Feet from Pedals (Gradual fade or clean damp)"] --> Finished(["Song Complete"])
+    EndPedal -->|"No"| Finished
