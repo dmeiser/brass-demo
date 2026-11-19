@@ -172,6 +172,8 @@ class PianoStateSnapshot:
     prebuffer_target: int = 3
     lh_technique: str = "idle"
     rh_technique: str = "idle"
+    superposition_score: float = 0.0
+    composition_beats_count: int = 0
 
 
 @dataclass
@@ -206,3 +208,5 @@ class ScheduledEvent:
     lh_technique: str = "idle"
     rh_technique: str = "idle"
     roll_frames: list[tuple[float, list[ActiveNote]]] = field(default_factory=list)
+    superposition_score: float = 0.0
+    composition_beats_count: int = 0

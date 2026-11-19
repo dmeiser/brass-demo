@@ -28,6 +28,7 @@ FLOWCHART_STAGES: List[Tuple[str, str]] = [
     ("setup", "Setup"),
     ("count", "Event Count"),
     ("notes", "Hand Split & Notes"),
+    ("superposition", "Superposition"),
     ("span", "Hand-Span"),
     ("pedals", "Pedals"),
     ("strike", "Strike & Polyphony"),
@@ -309,6 +310,22 @@ def format_hands_technique_text(
     return f"LH: {lh_lbl} · RH: {rh_lbl}"
 
 
+def format_stage_detail_text(
+    current_stage: Optional[str] = "Idle",
+    lh_technique: Optional[str] = "idle",
+    rh_technique: Optional[str] = "idle",
+    superposition_score: float = 0.0,
+) -> str:
+    """Format the stage detail subtitle, including Super-Positioning fit score when active."""
+    stage_lbl = (current_stage or "Idle").strip() or "Idle"
+    score = float(superposition_score or 0.0)
+    if score > 0.0:
+        lh_lbl = format_technique_label(lh_technique, compact=True)
+        rh_lbl = format_technique_label(rh_technique, compact=True)
+        return f"Stage: {stage_lbl} · LH: {lh_lbl} · RH: {rh_lbl} · Fit: {score:.0%}"
+    return f"Stage: {stage_lbl}"
+
+
 def _make_snapshot(**kwargs: Any) -> PianoStateSnapshot:
     """Construct a PianoStateSnapshot safely across parallel model updates."""
     supported = {f.name for f in dataclass_fields(PianoStateSnapshot)}
@@ -325,6 +342,8 @@ def match_flowchart_stage(stage_text: str) -> str:
     s = (stage_text or "").strip().lower()
     if not s or "idle" in s:
         return ""
+    if any(tok in s for tok in ("superposition", "super-position", "sound good", "candidate")):
+        return "superposition"
     if any(
         tok in s
         for tok in ("setup", "prep", "start", "init", "key", "tempo", "clef", "dynamic", "pickup", "buffer")
@@ -901,7 +920,16 @@ class PianoDemoWindow(Gtk.ApplicationWindow):
         self.queue_label.set_text(
             format_queue_text(norm_status, queued_events, prebuffer_target)
         )
-        self.stage_detail_label.set_text(f"Stage: {snapshot.current_stage or 'Idle'}")
+        raw_score = getattr(snapshot, "superposition_score", 0.0)
+        superposition_score = 0.0 if raw_score is None else float(raw_score)
+        self.stage_detail_label.set_text(
+            format_stage_detail_text(
+                snapshot.current_stage,
+                lh_tech,
+                rh_tech,
+                superposition_score,
+            )
+        )
         self.technique_label.set_text(format_hands_technique_text(lh_tech, rh_tech))
 
         # Highlight active flowchart stage

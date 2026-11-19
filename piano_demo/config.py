@@ -17,6 +17,9 @@ DEFAULT_BPM = 100
 DEFAULT_MAX_MEASURES = 16
 DEFAULT_PREBUFFER_EVENTS = 8
 DEFAULT_QUEUE_MAXSIZE = 32
+DEFAULT_COMPOSITION_CONTEXT_MAX_BEATS = 64
+DEFAULT_COMPOSITION_CONTEXT_MAX_CHARS = 12000
+DEFAULT_SUPERPOSITION_CANDIDATES = 3
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG_PATH = REPO_ROOT / ".config"
@@ -72,12 +75,16 @@ class AppConfig:
     api_model: str = ""
     api_base_url: str = DEFAULT_API_BASE_URL
     api_key: str = ""
+    fallback_api_key: str = ""
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS
     audio_enabled: bool = DEFAULT_AUDIO_ENABLED
     default_bpm: int = DEFAULT_BPM
     max_measures: int = DEFAULT_MAX_MEASURES
     prebuffer_events: int = DEFAULT_PREBUFFER_EVENTS
     queue_maxsize: int = DEFAULT_QUEUE_MAXSIZE
+    composition_context_max_beats: int = DEFAULT_COMPOSITION_CONTEXT_MAX_BEATS
+    composition_context_max_chars: int = DEFAULT_COMPOSITION_CONTEXT_MAX_CHARS
+    superposition_candidates: int = DEFAULT_SUPERPOSITION_CANDIDATES
 
     def __post_init__(self) -> None:
         canonical_model, derived_api_model = normalize_model_name(self.model)
@@ -87,12 +94,18 @@ class AppConfig:
         self.provider = _normalize_provider(self.provider)
         self.api_base_url = str(self.api_base_url).rstrip("/")
         self.api_key = str(self.api_key) if self.api_key is not None else ""
+        self.fallback_api_key = (
+            str(self.fallback_api_key) if self.fallback_api_key is not None else ""
+        )
         self.timeout_seconds = float(self.timeout_seconds)
         self.audio_enabled = bool(self.audio_enabled)
         self.default_bpm = int(self.default_bpm)
         self.max_measures = int(self.max_measures)
         self.prebuffer_events = max(1, int(self.prebuffer_events))
         self.queue_maxsize = max(self.prebuffer_events, int(self.queue_maxsize))
+        self.composition_context_max_beats = max(4, int(self.composition_context_max_beats))
+        self.composition_context_max_chars = max(512, int(self.composition_context_max_chars))
+        self.superposition_candidates = max(1, min(5, int(self.superposition_candidates)))
 
     def to_dict(self, include_api_key: bool = True) -> dict[str, Any]:
         """Serialize configuration to a JSON-compatible dictionary."""
@@ -101,23 +114,36 @@ class AppConfig:
             "model": self.model,
             "api_base_url": self.api_base_url,
             "api_key": self.api_key if include_api_key else ("***" if self.api_key else ""),
+            "fallback_api_key": (
+                self.fallback_api_key
+                if include_api_key
+                else ("***" if self.fallback_api_key else "")
+            ),
             "timeout_seconds": self.timeout_seconds,
             "audio_enabled": self.audio_enabled,
             "default_bpm": self.default_bpm,
             "max_measures": self.max_measures,
             "prebuffer_events": self.prebuffer_events,
             "queue_maxsize": self.queue_maxsize,
+            "composition_context_max_beats": self.composition_context_max_beats,
+            "composition_context_max_chars": self.composition_context_max_chars,
+            "superposition_candidates": self.superposition_candidates,
         }
 
     def __repr__(self) -> str:
         redacted = "<set>" if self.api_key else "<empty>"
+        redacted_fallback = "<set>" if self.fallback_api_key else "<empty>"
         return (
             f"AppConfig(provider={self.provider!r}, model={self.model!r}, "
             f"api_model={self.api_model!r}, api_base_url={self.api_base_url!r}, "
-            f"api_key={redacted!r}, timeout_seconds={self.timeout_seconds!r}, "
+            f"api_key={redacted!r}, fallback_api_key={redacted_fallback!r}, "
+            f"timeout_seconds={self.timeout_seconds!r}, "
             f"audio_enabled={self.audio_enabled!r}, default_bpm={self.default_bpm!r}, "
             f"max_measures={self.max_measures!r}, prebuffer_events={self.prebuffer_events!r}, "
-            f"queue_maxsize={self.queue_maxsize!r})"
+            f"queue_maxsize={self.queue_maxsize!r}, "
+            f"composition_context_max_beats={self.composition_context_max_beats!r}, "
+            f"composition_context_max_chars={self.composition_context_max_chars!r}, "
+            f"superposition_candidates={self.superposition_candidates!r})"
         )
 
 
@@ -140,6 +166,24 @@ def load_config(config_path: Path | str | None = None) -> AppConfig:
     queue_maxsize = (
         DEFAULT_QUEUE_MAXSIZE if raw_queue_maxsize is None else int(raw_queue_maxsize)
     )
+    raw_max_beats = data.get("composition_context_max_beats")
+    composition_context_max_beats = (
+        DEFAULT_COMPOSITION_CONTEXT_MAX_BEATS
+        if raw_max_beats is None
+        else int(raw_max_beats)
+    )
+    raw_max_chars = data.get("composition_context_max_chars")
+    composition_context_max_chars = (
+        DEFAULT_COMPOSITION_CONTEXT_MAX_CHARS
+        if raw_max_chars is None
+        else int(raw_max_chars)
+    )
+    raw_superposition_candidates = data.get("superposition_candidates")
+    superposition_candidates = (
+        DEFAULT_SUPERPOSITION_CANDIDATES
+        if raw_superposition_candidates is None
+        else int(raw_superposition_candidates)
+    )
 
     return AppConfig(
         provider=_normalize_provider(data.get("provider")),
@@ -147,12 +191,16 @@ def load_config(config_path: Path | str | None = None) -> AppConfig:
         api_model=api_model,
         api_base_url=str(data.get("api_base_url") or DEFAULT_API_BASE_URL),
         api_key=str(data.get("api_key") or ""),
+        fallback_api_key=str(data.get("fallback_api_key") or ""),
         timeout_seconds=float(data.get("timeout_seconds", DEFAULT_TIMEOUT_SECONDS)),
         audio_enabled=bool(data.get("audio_enabled", DEFAULT_AUDIO_ENABLED)),
         default_bpm=int(data.get("default_bpm", DEFAULT_BPM)),
         max_measures=int(data.get("max_measures", DEFAULT_MAX_MEASURES)),
         prebuffer_events=prebuffer_events,
         queue_maxsize=queue_maxsize,
+        composition_context_max_beats=composition_context_max_beats,
+        composition_context_max_chars=composition_context_max_chars,
+        superposition_candidates=superposition_candidates,
     )
 
 
@@ -172,6 +220,22 @@ def _extract_opencode_key(auth_path: Path) -> str:
     return ""
 
 
+def _extract_opencode_go_key(auth_path: Path) -> str:
+    if not auth_path.exists():
+        return ""
+    with auth_path.open("r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    if not isinstance(data, dict):
+        return ""
+    for section_name in ("opencode-go", "ooencode-go"):
+        section = data.get(section_name)
+        if isinstance(section, dict):
+            key = section.get("key")
+            if isinstance(key, str) and key.strip():
+                return key.strip()
+    return ""
+
+
 def bootstrap_config_from_opencode(
     config_path: Path | str | None = None,
     auth_path: Path | str | None = None,
@@ -183,6 +247,7 @@ def bootstrap_config_from_opencode(
 
     canonical_model, api_model = normalize_model_name(model)
     api_key = _extract_opencode_key(source_auth)
+    fallback_api_key = _extract_opencode_go_key(source_auth)
 
     config = AppConfig(
         provider=DEFAULT_PROVIDER,
@@ -190,12 +255,16 @@ def bootstrap_config_from_opencode(
         api_model=api_model,
         api_base_url=DEFAULT_API_BASE_URL,
         api_key=api_key,
+        fallback_api_key=fallback_api_key,
         timeout_seconds=DEFAULT_TIMEOUT_SECONDS,
         audio_enabled=DEFAULT_AUDIO_ENABLED,
         default_bpm=DEFAULT_BPM,
         max_measures=DEFAULT_MAX_MEASURES,
         prebuffer_events=DEFAULT_PREBUFFER_EVENTS,
         queue_maxsize=DEFAULT_QUEUE_MAXSIZE,
+        composition_context_max_beats=DEFAULT_COMPOSITION_CONTEXT_MAX_BEATS,
+        composition_context_max_chars=DEFAULT_COMPOSITION_CONTEXT_MAX_CHARS,
+        superposition_candidates=DEFAULT_SUPERPOSITION_CANDIDATES,
     )
 
     target_path.parent.mkdir(parents=True, exist_ok=True)

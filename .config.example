@@ -8,5 +8,8 @@
   "default_bpm": 100,
   "max_measures": 16,
   "prebuffer_events": 8,
-  "queue_maxsize": 32
+  "queue_maxsize": 32,
+  "composition_context_max_beats": 64,
+  "composition_context_max_chars": 12000,
+  "superposition_candidates": 3
 }

@@ -218,6 +218,7 @@ class SystemOneDecisionClient:
         self.endpoint = f"{config.api_base_url.rstrip('/')}/systemone"
         self._parsed_endpoint = urllib.parse.urlsplit(self.endpoint)
         self._lock = threading.Lock()
+        self._active_api_key = config.api_key.strip()
         self._closed = False
         self._transport = transport
         self._use_httpx = (
@@ -252,23 +253,43 @@ class SystemOneDecisionClient:
             except Exception:
                 pass
 
-    def _build_headers(self) -> dict[str, str]:
-        token = self.config.api_key.strip() or "public"
+    def _get_active_token(self) -> str:
+        with self._lock:
+            token = self._active_api_key or self.config.api_key.strip()
+        return token or "public"
+
+    def _try_switch_to_fallback_key(self, failed_token: str) -> bool:
+        fallback = getattr(self.config, "fallback_api_key", "").strip()
+        if not fallback or fallback == failed_token:
+            return False
+        with self._lock:
+            if self._active_api_key == fallback:
+                return True
+            self._active_api_key = fallback
+            return True
+
+    def _build_headers(self, token: str | None = None) -> dict[str, str]:
+        resolved_token = (token if token is not None else self._get_active_token()) or "public"
         return {
-            "Authorization": f"Bearer {token}",
+            "Authorization": f"Bearer {resolved_token}",
             "Content-Type": "application/json",
             "Accept": "application/json",
             "User-Agent": "opencode/latest/2.3.0/opencode",
             "TypeSafe-Danger-Zone-Images": "true",
         }
 
-    def _build_request(self, payload: dict[str, Any]) -> urllib.request.Request:
+    def _build_request(
+        self,
+        payload: dict[str, Any],
+        *,
+        token: str | None = None,
+    ) -> urllib.request.Request:
         body = json.dumps(payload).encode("utf-8")
         return urllib.request.Request(
             url=self.endpoint,
             data=body,
             method="POST",
-            headers=self._build_headers(),
+            headers=self._build_headers(token=token),
         )
 
     def _get_httpx_client(self) -> Any:
@@ -480,25 +501,41 @@ class SystemOneDecisionClient:
             "state": state,
             "questions": wire_questions,
         }
-        req = self._build_request(payload)
 
         started = time.monotonic()
-        try:
-            raw_bytes = self._execute_http(req, cancel_event)
-        except DecisionModelError:
-            raise
-        except urllib.error.HTTPError as exc:
-            detail = ""
+        raw_bytes = b""
+        for key_attempt in range(2):
+            used_token = self._get_active_token()
+            req = self._build_request(payload, token=used_token)
             try:
-                err_bytes = exc.read()
-                detail = err_bytes.decode("utf-8", errors="replace").strip()[:300]
-            except OSError:
-                detail = str(exc.reason)
-            raise DecisionModelError(
-                f"System One HTTP {exc.code}: {detail or exc.reason}"
-            ) from exc
-        except _NETWORK_ERRORS as exc:
-            raise DecisionModelError(f"System One request failed: {exc}") from exc
+                raw_bytes = self._execute_http(req, cancel_event)
+                break
+            except DecisionModelError as exc:
+                if (
+                    key_attempt == 0
+                    and "System One HTTP 429" in str(exc)
+                    and self._try_switch_to_fallback_key(used_token)
+                ):
+                    continue
+                raise
+            except urllib.error.HTTPError as exc:
+                if (
+                    key_attempt == 0
+                    and exc.code == 429
+                    and self._try_switch_to_fallback_key(used_token)
+                ):
+                    continue
+                detail = ""
+                try:
+                    err_bytes = exc.read()
+                    detail = err_bytes.decode("utf-8", errors="replace").strip()[:300]
+                except OSError:
+                    detail = str(exc.reason)
+                raise DecisionModelError(
+                    f"System One HTTP {exc.code}: {detail or exc.reason}"
+                ) from exc
+            except _NETWORK_ERRORS as exc:
+                raise DecisionModelError(f"System One request failed: {exc}") from exc
 
         elapsed_ms = (time.monotonic() - started) * 1000.0
 

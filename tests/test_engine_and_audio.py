@@ -120,6 +120,8 @@ class TestModels(unittest.TestCase):
         self.assertEqual(snap.rh_technique, "idle")
         self.assertEqual(snap.subdivision_index, 0)
         self.assertEqual(snap.subdivision_label, "1")
+        self.assertEqual(snap.superposition_score, 0.0)
+        self.assertEqual(snap.composition_beats_count, 0)
 
         note = ActiveNote(60, "C4", "RH", 1, 1.0, 1.0, 80, "legato")
         self.assertEqual(note.onset_offset_sec, 0.0)
@@ -132,6 +134,8 @@ class TestModels(unittest.TestCase):
         self.assertEqual(ev.roll_frames, [])
         self.assertEqual(ev.subdivision_index, 0)
         self.assertEqual(ev.subdivision_label, "1")
+        self.assertEqual(ev.superposition_score, 0.0)
+        self.assertEqual(ev.composition_beats_count, 0)
 
     def test_format_beat_subdivision(self) -> None:
         self.assertEqual(format_beat_subdivision(1.0), (0, "1"))
@@ -233,8 +237,30 @@ class TestDecisionEngine(unittest.TestCase):
             "soft_pedal": _choice("soft_pedal", soft),
         }
 
+    @staticmethod
+    def _superposition_answers(
+        winner: int = 1,
+        scores: dict[int, float] | None = None,
+        k: int = 3,
+    ) -> dict[str, DecisionAnswer]:
+        default_scores = scores or {
+            i: (0.91 if i == winner else 0.45) for i in range(1, k + 1)
+        }
+        ans: dict[str, DecisionAnswer] = {
+            f"candidate_{i}_good": _noul(
+                f"candidate_{i}_good", default_scores.get(i, 0.4)
+            )
+            for i in range(1, k + 1)
+        }
+        ans["superposition_choice"] = _choice(
+            "superposition_choice",
+            f"candidate_{winner}",
+            conf=default_scores.get(winner, 0.91),
+        )
+        return ans
+
     def test_full_lifecycle_setup_pickup_batched_calls_rest_and_done(self) -> None:
-        # Scripted 16th-note beat-batched sequence (<=2 HTTP calls per 4-tick beat!):
+        # Scripted 16th-note beat-batched sequence with Super-Positioning:
         # Setup: G major, 4/4, 124 BPM, RH Treble, LH Bass, pickup_anacrusis, opening_dynamic=mf
         # Beat 1 (M0 B4.0 -> 4, 4e, 4&, 4a): RH quarter_on_1 f1 (C4 quarter -> holds all 4 ticks -> M1 B1.0)
         # Beat 2 (M1 B1.0 -> 1, 1e, 1&, 1a): LH quarter_on_1 f5 (C3 dotted_eighth=0.75b),
@@ -245,6 +271,7 @@ class TestDecisionEngine(unittest.TestCase):
 
         def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
             keys = {q.key for q in questions}
+            self.assertIn("composition_so_far", state)
             if "key_signature" in keys:
                 setup_keys_seen.update(keys)
                 return {
@@ -304,6 +331,9 @@ class TestDecisionEngine(unittest.TestCase):
                     "is_song_done": _noul("is_song_done", 0.95),
                     "navigation_direction": _choice("navigation_direction", "cadence_approach"),
                 }
+            if "superposition_choice" in keys:
+                self.assertIn("superposition_candidates", state)
+                return self._superposition_answers(winner=1)
             if "is_song_done" in keys:
                 done_q = next(q for q in questions if q.key == "is_song_done")
                 self.assertEqual(done_q.qtype, "noul")
@@ -370,8 +400,8 @@ class TestDecisionEngine(unittest.TestCase):
                 "opening_dynamic",
             },
         )
-        # 1 setup call + 2 calls per beat * 3 beats = 7 total HTTP calls for 12 sixteenth ticks!
-        self.assertEqual(len(client.calls), 7)
+        # 1 setup call + 3 calls per active beat * 2 beats + 2 calls for rest beat = 9 total HTTP calls for 12 sixteenth ticks!
+        self.assertEqual(len(client.calls), 9)
         self.assertEqual(len(captured_events), 12)
         self.assertTrue(all(ev.step_beats == 0.25 for ev in captured_events))
         self.assertEqual(
@@ -390,6 +420,8 @@ class TestDecisionEngine(unittest.TestCase):
         self.assertFalse(final_snap.pedals.sustain)
         self.assertFalse(final_snap.pedals.soft)
         self.assertEqual(final_snap.queued_events, 0)
+        self.assertAlmostEqual(final_snap.superposition_score, 0.91, places=2)
+        self.assertEqual(final_snap.composition_beats_count, 3)
 
         playing_snaps = [s for s in snapshots if s.status == "playing" and s.active_notes]
         # Verify Beat 1 started on pickup measure 0, beat 4.0 ("4")!
@@ -399,6 +431,8 @@ class TestDecisionEngine(unittest.TestCase):
         self.assertEqual(playing_snaps[0].subdivision_label, "4")
         self.assertEqual(playing_snaps[0].lh_technique, "rest")
         self.assertEqual(playing_snaps[0].rh_technique, "single_note")
+        self.assertAlmostEqual(playing_snaps[0].superposition_score, 0.91, places=2)
+        self.assertEqual(playing_snaps[0].composition_beats_count, 1)
         # Beat 2 s2 (1&): LH C3 still finger-held (dotted_eighth = 0.75b), RH E4 pedal-sustained, RH G4 struck!
         self.assertTrue(
             any(
@@ -474,6 +508,8 @@ class TestDecisionEngine(unittest.TestCase):
                     "is_song_done": _noul("is_song_done", 0.1),
                     "navigation_direction": _choice("navigation_direction", "next_beat"),
                 }
+            if "superposition_choice" in keys:
+                return self._superposition_answers(winner=1)
             if "is_song_done" in keys:
                 rest_beats_played.append(False)
                 return {
@@ -520,6 +556,8 @@ class TestDecisionEngine(unittest.TestCase):
                     lh_fingers="f3",
                     rh_fingers="f2",
                 )
+            if "superposition_choice" in keys:
+                return self._superposition_answers(winner=1)
             if "s0_lh_f3_pitch" in keys:
                 for q in questions:
                     if q.key.endswith("_pitch"):
@@ -568,7 +606,7 @@ class TestDecisionEngine(unittest.TestCase):
         self.assertEqual(by_hand, {("LH", 3): "G5", ("RH", 2): "G2"})
 
     def test_hand_span_adaptation_borrow_other_hand(self) -> None:
-        span_triggered = {"called": False}
+        span_triggered = {"called": False, "instruction": ""}
 
         def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
             keys = {q.key for q in questions}
@@ -586,6 +624,8 @@ class TestDecisionEngine(unittest.TestCase):
             if "lh_rhythm_pattern" in keys:
                 # LH chord_block f5_f1 spanning C2..C4 = 24 semitones (>12)!
                 return self._grid_answers(lh_pattern="quarter_on_1", lh_fingers="f5_f1")
+            if "superposition_choice" in keys:
+                return self._superposition_answers(winner=1)
             if "s0_lh_f5_pitch" in keys:
                 return {
                     "s0_lh_f5_pitch": _choice("s0_lh_f5_pitch", "C2"),
@@ -599,6 +639,7 @@ class TestDecisionEngine(unittest.TestCase):
                 }
             if "hand_span_adaptation" in keys:
                 span_triggered["called"] = True
+                span_triggered["instruction"] = questions[0].instructions
                 return {"hand_span_adaptation": _choice("hand_span_adaptation", "borrow_other_hand")}
             raise AssertionError(f"Unexpected question batch: {keys}")
 
@@ -611,6 +652,10 @@ class TestDecisionEngine(unittest.TestCase):
         final_snap = engine.run_sync(max_steps=1)
         self.assertEqual(final_snap.status, "done")
         self.assertTrue(span_triggered["called"])
+        self.assertEqual(
+            span_triggered["instruction"],
+            "How should the left hand play this wide chord?",
+        )
 
         chord_snaps = [s for s in snapshots if s.status == "playing" and len(s.active_notes) == 2]
         self.assertTrue(chord_snaps)
@@ -673,6 +718,8 @@ class TestDecisionEngine(unittest.TestCase):
                     rh_fingers="f4",
                     sustain="down",
                 )
+            if "superposition_choice" in keys:
+                return self._superposition_answers(winner=1)
             if "is_song_done" in keys:
                 if beat_idx["n"] == 1:
                     return {
@@ -743,18 +790,6 @@ class TestDecisionEngine(unittest.TestCase):
         self.assertEqual(pedal_sustained_snaps[0].rh_free_fingers, 5)
 
     def test_rhythm_patterns_four_sixteenths_syncopation_and_finger_conflict(self) -> None:
-        # Beat 1 (4 ticks in 2 HTTP calls):
-        # - LH quarter_on_1 f5_f1 (C2, C3, half=2.0b) holds across Beat 1 AND Beat 2!
-        # - RH four_sixteenths f1_f2_f3_f5 chord_roll -> walks f1 (s0: C4 half=2.0b!), f2 (s1: D4 16th),
-        #   f3 (s2: E4 16th), f5 (s3: G4 16th) across 1, 1e, 1&, 1a!
-        # Beat 2 (4 ticks in 2 HTTP calls):
-        # - LH holds C2/C3; RH syncopated_offbeat (2e, 2a) requests f2 (free!) / and let's test f1 conflict:
-        #   Actually RH f1 (C4 half) is still held on Beat 2, so lh_fingers/rh_fingers excludes f1,
-        #   OR if Beat 1 s2 held f2 (E4 dotted_eighth=0.75b) while Beat 2 s1 strikes f2 (or f3):
-        #   Let's have Beat 1 s2 play f3 (E4 quarter=1.0b -> still held on Beat 2 s0 & s1!),
-        #   and Beat 2 syncopated_offbeat f2_f3 (chord_roll) requests f3 on Beat 2 s3? Wait: on Beat 2 start,
-        #   f3 is held so rh_fingers picks f2, and on s1 (2e) & s3 (2a) plays E4/F4!
-        #   Also verify four_sixteenths, syncopated_offbeat, step_beats == 0.25, and <= 2 calls per beat!
         beat_idx = {"n": 0}
 
         def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
@@ -788,6 +823,8 @@ class TestDecisionEngine(unittest.TestCase):
                     rh_action="chord_roll",
                     sustain="up",
                 )
+            if "superposition_choice" in keys:
+                return self._superposition_answers(winner=1)
             if "is_song_done" in keys:
                 if beat_idx["n"] == 1:
                     return {
@@ -839,8 +876,8 @@ class TestDecisionEngine(unittest.TestCase):
 
         final_snap = engine.run_sync()
         self.assertEqual(final_snap.status, "done")
-        # 1 setup + 2 calls * 2 beats = 5 total calls for 8 sixteenth ticks!
-        self.assertEqual(len(client.calls), 5)
+        # 1 setup + 3 calls * 2 beats = 7 total calls for 8 sixteenth ticks!
+        self.assertEqual(len(client.calls), 7)
         self.assertEqual(len(captured_events), 8)
         self.assertTrue(all(ev.step_beats == 0.25 for ev in captured_events))
         self.assertEqual([ev.subdivision_index for ev in captured_events], [0, 1, 2, 3, 0, 1, 2, 3])
@@ -893,6 +930,8 @@ class TestDecisionEngine(unittest.TestCase):
                     )
                 time.sleep(0.28)
                 return self._grid_answers(rh_pattern="quarter_on_1", rh_fingers="f2")
+            if "superposition_choice" in keys:
+                return self._superposition_answers(winner=1)
             if "is_song_done" in keys:
                 if beat_idx["n"] == 1:
                     return {
@@ -980,6 +1019,8 @@ class TestDecisionEngine(unittest.TestCase):
                     rh_fingers="f2",
                     sustain="down",
                 )
+            if "superposition_choice" in keys:
+                return self._superposition_answers(winner=1)
             if "is_song_done" in keys:
                 return {
                     "s0_rh_f2_pitch": _choice("s0_rh_f2_pitch", "C4"),
@@ -1046,12 +1087,18 @@ class TestDecisionEngine(unittest.TestCase):
         self.assertIn("network unreachable", snap.error_message or "")
         self.assertFalse(engine.is_running())
 
-    def test_voice_role_hints_and_harmonious_collision_fallback(self) -> None:
+    def test_human_finger_names_non_directive_questions_and_harmonious_collision_fallback(self) -> None:
         pitch_instructions: dict[str, str] = {}
+        duration_instructions: dict[str, str] = {}
+        all_instructions: list[str] = []
 
         def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
             keys = {q.key for q in questions}
+            for q in questions:
+                all_instructions.append(q.instructions)
             if "key_signature" in keys:
+                key_q = next(q for q in questions if q.key == "key_signature")
+                self.assertGreaterEqual(len(key_q.criteria), 24)
                 return {
                     "key_signature": _choice("key_signature", "C major"),
                     "time_signature": _choice("time_signature", "4/4"),
@@ -1069,10 +1116,14 @@ class TestDecisionEngine(unittest.TestCase):
                     lh_fingers="f5_f1",
                     rh_fingers="f3",
                 )
+            if "superposition_choice" in keys:
+                return self._superposition_answers(winner=1)
             if "s0_lh_f5_pitch" in keys:
                 for q in questions:
                     if q.key.endswith("_pitch"):
                         pitch_instructions[q.key] = q.instructions
+                    elif q.key.endswith("_duration"):
+                        duration_instructions[q.key] = q.instructions
                 # Force duplicate C2 for both LH fingers to verify harmonious +7 (G2) fallback.
                 return {
                     "s0_lh_f5_pitch": _choice("s0_lh_f5_pitch", "C2"),
@@ -1099,15 +1150,39 @@ class TestDecisionEngine(unittest.TestCase):
         )
         final_snap = engine.run_sync(max_steps=1)
         self.assertEqual(final_snap.status, "done")
-        # 1 setup + 2 calls for the beat!
-        self.assertEqual(len(client.calls), 3)
+        # 1 setup + 3 calls for the beat (Grid, Pitches, Super-Positioning)!
+        self.assertEqual(len(client.calls), 4)
 
-        self.assertIn("lowest bass root", pitch_instructions["s0_lh_f5_pitch"])
-        self.assertIn("upper bass/tenor", pitch_instructions["s0_lh_f1_pitch"])
-        self.assertIn("top melody line", pitch_instructions["s0_rh_f3_pitch"])
-        self.assertNotEqual(
-            pitch_instructions["s0_lh_f5_pitch"], pitch_instructions["s0_lh_f1_pitch"]
+        self.assertEqual(
+            pitch_instructions["s0_lh_f5_pitch"],
+            "What note should the left pinky finger play?",
         )
+        self.assertEqual(
+            pitch_instructions["s0_lh_f1_pitch"],
+            "What note should the left thumb play?",
+        )
+        self.assertEqual(
+            pitch_instructions["s0_rh_f3_pitch"],
+            "What note should the right middle finger play?",
+        )
+        self.assertEqual(
+            duration_instructions["s0_lh_f5_duration"],
+            "What duration should the left pinky finger hold?",
+        )
+
+        forbidden_coaching = (
+            "Prefer rich",
+            "Contrast sustained",
+            "Create genuine",
+            "lowest bass root",
+            "Create melodic/harmonic progression",
+            "minimum 4 measures recommended",
+            "ANCHOR finger",
+            "MOVING finger",
+        )
+        for text in all_instructions:
+            for forbidden in forbidden_coaching:
+                self.assertNotIn(forbidden, text)
 
         playing_snaps = [s for s in snapshots if s.status == "playing" and len(s.active_notes) == 3]
         self.assertTrue(playing_snaps)
@@ -1139,6 +1214,8 @@ class TestDecisionEngine(unittest.TestCase):
                     rh_fingers="f1_f3_f5",
                     sustain="down",
                 )
+            if "superposition_choice" in keys:
+                return self._superposition_answers(winner=1)
             if "is_song_done" in keys:
                 return {
                     "s0_lh_f5_pitch": _choice("s0_lh_f5_pitch", "C2"),
@@ -1171,8 +1248,8 @@ class TestDecisionEngine(unittest.TestCase):
         )
         final_snap = engine.run_sync(max_steps=1)
         self.assertEqual(final_snap.status, "done")
-        # 1 setup + 2 calls for the 6-finger chord!
-        self.assertEqual(len(client.calls), 3)
+        # 1 setup + 3 calls for the 6-finger chord!
+        self.assertEqual(len(client.calls), 4)
 
         strike_snaps = [
             s
@@ -1222,6 +1299,8 @@ class TestDecisionEngine(unittest.TestCase):
                     rh_action="chord_roll",
                     sustain="down",
                 )
+            if "superposition_choice" in keys:
+                return self._superposition_answers(winner=1)
             if "is_song_done" in keys:
                 return {
                     "s0_lh_f5_pitch": _choice("s0_lh_f5_pitch", "C2"),
@@ -1272,8 +1351,8 @@ class TestDecisionEngine(unittest.TestCase):
 
         final_snap = engine.run_sync(max_steps=1)
         self.assertEqual(final_snap.status, "done")
-        # Already rolled in Call 1 -> Hand-Span Gate is NOT called (1 setup + 2 calls = 3)!
-        self.assertEqual(len(client.calls), 3)
+        # Already rolled in Call 1 -> Hand-Span Gate is NOT called (1 setup + 3 calls = 4)!
+        self.assertEqual(len(client.calls), 4)
 
         self.assertEqual(len(captured_events), 1)
         ev = captured_events[0]
@@ -1342,6 +1421,8 @@ class TestDecisionEngine(unittest.TestCase):
                     lh_fingers="f3_f1",
                     rh_fingers="f4",
                 )
+            if "superposition_choice" in keys:
+                return self._superposition_answers(winner=1)
             if "is_song_done" in keys:
                 if beat_idx["n"] == 1:
                     return {
@@ -1418,9 +1499,9 @@ class TestDecisionEngine(unittest.TestCase):
             },
         )
 
-    def test_single_note_varied_fingering_and_action_reconciliation(self) -> None:
+    def test_single_note_fingering_respects_model_choice_without_directive_override(self) -> None:
         # Verify lh_action/rh_action ONLY expose the 3 multi-finger execution styles,
-        # lh_fingers/rh_fingers exclude hold_or_rest, and consecutive f1 varies to f3!
+        # lh_fingers/rh_fingers exclude hold_or_rest, and single-finger choices are respected directly.
         beat_idx = {"n": 0}
         rh_fingers_played: list[list[int]] = []
 
@@ -1459,19 +1540,16 @@ class TestDecisionEngine(unittest.TestCase):
                         rh_fingers="f1",
                     )
                 if beat_idx["n"] == 3:
-                    ans = self._grid_answers(rh_pattern="quarter_on_1")
-                    ans["rh_fingers"] = DecisionAnswer(
-                        key="rh_fingers",
-                        qtype="choice",
-                        choice="f1",
-                        probabilities={"f1": 0.42, "f3": 0.34, "f2": 0.15},
-                        confidence=0.42,
+                    return self._grid_answers(
+                        rh_pattern="quarter_on_1",
+                        rh_fingers="f3",
                     )
-                    return ans
                 return self._grid_answers(
                     rh_pattern="quarter_on_1",
                     rh_fingers="f4",
                 )
+            if "superposition_choice" in keys:
+                return self._superposition_answers(winner=1)
             if "is_song_done" in keys:
                 if beat_idx["n"] == 1:
                     self.assertIn("s0_rh_f1_pitch", keys)
@@ -1556,6 +1634,8 @@ class TestDecisionEngine(unittest.TestCase):
                     rh_fingers="f2_f4",
                     lh_action="independent_fingers",
                 )
+            if "superposition_choice" in keys:
+                return self._superposition_answers(winner=1)
             if "is_song_done" in keys:
                 return {
                     "s0_lh_f5_pitch": _choice("s0_lh_f5_pitch", "C3"),
@@ -1603,6 +1683,313 @@ class TestDecisionEngine(unittest.TestCase):
                 ("RH", 4): ("B4", 0.5),
             },
         )
+
+    def test_superposition_evaluates_candidates_and_collapses_to_highest_scoring_candidate(
+        self,
+    ) -> None:
+        # Beat 1: Call 2 returns a probability distribution for LH f2 ("C3":0.50, "E3":0.35, "G3":0.15)
+        # and RH four_sixteenths f1_f2_f3_f5.
+        # Super-Positioning scores Candidate 2 highest (0.94 vs 0.35 and 0.60) -> engine collapses to Candidate 2 ("E3")!
+        # Beat 2: Super-Positioning has a tie in noul scores (0.88 vs 0.88) -> tie-broken by superposition_choice ("candidate_3")!
+        beat_idx = {"n": 0}
+        sp_states_seen: list[dict] = []
+        sp_questions_seen: list[list[DecisionQuestion]] = []
+        call2_questions_seen: list[dict[str, str]] = []
+
+        def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
+            keys = {q.key for q in questions}
+            if "key_signature" in keys:
+                q_map = {q.key: q.instructions for q in questions}
+                self.assertEqual(
+                    q_map,
+                    {
+                        "key_signature": "What key should this musical composition use?",
+                        "time_signature": "What time signature should this musical composition use?",
+                        "tempo_bpm": "What tempo in BPM should this musical composition use?",
+                        "musical_style": "What musical style should this musical composition use?",
+                        "rh_clef": "What clef should the right hand use?",
+                        "lh_clef": "What clef should the left hand use?",
+                        "pickup_measure": "Should this musical composition start on beat 1 or a pickup measure?",
+                        "opening_dynamic": "What opening dynamic should this musical composition use?",
+                    },
+                )
+                return {
+                    "key_signature": _choice("key_signature", "C major"),
+                    "time_signature": _choice("time_signature", "4/4"),
+                    "tempo_bpm": _choice("tempo_bpm", "124"),
+                    "musical_style": _choice("musical_style", "classical_lyrical"),
+                    "rh_clef": _choice("rh_clef", "Treble"),
+                    "lh_clef": _choice("lh_clef", "Bass"),
+                    "pickup_measure": _choice("pickup_measure", "beat_1"),
+                    "opening_dynamic": _choice("opening_dynamic", "mp"),
+                }
+            if "lh_rhythm_pattern" in keys:
+                q_map = {q.key: q.instructions for q in questions}
+                self.assertEqual(
+                    q_map,
+                    {
+                        "lh_rhythm_pattern": "What rhythm pattern should the left hand play on this beat?",
+                        "rh_rhythm_pattern": "What rhythm pattern should the right hand play on this beat?",
+                        "lh_fingers": "Which free left-hand fingers should play?",
+                        "rh_fingers": "Which free right-hand fingers should play?",
+                        "lh_action": "How should the left hand play multiple fingers?",
+                        "rh_action": "How should the right hand play multiple fingers?",
+                        "sustain_pedal": "What should the right foot do with the sustain pedal?",
+                        "soft_pedal": "What should the left foot do with the soft pedal?",
+                    },
+                )
+                beat_idx["n"] += 1
+                if beat_idx["n"] == 1:
+                    return self._grid_answers(
+                        lh_pattern="quarter_on_1",
+                        lh_fingers="f2",
+                        rh_pattern="dotted_eighth_sixteenth",
+                        rh_fingers="f1_f3",
+                        rh_action="chord_roll",
+                    )
+                return self._grid_answers(
+                    lh_pattern="quarter_on_1",
+                    lh_fingers="f4",
+                    rh_pattern="quarter_on_1",
+                    rh_fingers="f5",
+                )
+            if "is_song_done" in keys:
+                call2_questions_seen.append({q.key: q.instructions for q in questions})
+                if beat_idx["n"] == 1:
+                    return {
+                        "s0_lh_f2_pitch": DecisionAnswer(
+                            key="s0_lh_f2_pitch",
+                            qtype="choice",
+                            choice="C3",
+                            probabilities={"C3": 0.50, "E3": 0.35, "G3": 0.15},
+                            confidence=0.50,
+                        ),
+                        "s0_lh_f2_duration": _choice("s0_lh_f2_duration", "quarter"),
+                        "lh_articulation": _choice("lh_articulation", "legato"),
+                        "lh_dynamic": _choice("lh_dynamic", "mp"),
+                        "s0_rh_f1_pitch": DecisionAnswer(
+                            key="s0_rh_f1_pitch",
+                            qtype="choice",
+                            choice="C4",
+                            probabilities={"C4": 0.45, "E4": 0.35, "G4": 0.20},
+                            confidence=0.45,
+                        ),
+                        "s0_rh_f1_duration": _choice("s0_rh_f1_duration", "dotted_eighth"),
+                        "s3_rh_f3_pitch": DecisionAnswer(
+                            key="s3_rh_f3_pitch",
+                            qtype="choice",
+                            choice="D4",
+                            probabilities={"D4": 0.50, "F4": 0.30, "A4": 0.20},
+                            confidence=0.50,
+                        ),
+                        "s3_rh_f3_duration": _choice("s3_rh_f3_duration", "sixteenth"),
+                        "rh_articulation": _choice("rh_articulation", "legato"),
+                        "rh_dynamic": _choice("rh_dynamic", "mf"),
+                        "is_song_done": _noul("is_song_done", 0.1),
+                        "navigation_direction": _choice("navigation_direction", "next_beat"),
+                    }
+                return {
+                    "s0_lh_f4_pitch": DecisionAnswer(
+                        key="s0_lh_f4_pitch",
+                        qtype="choice",
+                        choice="D2",
+                        probabilities={"D2": 0.45, "F2": 0.30, "A2": 0.25},
+                        confidence=0.45,
+                    ),
+                    "s0_lh_f4_duration": _choice("s0_lh_f4_duration", "quarter"),
+                    "lh_articulation": _choice("lh_articulation", "legato"),
+                    "lh_dynamic": _choice("lh_dynamic", "mp"),
+                    "s0_rh_f5_pitch": DecisionAnswer(
+                        key="s0_rh_f5_pitch",
+                        qtype="choice",
+                        choice="G4",
+                        probabilities={"G4": 0.40, "A4": 0.35, "C5": 0.25},
+                        confidence=0.40,
+                    ),
+                    "s0_rh_f5_duration": _choice("s0_rh_f5_duration", "quarter"),
+                    "rh_articulation": _choice("rh_articulation", "legato"),
+                    "rh_dynamic": _choice("rh_dynamic", "mf"),
+                    "is_song_done": _noul("is_song_done", 0.95),
+                    "navigation_direction": _choice("navigation_direction", "next_beat"),
+                }
+            if "superposition_choice" in keys:
+                sp_states_seen.append(dict(state))
+                sp_questions_seen.append(list(questions))
+                if beat_idx["n"] == 1:
+                    # Candidate 2 wins with highest noul score (0.94)!
+                    return self._superposition_answers(
+                        winner=2,
+                        scores={1: 0.35, 2: 0.94, 3: 0.60},
+                    )
+                # Beat 2: Candidate 2 and Candidate 3 tie at 0.88 -> tie-broken by superposition_choice="candidate_3"!
+                return self._superposition_answers(
+                    winner=3,
+                    scores={1: 0.40, 2: 0.88, 3: 0.88},
+                )
+            raise AssertionError(f"Unexpected batch: {keys}")
+
+        snapshots: list[PianoStateSnapshot] = []
+        decisions: list[DecisionTraceEntry] = []
+        engine = PianoDecisionEngine(
+            client=FakeDecisionClient(resolver),
+            config=self._fast_config(),
+            on_state=snapshots.append,
+            on_decision=decisions.append,
+        )
+        final_snap = engine.run_sync()
+        self.assertEqual(final_snap.status, "done")
+
+        # Verify Call 2 human finger names and slot disambiguation ("on 1", "on 1a"):
+        self.assertEqual(
+            call2_questions_seen[0]["s0_lh_f2_pitch"],
+            "What note should the left index finger play?",
+        )
+        self.assertEqual(
+            call2_questions_seen[0]["s0_lh_f2_duration"],
+            "What duration should the left index finger hold?",
+        )
+        self.assertEqual(
+            call2_questions_seen[0]["s0_rh_f1_pitch"],
+            "What note should the right thumb play on 1?",
+        )
+        self.assertEqual(
+            call2_questions_seen[0]["s3_rh_f3_pitch"],
+            "What note should the right middle finger play on 1a?",
+        )
+        self.assertEqual(
+            call2_questions_seen[0]["s3_rh_f3_duration"],
+            "What duration should the right middle finger hold on 1a?",
+        )
+        self.assertEqual(
+            call2_questions_seen[0]["lh_articulation"],
+            "What articulation should the left hand use?",
+        )
+        self.assertEqual(
+            call2_questions_seen[0]["rh_dynamic"],
+            "What dynamic should the right hand use?",
+        )
+        self.assertEqual(
+            call2_questions_seen[0]["is_song_done"],
+            "Is this musical composition done?",
+        )
+        self.assertEqual(
+            call2_questions_seen[0]["navigation_direction"],
+            "What should happen next in this musical composition?",
+        )
+
+        # Verify Super-Positioning questions and candidates in state:
+        self.assertEqual(len(sp_questions_seen), 2)
+        sp_q_map = {q.key: q.instructions for q in sp_questions_seen[0]}
+        self.assertEqual(
+            sp_q_map,
+            {
+                "candidate_1_good": "Candidate 1: Would this sound good and does it make sense for this composition?",
+                "candidate_2_good": "Candidate 2: Would this sound good and does it make sense for this composition?",
+                "candidate_3_good": "Candidate 3: Would this sound good and does it make sense for this composition?",
+                "superposition_choice": "Which candidate continuation sounds best and makes the most sense for this composition?",
+            },
+        )
+        cands_b1 = sp_states_seen[0]["superposition_candidates"]
+        self.assertIn("C3/f2", cands_b1["candidate_1"]["summary"])
+        self.assertIn("E3/f2", cands_b1["candidate_2"]["summary"])
+        self.assertIn("G3/f2", cands_b1["candidate_3"]["summary"])
+
+        # Beat 1 collapsed to Candidate 2 (E3, E4 on 1, F4 on 1a) and recorded it in composition_so_far for Beat 2!
+        comp_on_b2 = sp_states_seen[1]["composition_so_far"]
+        self.assertEqual(comp_on_b2["total_beats_recorded"], 1)
+        self.assertIn("E3/f2:quarter", comp_on_b2["timeline"])
+        self.assertIn("E4/f1:dotted_eighth", comp_on_b2["timeline"])
+        self.assertIn("F4/f3:sixteenth", comp_on_b2["timeline"])
+
+        # Beat 2 collapsed to Candidate 3 (A2 and C5) via tie-breaker!
+        playing_b2 = [
+            s
+            for s in snapshots
+            if s.status == "playing"
+            and s.current_stage == "Playing"
+            and s.subdivision_label == "2"
+        ]
+        self.assertTrue(playing_b2)
+        self.assertEqual(
+            {(n.hand, n.finger, n.note_name) for n in playing_b2[0].active_notes},
+            {("LH", 4, "A2"), ("RH", 5, "C5")},
+        )
+        self.assertAlmostEqual(playing_b2[0].superposition_score, 0.88, places=2)
+        self.assertEqual(playing_b2[0].composition_beats_count, 2)
+        self.assertTrue(any(d.stage == "Super-Positioning" for d in decisions))
+
+    def test_capped_composition_context_enforces_max_beats_and_max_chars(self) -> None:
+        import json
+
+        cfg_beats = AppConfig(
+            default_bpm=240,
+            max_measures=8,
+            audio_enabled=False,
+            composition_context_max_beats=6,
+            composition_context_max_chars=12000,
+        )
+        engine = PianoDecisionEngine(
+            client=FakeDecisionClient(lambda *_: {}),
+            config=cfg_beats,
+        )
+        for idx in range(10):
+            m = (idx // 4) + 1
+            b = (idx % 4) + 1
+            engine._append_composition_history_beat(
+                measure=m,
+                beat_num=b,
+                slot_indices=[0, 1, 2, 3],
+                planned_by_slot={
+                    0: [
+                        {
+                            "note_name": "C2",
+                            "finger": 5,
+                            "hand": "LH",
+                            "duration_beats": 1.0,
+                        },
+                        {
+                            "note_name": "E4",
+                            "finger": 2,
+                            "hand": "RH",
+                            "duration_beats": 0.5,
+                        },
+                    ]
+                },
+                lh_rhythm="quarter_on_1",
+                rh_rhythm="two_eighths",
+            )
+
+        ctx = engine._get_capped_composition_context()
+        self.assertEqual(ctx["total_beats_recorded"], 10)
+        self.assertEqual(ctx["included_beats_count"], 6)
+        self.assertTrue(ctx["truncated"])
+        # Keeps opening 4 beats (M1B1..M1B4) as thematic motif anchor + 2 most recent beats (M3B1, M3B2)!
+        included_positions = [(b["measure"], b["beat"]) for b in ctx["beats"]]
+        self.assertEqual(
+            included_positions,
+            [(1, 1), (1, 2), (1, 3), (1, 4), (3, 1), (3, 2)],
+        )
+
+        # Now enforce tight max_chars=512
+        cfg_chars = AppConfig(
+            default_bpm=240,
+            max_measures=8,
+            audio_enabled=False,
+            composition_context_max_beats=64,
+            composition_context_max_chars=512,
+        )
+        engine_chars = PianoDecisionEngine(
+            client=FakeDecisionClient(lambda *_: {}),
+            config=cfg_chars,
+        )
+        engine_chars._planned_composition_history = list(
+            engine._planned_composition_history
+        )
+        ctx_chars = engine_chars._get_capped_composition_context()
+        serialized = json.dumps(ctx_chars)
+        self.assertLessEqual(len(serialized), 512)
+        self.assertTrue(ctx_chars["truncated"])
+        self.assertLess(ctx_chars["included_beats_count"], 10)
 
 
 if __name__ == "__main__":

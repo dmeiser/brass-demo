@@ -36,6 +36,7 @@ from piano_demo.piano_canvas import (
     render_piano_to_surface,
 )
 from piano_demo.ui import (
+    FLOWCHART_STAGES,
     PianoDemoWindow,
     PianoUIController,
     compute_button_states,
@@ -44,6 +45,7 @@ from piano_demo.ui import (
     format_position_text,
     format_probabilities,
     format_queue_text,
+    format_stage_detail_text,
     match_flowchart_stage,
     status_display_text,
 )
@@ -311,8 +313,24 @@ class TestPianoUIController(unittest.TestCase):
             format_hands_technique_text("chord_block", "single_note"),
             "LH: Block Chord · RH: Melody",
         )
+        self.assertEqual(
+            format_stage_detail_text("Idle", "idle", "idle", 0.0),
+            "Stage: Idle",
+        )
+        self.assertEqual(
+            format_stage_detail_text("Playing", "chord_roll", "chord_block", 0.91),
+            "Stage: Playing · LH: Roll · RH: Chord · Fit: 91%",
+        )
+        stage_keys = [k for k, _ in FLOWCHART_STAGES]
+        self.assertIn("superposition", stage_keys)
+        self.assertLess(stage_keys.index("notes"), stage_keys.index("superposition"))
+        self.assertLess(stage_keys.index("superposition"), stage_keys.index("span"))
         self.assertEqual(match_flowchart_stage("Setup & Tempo"), "setup")
         self.assertEqual(match_flowchart_stage("Event Count (0-10)"), "count")
+        self.assertEqual(match_flowchart_stage("Super-Positioning"), "superposition")
+        self.assertEqual(match_flowchart_stage("Superposition"), "superposition")
+        self.assertEqual(match_flowchart_stage("Would this sound good?"), "superposition")
+        self.assertEqual(match_flowchart_stage("Candidate 2"), "superposition")
         self.assertEqual(match_flowchart_stage("Hand-Span Adaptation"), "span")
         self.assertEqual(match_flowchart_stage("Pedals"), "pedals")
         self.assertEqual(match_flowchart_stage("Strike & Release"), "strike")
@@ -686,15 +704,16 @@ class TestLiveGtkWidgets(unittest.TestCase):
         setattr(playing_snap, "subdivision_label", "1&")
         setattr(playing_snap, "lh_technique", "chord_roll")
         setattr(playing_snap, "rh_technique", "independent_fingers")
+        setattr(playing_snap, "superposition_score", 0.91)
         win.controller.on_engine_state(playing_snap)
         win.controller.on_engine_decision(
             DecisionTraceEntry(
                 step_id=1,
-                stage="Strike & Polyphony",
-                question="Which note is note 1?",
-                choice="D4",
+                stage="Super-Positioning",
+                question="Would this sound good and does it make sense for this composition?",
+                choice="candidate_1",
                 confidence=0.91,
-                probabilities={"D4": 0.91, "A4": 0.09},
+                probabilities={"candidate_1": 0.91, "candidate_2": 0.09},
             )
         )
         for _ in range(30):
@@ -712,6 +731,8 @@ class TestLiveGtkWidgets(unittest.TestCase):
         self.assertEqual(win.measure_label.get_text(), "M2 · 1&")
         self.assertEqual(win.queue_label.get_text(), "Queue: 8t (2.0b)")
         self.assertEqual(win.technique_label.get_text(), "LH: Roll · RH: Indep. Fingers")
+        self.assertIn("Fit: 91%", win.stage_detail_label.get_text())
+        self.assertTrue(win._stage_labels["superposition"].has_css_class("stage-node-active"))
         self.assertIsNotNone(win.decision_feed_box.get_first_child())
 
         win.audio_switch.set_active(True)
@@ -878,6 +899,7 @@ class TestHeadlessCliOutput(unittest.TestCase):
                 setattr(final, "subdivision_label", "1&")
                 setattr(final, "lh_technique", "chord_roll")
                 setattr(final, "rh_technique", "independent_fingers")
+                setattr(final, "superposition_score", 0.91)
                 self._on_state(final)
                 return PianoStateSnapshot(status="done", measure=1)
 
@@ -898,7 +920,7 @@ class TestHeadlessCliOutput(unittest.TestCase):
         self.assertIn("[State M1 1& |", out)
         self.assertIn("Clefs=RH:Treble/LH:Bass", out)
         self.assertIn("Queue=3", out)
-        self.assertIn("LH=chord_roll RH=independent_fingers", out)
+        self.assertIn("LH=chord_roll RH=independent_fingers | Fit=91%", out)
 
     def test_headless_steps_help_mentions_16th_note_ticks(self) -> None:
         import io

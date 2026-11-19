@@ -219,6 +219,9 @@ def run_headless(config_path: Optional[str], max_steps: int) -> int:
             rh_tech = str(getattr(snap, "rh_technique", "idle") or "idle")
             sub_label = str(getattr(snap, "subdivision_label", "") or "").strip()
             pos_str = f"M{snap.measure} {sub_label}" if sub_label else f"M{snap.measure} B{snap.beat:.1f}"
+            raw_score = getattr(snap, "superposition_score", 0.0)
+            score = 0.0 if raw_score is None else float(raw_score)
+            fit_str = f" | Fit={score:.0%}" if score > 0.0 else ""
             chord = ", ".join(
                 f"{n.note_name}({n.hand}:f{n.finger})"
                 + ("*" if n.sustained_by_pedal else "")
@@ -228,7 +231,7 @@ def run_headless(config_path: Optional[str], max_steps: int) -> int:
                 f"[State {pos_str} | {snap.key_signature} "
                 f"{snap.time_signature} @ {snap.bpm} BPM | "
                 f"Clefs=RH:{rh_clef}/LH:{lh_clef} | Queue={queued} | "
-                f"LH={lh_tech} RH={rh_tech} | "
+                f"LH={lh_tech} RH={rh_tech}{fit_str} | "
                 f"Sustain={'ON' if snap.pedals.sustain else 'OFF'} "
                 f"Soft={'ON' if snap.pedals.soft else 'OFF'}] {chord}"
             )

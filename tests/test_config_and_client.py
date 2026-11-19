@@ -17,8 +17,11 @@ from typing import Any
 
 from piano_demo.config import (
     DEFAULT_API_BASE_URL,
+    DEFAULT_COMPOSITION_CONTEXT_MAX_BEATS,
+    DEFAULT_COMPOSITION_CONTEXT_MAX_CHARS,
     DEFAULT_PREBUFFER_EVENTS,
     DEFAULT_QUEUE_MAXSIZE,
+    DEFAULT_SUPERPOSITION_CANDIDATES,
     AppConfig,
     bootstrap_config_from_opencode,
     load_config,
@@ -57,12 +60,20 @@ class TestConfig(unittest.TestCase):
 
     def test_app_config_redacts_api_key_in_repr(self) -> None:
         secret = "sk-super-secret-do-not-leak"
-        cfg = AppConfig(provider="ooencode", model="ooencode/jev-1.13-free", api_key=secret)
+        fallback_secret = "sk-fallback-secret-do-not-leak"
+        cfg = AppConfig(
+            provider="ooencode",
+            model="ooencode/jev-1.13-free",
+            api_key=secret,
+            fallback_api_key=fallback_secret,
+        )
         self.assertEqual(cfg.provider, "opencode")
         self.assertEqual(cfg.model, "opencode/jev-1.13-free")
         self.assertEqual(cfg.api_model, "jev-1.13-free")
         self.assertNotIn(secret, repr(cfg))
+        self.assertNotIn(fallback_secret, repr(cfg))
         self.assertNotIn(secret, json.dumps(cfg.to_dict(include_api_key=False)))
+        self.assertNotIn(fallback_secret, json.dumps(cfg.to_dict(include_api_key=False)))
 
     def test_load_repo_dot_config_without_leaking_secret(self) -> None:
         repo_root = Path(__file__).resolve().parent.parent
@@ -83,7 +94,12 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(cfg.max_measures, 16)
         self.assertEqual(cfg.prebuffer_events, DEFAULT_PREBUFFER_EVENTS)
         self.assertEqual(cfg.queue_maxsize, DEFAULT_QUEUE_MAXSIZE)
+        self.assertEqual(cfg.composition_context_max_beats, DEFAULT_COMPOSITION_CONTEXT_MAX_BEATS)
+        self.assertEqual(cfg.composition_context_max_chars, DEFAULT_COMPOSITION_CONTEXT_MAX_CHARS)
+        self.assertEqual(cfg.superposition_candidates, DEFAULT_SUPERPOSITION_CANDIDATES)
         self.assertNotIn(cfg.api_key, repr(cfg))
+        if cfg.fallback_api_key:
+            self.assertNotIn(cfg.fallback_api_key, repr(cfg))
 
     def test_prebuffer_and_queue_maxsize_defaults_loading_and_clamping(self) -> None:
         default_cfg = AppConfig()
@@ -132,7 +148,61 @@ class TestConfig(unittest.TestCase):
         example_data = json.loads((repo_root / ".config.example").read_text(encoding="utf-8"))
         self.assertEqual(example_data["prebuffer_events"], 8)
         self.assertEqual(example_data["queue_maxsize"], 32)
+        self.assertEqual(example_data["composition_context_max_beats"], 64)
+        self.assertEqual(example_data["composition_context_max_chars"], 12000)
+        self.assertEqual(example_data["superposition_candidates"], 3)
         self.assertEqual(example_data["api_key"], "YOUR_OPENCODE_API_KEY")
+
+    def test_composition_context_and_superposition_defaults_loading_and_clamping(self) -> None:
+        default_cfg = AppConfig()
+        self.assertEqual(default_cfg.composition_context_max_beats, 64)
+        self.assertEqual(default_cfg.composition_context_max_chars, 12000)
+        self.assertEqual(default_cfg.superposition_candidates, 3)
+
+        clamped_low = AppConfig(
+            composition_context_max_beats=1,
+            composition_context_max_chars=100,
+            superposition_candidates=0,
+        )
+        self.assertEqual(clamped_low.composition_context_max_beats, 4)
+        self.assertEqual(clamped_low.composition_context_max_chars, 512)
+        self.assertEqual(clamped_low.superposition_candidates, 1)
+
+        clamped_high = AppConfig(superposition_candidates=99)
+        self.assertEqual(clamped_high.superposition_candidates, 5)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            legacy_cfg_path = tmp / ".config.legacy"
+            legacy_cfg_path.write_text(
+                json.dumps({"model": "opencode/jev-1.13-free", "api_key": "k"}),
+                encoding="utf-8",
+            )
+            legacy_cfg = load_config(legacy_cfg_path)
+            self.assertEqual(legacy_cfg.composition_context_max_beats, 64)
+            self.assertEqual(legacy_cfg.composition_context_max_chars, 12000)
+            self.assertEqual(legacy_cfg.superposition_candidates, 3)
+
+            custom_cfg_path = tmp / ".config.custom"
+            custom_cfg_path.write_text(
+                json.dumps(
+                    {
+                        "model": "opencode/jev-1.13-free",
+                        "api_key": "k",
+                        "composition_context_max_beats": 48,
+                        "composition_context_max_chars": 8000,
+                        "superposition_candidates": 4,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            custom_cfg = load_config(custom_cfg_path)
+            self.assertEqual(custom_cfg.composition_context_max_beats, 48)
+            self.assertEqual(custom_cfg.composition_context_max_chars, 8000)
+            self.assertEqual(custom_cfg.superposition_candidates, 4)
+            self.assertEqual(custom_cfg.to_dict()["composition_context_max_beats"], 48)
+            self.assertEqual(custom_cfg.to_dict()["composition_context_max_chars"], 8000)
+            self.assertEqual(custom_cfg.to_dict()["superposition_candidates"], 4)
 
     def test_load_config_normalizes_typo_model(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -169,7 +239,12 @@ class TestConfig(unittest.TestCase):
             auth_path = tmp / "auth.json"
             cfg_path = tmp / ".config"
             auth_path.write_text(
-                json.dumps({"opencode": {"type": "api", "key": "fake-opencode-key"}}),
+                json.dumps(
+                    {
+                        "opencode": {"type": "api", "key": "fake-opencode-key"},
+                        "opencode-go": {"type": "api", "key": "fake-opencode-go-key"},
+                    }
+                ),
                 encoding="utf-8",
             )
 
@@ -181,10 +256,12 @@ class TestConfig(unittest.TestCase):
             self.assertEqual(cfg.model, "opencode/jev-1.13-free")
             self.assertEqual(cfg.api_model, "jev-1.13-free")
             self.assertEqual(cfg.api_key, "fake-opencode-key")
+            self.assertEqual(cfg.fallback_api_key, "fake-opencode-go-key")
             self.assertEqual(stat.S_IMODE(os.stat(cfg_path).st_mode), 0o600)
 
             reloaded = load_config(cfg_path)
             self.assertEqual(reloaded.api_key, "fake-opencode-key")
+            self.assertEqual(reloaded.fallback_api_key, "fake-opencode-go-key")
 
     def test_bootstrap_missing_auth_falls_back_to_empty_key(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -369,6 +446,43 @@ class TestSystemOneDecisionClient(unittest.TestCase):
         self.addCleanup(net_client.close)
         with self.assertRaises(DecisionModelError):
             net_client.decide("state", q)
+
+    def test_http_429_switches_to_fallback_api_key_and_retries_once(self) -> None:
+        cfg = AppConfig(
+            api_base_url="http://127.0.0.1:9/v1",
+            api_key="primary-free-key",
+            fallback_api_key="fallback-go-key",
+        )
+        q = [DecisionQuestion("q1", "choice", "Pick", {"a": None, "b": None})]
+        seen_auth: list[str] = []
+
+        def transport(req: urllib.request.Request) -> tuple[int, bytes]:
+            headers = {k.lower(): v for k, v in req.header_items()}
+            auth = headers.get("authorization", "")
+            seen_auth.append(auth)
+            if auth == "Bearer primary-free-key":
+                return (429, b'{"error":{"type":"FreeUsageLimitError","message":"Free usage limit"}}')
+            return (
+                200,
+                b'{"model":"jev-1.13-free","answers":{"q1":{"type":"choice","choice":"b"}}}',
+            )
+
+        client = SystemOneDecisionClient(cfg, transport=transport)
+        self.addCleanup(client.close)
+        res1 = client.decide("step-1", q)
+        self.assertEqual(res1.answers["q1"].choice, "b")
+        self.assertEqual(
+            seen_auth,
+            ["Bearer primary-free-key", "Bearer fallback-go-key"],
+        )
+
+        # Subsequent call uses fallback key directly without re-hitting the exhausted primary key
+        res2 = client.decide("step-2", q)
+        self.assertEqual(res2.answers["q1"].choice, "b")
+        self.assertEqual(
+            seen_auth,
+            ["Bearer primary-free-key", "Bearer fallback-go-key", "Bearer fallback-go-key"],
+        )
 
     def test_invalid_json_and_missing_answers_raise(self) -> None:
         cfg = AppConfig(api_base_url="http://localhost/v1", api_key="k")

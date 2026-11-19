@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
+import json
 import queue
 import threading
 import time
@@ -43,14 +44,14 @@ _RHYTHM_PATTERN_SLOTS: dict[str, tuple[int, ...]] = {
 }
 
 _RHYTHM_PATTERN_LABELS: dict[str, str] = {
-    "two_eighths": "Two 8th notes on downbeat & upbeat (1 and &)",
-    "dotted_eighth_sixteenth": "Dotted-8th + 16th pickup (1 and a)",
-    "eighth_two_sixteenths": "8th + two 16th notes (1, &, a)",
-    "two_sixteenths_eighth": "Two 16ths + 8th note (1, e, &)",
-    "four_sixteenths": "Four 16th-note run / arpeggio (1, e, &, a)",
-    "quarter_on_1": "Quarter chord / sustained note on downbeat (1)",
-    "syncopated_offbeat": "Syncopated off-beat strikes (e and a)",
-    "hold_or_rest": "Hold existing notes or rest this beat",
+    "two_eighths": "Two eighth notes (1 and &)",
+    "dotted_eighth_sixteenth": "Dotted eighth and sixteenth note (1 and a)",
+    "eighth_two_sixteenths": "Eighth and two sixteenth notes (1, &, a)",
+    "two_sixteenths_eighth": "Two sixteenth notes and eighth note (1, e, &)",
+    "four_sixteenths": "Four sixteenth notes (1, e, &, a)",
+    "quarter_on_1": "Single strike on the beat (1)",
+    "syncopated_offbeat": "Off-beat sixteenth notes (e and a)",
+    "hold_or_rest": "Hold existing notes or rest on this beat",
 }
 
 _DURATION_BEATS: dict[str, float] = {
@@ -60,6 +61,10 @@ _DURATION_BEATS: dict[str, float] = {
     "quarter": 1.0,
     "half": 2.0,
     "whole": 4.0,
+}
+
+_DURATION_NAME_BY_BEATS: dict[float, str] = {
+    val: key for key, val in _DURATION_BEATS.items()
 }
 
 _DYNAMIC_VELOCITY: dict[str, int] = {
@@ -85,32 +90,72 @@ _HAND_FINGER_ORDER: dict[str, tuple[int, ...]] = {
     "RH": (1, 2, 3, 4, 5),
 }
 
+_HAND_NAMES: dict[str, str] = {
+    "LH": "left",
+    "RH": "right",
+}
+
+_FINGER_NAMES: dict[int, str] = {
+    1: "thumb",
+    2: "index finger",
+    3: "middle finger",
+    4: "ring finger",
+    5: "pinky finger",
+}
+
+_KEY_SIGNATURE_CRITERIA: dict[str, str] = {
+    "C major": "C major",
+    "G major": "G major",
+    "D major": "D major",
+    "A major": "A major",
+    "E major": "E major",
+    "B major": "B major",
+    "F# major": "F# major",
+    "Db major": "Db major",
+    "Ab major": "Ab major",
+    "Eb major": "Eb major",
+    "Bb major": "Bb major",
+    "F major": "F major",
+    "A minor": "A minor",
+    "E minor": "E minor",
+    "B minor": "B minor",
+    "F# minor": "F# minor",
+    "C# minor": "C# minor",
+    "G# minor": "G# minor",
+    "Eb minor": "Eb minor",
+    "Bb minor": "Bb minor",
+    "F minor": "F minor",
+    "C minor": "C minor",
+    "G minor": "G minor",
+    "D minor": "D minor",
+}
+
 _LH_FINGER_PRESETS: list[tuple[str, tuple[int, ...], str]] = [
-    ("f5_f3_f1", (5, 3, 1), "Pinky + middle + thumb (5-3-1 triad)"),
-    ("f5_f1", (5, 1), "Pinky + thumb (5-1 fifth/octave shell)"),
-    ("f5_f3_f2_f1", (5, 3, 2, 1), "Four-finger chord (5-3-2-1 voicing)"),
-    ("f5_f2_f1", (5, 2, 1), "Pinky + index + thumb (5-2-1 open voicing)"),
-    ("f4_f2", (4, 2), "Ring + index (4-2 third/interval)"),
-    ("f3_f1", (3, 1), "Middle + thumb (3-1 inner interval)"),
-    ("f5", (5,), "Pinky (5) bass root"),
-    ("f4", (4,), "Ring (4) lower-middle bass/tenor note"),
-    ("f3", (3,), "Middle (3) tenor/bass note"),
-    ("f2", (2,), "Index (2) upper-inner tenor note"),
-    ("f1", (1,), "Thumb (1) upper bass/tenor note"),
+    ("f5_f3_f1", (5, 3, 1), "Left pinky finger, middle finger, and thumb (5-3-1)"),
+    ("f5_f1", (5, 1), "Left pinky finger and thumb (5-1)"),
+    ("f5_f3_f2_f1", (5, 3, 2, 1), "Left pinky, middle, index finger, and thumb (5-3-2-1)"),
+    ("f5_f2_f1", (5, 2, 1), "Left pinky finger, index finger, and thumb (5-2-1)"),
+    ("f4_f2", (4, 2), "Left ring finger and index finger (4-2)"),
+    ("f3_f1", (3, 1), "Left middle finger and thumb (3-1)"),
+    ("f5", (5,), "Left pinky finger (5)"),
+    ("f4", (4,), "Left ring finger (4)"),
+    ("f3", (3,), "Left middle finger (3)"),
+    ("f2", (2,), "Left index finger (2)"),
+    ("f1", (1,), "Left thumb (1)"),
 ]
 
 _RH_FINGER_PRESETS: list[tuple[str, tuple[int, ...], str]] = [
-    ("f1_f3_f5", (1, 3, 5), "Thumb + middle + pinky (1-3-5 triad)"),
-    ("f1_f5", (1, 5), "Thumb + pinky (1-5 fifth/octave)"),
-    ("f1_f2_f3_f5", (1, 2, 3, 5), "Four-finger chord (1-2-3-5 voicing)"),
-    ("f1_f2_f4", (1, 2, 4), "Thumb + index + ring (1-2-4 triad)"),
-    ("f2_f4", (2, 4), "Index + ring (2-4 third/interval)"),
-    ("f1_f3", (1, 3), "Thumb + middle (1-3 inner interval)"),
-    ("f1", (1,), "Thumb (1) lower treble/inner note"),
-    ("f2", (2,), "Index (2) melodic/inner note"),
-    ("f3", (3,), "Middle (3) melodic note"),
-    ("f4", (4,), "Ring (4) upper melodic note"),
-    ("f5", (5,), "Pinky (5) top soprano note"),
+    ("f1_f3_f5", (1, 3, 5), "Right thumb, middle finger, and pinky finger (1-3-5)"),
+    ("f1_f5", (1, 5), "Right thumb and pinky finger (1-5)"),
+    ("f1_f2_f3_f5", (1, 2, 3, 5), "Right thumb, index, middle, and pinky finger (1-2-3-5)"),
+    ("f1_f2_f4", (1, 2, 4), "Right thumb, index finger, and ring finger (1-2-4)"),
+    ("f2_f4", (2, 4), "Right index finger and ring finger (2-4)"),
+    ("f1_f3", (1, 3), "Right thumb and middle finger (1-3)"),
+    ("f1", (1,), "Right thumb (1)"),
+    ("f2", (2,), "Right index finger (2)"),
+    ("f3", (3,), "Right middle finger (3)"),
+    ("f4", (4,), "Right ring finger (4)"),
+    ("f5", (5,), "Right pinky finger (5)"),
 ]
 
 _DURATION_CRITERIA: dict[str, str] = {
@@ -123,66 +168,66 @@ _DURATION_CRITERIA: dict[str, str] = {
 }
 
 _ARTICULATION_CRITERIA: dict[str, str] = {
-    "legato": "Smooth connected release",
-    "non_legato": "Natural detached touch",
-    "staccato": "Short crisp release",
-    "tenuto": "Full sustained weight",
-    "accent": "Emphasized strike",
+    "legato": "Legato",
+    "non_legato": "Non-legato",
+    "staccato": "Staccato",
+    "tenuto": "Tenuto",
+    "accent": "Accent",
 }
 
 _DYNAMIC_CRITERIA: dict[str, str] = {
-    "pp": "Pianissimo (very soft)",
-    "p": "Piano (soft)",
-    "mp": "Mezzo-piano (moderately soft)",
-    "mf": "Mezzo-forte (moderately loud)",
-    "f": "Forte (loud)",
-    "ff": "Fortissimo (very loud)",
+    "pp": "Pianissimo (pp)",
+    "p": "Piano (p)",
+    "mp": "Mezzo-piano (mp)",
+    "mf": "Mezzo-forte (mf)",
+    "f": "Forte (f)",
+    "ff": "Fortissimo (ff)",
 }
 
 _BASS_PITCH_CRITERIA: dict[str, str] = {
-    "C2": "Deep bass C2",
-    "D2": "Low bass D2",
-    "E2": "Low bass E2",
-    "F2": "Bass F2",
-    "G2": "Bass G2",
-    "A2": "Bass A2",
-    "Bb2": "Bass Bb2",
-    "B2": "Bass B2",
-    "C3": "Tenor C3",
-    "D3": "Tenor D3",
-    "Eb3": "Tenor Eb3",
-    "E3": "Tenor E3",
-    "F3": "Tenor F3",
-    "F#3": "Tenor F#3",
-    "G3": "Tenor G3",
-    "Ab3": "Tenor Ab3",
-    "A3": "Tenor A3",
-    "Bb3": "Tenor Bb3",
-    "B3": "Tenor B3",
-    "C4": "Middle C4",
+    "C2": "Note C2",
+    "D2": "Note D2",
+    "E2": "Note E2",
+    "F2": "Note F2",
+    "G2": "Note G2",
+    "A2": "Note A2",
+    "Bb2": "Note Bb2",
+    "B2": "Note B2",
+    "C3": "Note C3",
+    "D3": "Note D3",
+    "Eb3": "Note Eb3",
+    "E3": "Note E3",
+    "F3": "Note F3",
+    "F#3": "Note F#3",
+    "G3": "Note G3",
+    "Ab3": "Note Ab3",
+    "A3": "Note A3",
+    "Bb3": "Note Bb3",
+    "B3": "Note B3",
+    "C4": "Note C4",
 }
 
 _TREBLE_PITCH_CRITERIA: dict[str, str] = {
-    "C4": "Middle C4",
-    "D4": "Treble D4",
-    "Eb4": "Treble Eb4",
-    "E4": "Treble E4",
-    "F4": "Treble F4",
-    "F#4": "Treble F#4",
-    "G4": "Treble G4",
-    "Ab4": "Treble Ab4",
-    "A4": "Treble A4",
-    "Bb4": "Treble Bb4",
-    "B4": "Treble B4",
-    "C5": "Upper C5",
-    "D5": "Upper D5",
-    "Eb5": "Upper Eb5",
-    "E5": "Upper E5",
-    "F5": "Upper F5",
-    "F#5": "Upper F#5",
-    "G5": "Upper G5",
-    "A5": "Upper A5",
-    "C6": "High C6",
+    "C4": "Note C4",
+    "D4": "Note D4",
+    "Eb4": "Note Eb4",
+    "E4": "Note E4",
+    "F4": "Note F4",
+    "F#4": "Note F#4",
+    "G4": "Note G4",
+    "Ab4": "Note Ab4",
+    "A4": "Note A4",
+    "Bb4": "Note Bb4",
+    "B4": "Note B4",
+    "C5": "Note C5",
+    "D5": "Note D5",
+    "Eb5": "Note Eb5",
+    "E5": "Note E5",
+    "F5": "Note F5",
+    "F#5": "Note F#5",
+    "G5": "Note G5",
+    "A5": "Note A5",
+    "C6": "Note C6",
 }
 
 # Backward-compatible aliases
@@ -190,28 +235,33 @@ _LH_PITCH_CRITERIA = _BASS_PITCH_CRITERIA
 _RH_PITCH_CRITERIA = _TREBLE_PITCH_CRITERIA
 
 _NAV_CRITERIA: dict[str, str] = {
-    "next_beat": "Continue sequentially to next beat/phrase",
-    "repeat_motif": "Echo or vary the recent motif",
-    "cadence_approach": "Move toward a phrase cadence",
-    "contrast_register": "Shift register or dynamic contrast",
+    "next_beat": "Continue to the next beat",
+    "repeat_motif": "Repeat or vary the motif",
+    "cadence_approach": "Move toward a cadence",
+    "contrast_register": "Change register or dynamic",
 }
 
 _DONE_CRITERIA: dict[str, str] = {
-    "true": "The piece has reached a natural cadence or ending",
-    "false": "Continue playing more measures",
+    "true": "Yes, the composition is complete.",
+    "false": "No, the composition should continue.",
+}
+
+_SUPERPOSITION_GOOD_CRITERIA: dict[str, str] = {
+    "true": "Yes, it sounds good and makes sense for this composition.",
+    "false": "No, it does not fit this composition.",
 }
 
 _NOTE_COUNT_LABELS: dict[int, str] = {
-    1: "Single melody or bass note",
-    2: "Dyad / two-note interval",
-    3: "Triad / three-note chord",
-    4: "Four-note chord voicing",
-    5: "Full two-hand five-note chord",
-    6: "Six-note two-hand chord",
-    7: "Seven-note two-hand chord",
-    8: "Eight-note two-hand chord",
-    9: "Nine-note two-hand chord",
-    10: "Full ten-finger chord",
+    1: "One note",
+    2: "Two notes",
+    3: "Three notes",
+    4: "Four notes",
+    5: "Five notes",
+    6: "Six notes",
+    7: "Seven notes",
+    8: "Eight notes",
+    9: "Nine notes",
+    10: "Ten notes",
 }
 
 
@@ -256,6 +306,19 @@ class PianoDecisionEngine:
         )
         self._effective_prebuffer_target = self._prebuffer_events
 
+        raw_max_beats = getattr(self._config, "composition_context_max_beats", 64)
+        self._composition_context_max_beats = max(
+            4, int(64 if raw_max_beats is None else raw_max_beats)
+        )
+        raw_max_chars = getattr(self._config, "composition_context_max_chars", 12000)
+        self._composition_context_max_chars = max(
+            512, int(12000 if raw_max_chars is None else raw_max_chars)
+        )
+        raw_candidates = getattr(self._config, "superposition_candidates", 3)
+        self._superposition_candidates = max(
+            1, min(5, int(3 if raw_candidates is None else raw_candidates))
+        )
+
         self._event_queue: queue.Queue[ScheduledEvent] = queue.Queue(
             maxsize=self._queue_maxsize
         )
@@ -277,14 +340,14 @@ class PianoDecisionEngine:
         self._planned_active_notes: list[ActiveNote] = []
         self._planned_pedals = PedalState()
         self._planned_recent_notes: list[str] = []
+        self._planned_composition_history: list[dict[str, Any]] = []
+        self._planned_superposition_score: float = 0.0
         self._planned_navigation = "next_beat"
         self._planned_last_was_rest = False
         self._planned_last_lh_action = "idle"
         self._planned_last_rh_action = "idle"
         self._planned_last_lh_rhythm = "idle"
         self._planned_last_rh_rhythm = "idle"
-        self._planned_last_single_finger: dict[str, int | None] = {"LH": None, "RH": None}
-        self._planned_consecutive_f1: dict[str, int] = {"LH": 0, "RH": 0}
         self._step_id = 0
         self._event_index = 0
 
@@ -307,6 +370,8 @@ class PianoDecisionEngine:
         self._live_rh_free_fingers = 5
         self._live_lh_technique = "idle"
         self._live_rh_technique = "idle"
+        self._live_superposition_score = 0.0
+        self._live_composition_beats_count = 0
         self._live_current_stage = "Idle"
         self._live_last_decision: DecisionTraceEntry | None = None
         self._live_error_message: str | None = None
@@ -443,14 +508,14 @@ class PianoDecisionEngine:
         self._planned_active_notes = []
         self._planned_pedals = PedalState(sustain=False, soft=False)
         self._planned_recent_notes = []
+        self._planned_composition_history = []
+        self._planned_superposition_score = 0.0
         self._planned_navigation = "next_beat"
         self._planned_last_was_rest = False
         self._planned_last_lh_action = "idle"
         self._planned_last_rh_action = "idle"
         self._planned_last_lh_rhythm = "idle"
         self._planned_last_rh_rhythm = "idle"
-        self._planned_last_single_finger = {"LH": None, "RH": None}
-        self._planned_consecutive_f1 = {"LH": 0, "RH": 0}
         self._step_id = 0
         self._event_index = 0
 
@@ -472,6 +537,8 @@ class PianoDecisionEngine:
             self._live_rh_free_fingers = 5
             self._live_lh_technique = "idle"
             self._live_rh_technique = "idle"
+            self._live_superposition_score = 0.0
+            self._live_composition_beats_count = 0
             self._live_last_decision = None
             self._live_error_message = None
 
@@ -550,6 +617,8 @@ class PianoDecisionEngine:
                 prebuffer_target=self._effective_prebuffer_target,
                 lh_technique=self._live_lh_technique,
                 rh_technique=self._live_rh_technique,
+                superposition_score=self._live_superposition_score,
+                composition_beats_count=self._live_composition_beats_count,
             )
 
     def _emit_state(self) -> PianoStateSnapshot:
@@ -585,6 +654,126 @@ class PianoDecisionEngine:
             self._setup_synced = True
         with self._queue_cond:
             self._queue_cond.notify_all()
+
+    @staticmethod
+    def _format_slot_events_summary(
+        beat_num: int,
+        slot_indices: list[int],
+        planned_by_slot: dict[int, list[dict[str, Any]]],
+    ) -> list[str]:
+        events: list[str] = []
+        for s in slot_indices:
+            slot_label = f"{beat_num}{_SUBDIVISION_NAMES[s]}"
+            slot_notes = planned_by_slot.get(s, [])
+            if not slot_notes:
+                continue
+            parts: list[str] = []
+            for hand in ("LH", "RH"):
+                hand_notes = [n for n in slot_notes if n["hand"] == hand]
+                if not hand_notes:
+                    continue
+                tokens = []
+                for n in hand_notes:
+                    dur_val = float(n.get("duration_beats", 0.25))
+                    dur_name = _DURATION_NAME_BY_BEATS.get(dur_val, f"{dur_val:g}b")
+                    tokens.append(f"{n['note_name']}/f{n['finger']}:{dur_name}")
+                parts.append(f"{hand}({','.join(tokens)})")
+            if parts:
+                events.append(f"{slot_label}: {' '.join(parts)}")
+        if not events:
+            events.append(f"{beat_num}: hold_or_rest")
+        return events
+
+    def _append_composition_history_beat(
+        self,
+        measure: int,
+        beat_num: int,
+        slot_indices: list[int],
+        planned_by_slot: dict[int, list[dict[str, Any]]],
+        lh_rhythm: str,
+        rh_rhythm: str,
+    ) -> dict[str, Any]:
+        events = self._format_slot_events_summary(beat_num, slot_indices, planned_by_slot)
+        summary = (
+            f"M{measure}B{beat_num} [LH:{lh_rhythm}, RH:{rh_rhythm}]: "
+            + "; ".join(events)
+        )
+        entry: dict[str, Any] = {
+            "measure": measure,
+            "beat": beat_num,
+            "lh_rhythm": lh_rhythm,
+            "rh_rhythm": rh_rhythm,
+            "events": events,
+            "summary": summary,
+        }
+        self._planned_composition_history.append(entry)
+        return entry
+
+    def _get_capped_composition_context(self) -> dict[str, Any]:
+        max_beats = max(4, int(self._composition_context_max_beats))
+        max_chars = max(512, int(self._composition_context_max_chars))
+
+        history = list(self._planned_composition_history)
+        total_beats = len(history)
+        truncated = False
+
+        if total_beats > max_beats:
+            anchor_count = 4 if max_beats > 4 else 2
+            recent_count = max_beats - anchor_count
+            selected = history[:anchor_count] + history[-recent_count:]
+            truncated = True
+        else:
+            selected = history
+
+        def _build_payload(
+            items: list[dict[str, Any]], is_trunc: bool
+        ) -> dict[str, Any]:
+            return {
+                "total_beats_recorded": total_beats,
+                "included_beats_count": len(items),
+                "truncated": is_trunc,
+                "max_beats": max_beats,
+                "max_chars": max_chars,
+                "beats": [
+                    {
+                        "measure": b["measure"],
+                        "beat": b["beat"],
+                        "lh_rhythm": b["lh_rhythm"],
+                        "rh_rhythm": b["rh_rhythm"],
+                        "events": list(b["events"]),
+                    }
+                    for b in items
+                ],
+                "timeline": " | ".join(
+                    b.get(
+                        "summary",
+                        f"M{b['measure']}B{b['beat']} [LH:{b['lh_rhythm']}, RH:{b['rh_rhythm']}]: "
+                        + "; ".join(b.get("events", [])),
+                    )
+                    for b in items
+                ),
+            }
+
+        payload = _build_payload(selected, truncated)
+        anchor_keep = min(4 if max_beats > 4 else 2, len(selected))
+        while len(json.dumps(payload)) > max_chars and len(selected) > 1:
+            truncated = True
+            if len(selected) > anchor_keep + 1:
+                selected.pop(anchor_keep)
+            else:
+                selected.pop(0)
+                anchor_keep = max(0, anchor_keep - 1)
+            payload = _build_payload(selected, truncated)
+
+        if len(json.dumps(payload)) > max_chars:
+            payload["truncated"] = True
+            payload["beats"] = []
+            payload["included_beats_count"] = 0
+            overhead = len(json.dumps({**payload, "timeline": ""}))
+            avail = max(0, max_chars - overhead - 4)
+            payload["timeline"] = payload["timeline"][:avail]
+
+        return payload
 
     def _planned_state_context(self) -> dict[str, Any]:
         sub_idx, sub_label = format_beat_subdivision(self._planned_beat)
@@ -624,6 +813,7 @@ class PianoDecisionEngine:
             },
             "recent_notes": list(self._planned_recent_notes[-6:]),
             "navigation_direction": self._planned_navigation,
+            "composition_so_far": self._get_capped_composition_context(),
         }
 
     def _state_context(self) -> dict[str, Any]:
@@ -634,11 +824,15 @@ class PianoDecisionEngine:
         stage: str,
         questions: list[DecisionQuestion],
         detail_fn: Callable[[str, DecisionAnswer | None], str] | None = None,
+        state_override: dict[str, Any] | None = None,
     ) -> dict[str, DecisionAnswer]:
         self._check_stopped()
+        state_payload = (
+            state_override if state_override is not None else self._state_context()
+        )
         try:
             response = self._client.decide(
-                self._state_context(),
+                state_payload,
                 questions,
                 cancel_event=self._stop_event,
             )
@@ -787,6 +981,8 @@ class PianoDecisionEngine:
                     next_measure=self._planned_measure,
                     next_beat=self._planned_beat,
                     is_ending=True,
+                    superposition_score=self._planned_superposition_score,
+                    composition_beats_count=len(self._planned_composition_history),
                 )
             )
         except _StoppedSignal:
@@ -815,85 +1011,78 @@ class PianoDecisionEngine:
             DecisionQuestion(
                 key="key_signature",
                 qtype="choice",
-                instructions="Sub-Flow A: Choose the key signature for this piano piece.",
-                criteria={
-                    "C major": "No sharps or flats",
-                    "G major": "1 sharp (F#)",
-                    "F major": "1 flat (Bb)",
-                    "D minor": "1 flat (Bb), minor tonality",
-                    "A minor": "No sharps/flats, minor tonality",
-                    "Eb major": "3 flats (Bb, Eb, Ab)",
-                },
+                instructions="What key should this musical composition use?",
+                criteria=dict(_KEY_SIGNATURE_CRITERIA),
             ),
             DecisionQuestion(
                 key="time_signature",
                 qtype="choice",
-                instructions="Sub-Flow A: Choose the time signature / meter.",
+                instructions="What time signature should this musical composition use?",
                 criteria={
-                    "4/4": "Common time (4 quarter beats per bar)",
-                    "3/4": "Waltz time (3 quarter beats per bar)",
-                    "6/8": "Compound duple (6 eighth subdivisions)",
-                    "2/4": "March time (2 quarter beats per bar)",
+                    "4/4": "4/4 time",
+                    "3/4": "3/4 time",
+                    "6/8": "6/8 time",
+                    "2/4": "2/4 time",
                 },
             ),
             DecisionQuestion(
                 key="tempo_bpm",
                 qtype="choice",
-                instructions="Sub-Flow A: Choose the starting tempo in BPM.",
+                instructions="What tempo in BPM should this musical composition use?",
                 criteria={
-                    "72": "Adagio (72 BPM)",
-                    "96": "Andante (96 BPM)",
-                    "108": "Moderato (108 BPM)",
-                    "124": "Allegro (124 BPM)",
+                    "72": "72 BPM",
+                    "96": "96 BPM",
+                    "108": "108 BPM",
+                    "124": "124 BPM",
                 },
             ),
             DecisionQuestion(
                 key="musical_style",
                 qtype="choice",
-                instructions="Sub-Flow A: Choose the musical style and accompaniment character.",
+                instructions="What musical style should this musical composition use?",
                 criteria={
-                    "classical_lyrical": "Balanced melody and classical harmony",
-                    "romantic_expressive": "Warm arpeggios and expressive pedaling",
-                    "jazz_voicing": "Extended harmonic voicings",
-                    "minimalist_pulse": "Steady rhythmic pulse and motifs",
+                    "classical_lyrical": "Classical lyrical",
+                    "romantic_expressive": "Romantic expressive",
+                    "jazz_voicing": "Jazz voicing",
+                    "minimalist_pulse": "Minimalist pulse",
                 },
             ),
             DecisionQuestion(
                 key="rh_clef",
                 qtype="choice",
-                instructions="Sub-Flow A: Choose the Right Hand clef and register.",
+                instructions="What clef should the right hand use?",
                 criteria={
-                    "Treble": "Treble clef (G clef, C4–C6)",
-                    "Bass": "Bass clef (F clef, C2–C4)",
+                    "Treble": "Treble clef (C4-C6)",
+                    "Bass": "Bass clef (C2-C4)",
                 },
             ),
             DecisionQuestion(
                 key="lh_clef",
                 qtype="choice",
-                instructions="Sub-Flow A: Choose the Left Hand clef and register.",
+                instructions="What clef should the left hand use?",
                 criteria={
-                    "Bass": "Bass clef (F clef, C2–C4)",
-                    "Treble": "Treble clef (G clef, C4–C6)",
+                    "Bass": "Bass clef (C2-C4)",
+                    "Treble": "Treble clef (C4-C6)",
                 },
             ),
             DecisionQuestion(
                 key="pickup_measure",
                 qtype="choice",
-                instructions="Sub-Flow A: Start squarely on beat 1 or with a pickup anacrusis?",
+                instructions="Should this musical composition start on beat 1 or a pickup measure?",
                 criteria={
-                    "beat_1": "Start squarely on Measure 1, Beat 1",
-                    "pickup_anacrusis": "Start on a pickup measure (anacrusis) leading into Measure 1",
+                    "beat_1": "Start on beat 1",
+                    "pickup_anacrusis": "Start on a pickup measure",
                 },
             ),
             DecisionQuestion(
                 key="opening_dynamic",
                 qtype="choice",
-                instructions="Sub-Flow A: Choose the opening dynamic marking.",
+                instructions="What opening dynamic should this musical composition use?",
                 criteria={
-                    "p": "Piano (soft)",
-                    "mp": "Mezzo-piano (moderately soft)",
-                    "mf": "Mezzo-forte (moderately loud)",
-                    "f": "Forte (loud)",
+                    "p": "Piano (p)",
+                    "mp": "Mezzo-piano (mp)",
+                    "mf": "Mezzo-forte (mf)",
+                    "f": "Forte (f)",
                 },
             ),
         ]
@@ -943,11 +1132,9 @@ class PianoDecisionEngine:
     @staticmethod
     def _valid_multi_finger_style_criteria() -> dict[str, str]:
         return {
-            "chord_block": "Simultaneous block chord (all chosen fingers strike together)",
-            "chord_roll": "Staggered arpeggiated roll (bottom-to-top sweep)",
-            "independent_fingers": (
-                "Independent polyphony (anchor finger holds while others move)"
-            ),
+            "chord_block": "Play fingers simultaneously as a block chord",
+            "chord_roll": "Play fingers as a staggered roll or arpeggio",
+            "independent_fingers": "Play fingers with independent durations",
         }
 
     @staticmethod
@@ -991,7 +1178,7 @@ class PianoDecisionEngine:
             f_triad = (free_fingers[0], free_fingers[len(free_fingers) // 2], free_fingers[-1])
             triad_key = "_".join(f"f{f}" for f in f_triad)
             multi_items.insert(
-                0, (triad_key, f"Three-finger voicing ({'-'.join(map(str, f_triad))})")
+                0, (triad_key, f"Three fingers ({'-'.join(map(str, f_triad))})")
             )
 
         if len(free_fingers) >= 2 and not any(
@@ -1000,7 +1187,7 @@ class PianoDecisionEngine:
             f_dyad = (free_fingers[0], free_fingers[-1])
             dyad_key = "_".join(f"f{f}" for f in f_dyad)
             multi_items.append(
-                (dyad_key, f"Two-finger interval ({'-'.join(map(str, f_dyad))})")
+                (dyad_key, f"Two fingers ({'-'.join(map(str, f_dyad))})")
             )
 
         criteria: dict[str, str] = {}
@@ -1131,7 +1318,6 @@ class PianoDecisionEngine:
         if raw_finger_choice in ("hold_or_rest", "all_held", "none") or not free_fingers:
             return []
 
-        probs = finger_ans.probabilities if finger_ans is not None else {}
         free_set = set(free_fingers)
         parsed = self._parse_finger_combo(raw_finger_choice)
         if not parsed or not set(parsed).issubset(free_set):
@@ -1139,34 +1325,6 @@ class PianoDecisionEngine:
             parsed = self._parse_finger_combo(fallback_key)
             if not parsed:
                 return []
-
-        if len(parsed) == 1:
-            chosen_key = f"f{parsed[0]}"
-            single_keys = [
-                k for k in finger_criteria if len(self._parse_finger_combo(k)) == 1
-            ]
-            # Vary away from repeating thumb f1 constantly when alternatives are close or repeated.
-            if chosen_key == "f1":
-                alt_keys = [k for k in single_keys if k != "f1"]
-                if alt_keys:
-                    p_f1 = probs.get("f1", 0.0)
-                    best_alt = max(alt_keys, key=lambda k: probs.get(k, 0.0))
-                    p_alt = probs.get(best_alt, 0.0)
-                    if (
-                        self._planned_last_single_finger[hand] == 1
-                        and p_alt > 0.0
-                        and p_alt >= (p_f1 - 0.15)
-                    ):
-                        chosen_key = best_alt
-                    elif self._planned_consecutive_f1[hand] >= 2:
-                        if p_alt > 0.0:
-                            chosen_key = best_alt
-                        else:
-                            preferred_alts = [
-                                f"f{f}" for f in (3, 2, 4, 5) if f"f{f}" in alt_keys
-                            ]
-                            chosen_key = preferred_alts[0] if preferred_alts else alt_keys[0]
-            parsed = self._parse_finger_combo(chosen_key)
 
         order_rank = {f: idx for idx, f in enumerate(_HAND_FINGER_ORDER[hand])}
         return sorted(parsed, key=lambda f: order_rank.get(f, 99))
@@ -1184,12 +1342,11 @@ class PianoDecisionEngine:
     ) -> tuple[int, bool]:
         start_sub, _ = format_beat_subdivision(self._planned_beat)
         beat_num = max(0, int(round(self._planned_beat - (start_sub * _SIXTEENTH_STEP_BEATS))))
+        beat_measure = self._planned_measure
         slot_indices = list(range(start_sub, 4))
 
         free_lh_initial = self._planned_free_finger_list("LH")
         free_rh_initial = self._planned_free_finger_list("RH")
-        lh_free_str = ",".join(f"f{f}" for f in free_lh_initial) if free_lh_initial else "none"
-        rh_free_str = ",".join(f"f{f}" for f in free_rh_initial) if free_rh_initial else "none"
 
         allow_silent_beat = self._event_index > 0 and not self._planned_last_was_rest
         lh_rhythm_criteria = self._valid_rhythm_pattern_criteria(
@@ -1203,87 +1360,62 @@ class PianoDecisionEngine:
         style_criteria = self._valid_multi_finger_style_criteria()
 
         sustain_criteria = {
-            "up": "Sustain pedal up (dry, clean finger release)",
-            "down": "Sustain pedal down (full damper resonance)",
-            "re_pedal": "Re-pedal (briefly lift to clear harmony, then press)",
+            "up": "Sustain pedal up",
+            "down": "Sustain pedal down",
+            "re_pedal": "Re-pedal (lift and press sustain pedal)",
         }
         soft_criteria = {
-            "up": "Soft pedal up (normal tone)",
-            "down": "Soft pedal down (una corda muted tone)",
+            "up": "Soft pedal up",
+            "down": "Soft pedal down",
         }
 
         call1_questions = [
             DecisionQuestion(
                 key="lh_rhythm_pattern",
                 qtype="choice",
-                instructions=(
-                    f"16th Beat Grid (M{self._planned_measure} B{beat_num}): Choose LH rhythm pattern "
-                    f"(prev LH rhythm: {self._planned_last_lh_rhythm}; style: {self._planned_musical_style}). "
-                    "Contrast sustained bass/chords (quarter_on_1 / two_eighths) with moving off-beats or arpeggios."
-                ),
+                instructions="What rhythm pattern should the left hand play on this beat?",
                 criteria=lh_rhythm_criteria,
             ),
             DecisionQuestion(
                 key="rh_rhythm_pattern",
                 qtype="choice",
-                instructions=(
-                    f"16th Beat Grid (M{self._planned_measure} B{beat_num}): Choose RH rhythm pattern "
-                    f"(prev RH rhythm: {self._planned_last_rh_rhythm}; style: {self._planned_musical_style}). "
-                    "Create genuine 16th-note rhythmic variety (two_eighths, dotted_eighth_sixteenth, "
-                    "eighth_two_sixteenths, four_sixteenths, or syncopated_offbeat)."
-                ),
+                instructions="What rhythm pattern should the right hand play on this beat?",
                 criteria=rh_rhythm_criteria,
             ),
             DecisionQuestion(
                 key="lh_fingers",
                 qtype="choice",
-                instructions=(
-                    f"SEED (Primary Fingering): Choose which FREE LH ({self._planned_lh_clef} clef) "
-                    f"finger grip plays on M{self._planned_measure} B{beat_num} "
-                    f"(available: {lh_free_str}; prev: {self._planned_last_lh_action}). "
-                    "Prefer rich multi-finger piano chords/voicings when free fingers allow."
-                ),
+                instructions="Which free left-hand fingers should play?",
                 criteria=lh_finger_criteria,
             ),
             DecisionQuestion(
                 key="rh_fingers",
                 qtype="choice",
-                instructions=(
-                    f"SEED (Primary Fingering): Choose which FREE RH ({self._planned_rh_clef} clef) "
-                    f"finger grip plays on M{self._planned_measure} B{beat_num} "
-                    f"(available: {rh_free_str}; prev: {self._planned_last_rh_action}). "
-                    "Prefer rich multi-finger piano chords/rolls/polyphony alongside melody."
-                ),
+                instructions="Which free right-hand fingers should play?",
                 criteria=rh_finger_criteria,
             ),
             DecisionQuestion(
                 key="lh_action",
                 qtype="choice",
-                instructions=(
-                    "Sub-Flow B (LH Multi-Finger Style): If LH plays 2+ fingers, how should they execute "
-                    "(simultaneous chord_block, arpeggiated chord_roll, or anchor+moving independent_fingers)?"
-                ),
+                instructions="How should the left hand play multiple fingers?",
                 criteria=style_criteria,
             ),
             DecisionQuestion(
                 key="rh_action",
                 qtype="choice",
-                instructions=(
-                    "Sub-Flow B (RH Multi-Finger Style): If RH plays 2+ fingers, how should they execute "
-                    "(simultaneous chord_block, arpeggiated chord_roll, or anchor+moving independent_fingers)?"
-                ),
+                instructions="How should the right hand play multiple fingers?",
                 criteria=style_criteria,
             ),
             DecisionQuestion(
                 key="sustain_pedal",
                 qtype="choice",
-                instructions="Sub-Flow D1: Right foot damper (sustain) pedal for this beat?",
+                instructions="What should the right foot do with the sustain pedal?",
                 criteria=sustain_criteria,
             ),
             DecisionQuestion(
                 key="soft_pedal",
                 qtype="choice",
-                instructions="Sub-Flow D1: Left foot soft (una corda) pedal for this beat?",
+                instructions="What should the left foot do with the soft pedal?",
                 criteria=soft_criteria,
             ),
         ]
@@ -1368,19 +1500,10 @@ class PianoDecisionEngine:
             "RH", rh_pattern, chosen_rh_grip, rh_style, slot_indices
         )
 
-        for hand, grip in (("LH", chosen_lh_grip), ("RH", chosen_rh_grip)):
-            if len(grip) == 1:
-                f = grip[0]
-                self._planned_consecutive_f1[hand] = (
-                    self._planned_consecutive_f1[hand] + 1 if f == 1 else 0
-                )
-                self._planned_last_single_finger[hand] = f
-            elif len(grip) >= 2:
-                self._planned_consecutive_f1[hand] = 0
-                self._planned_last_single_finger[hand] = None
-
-        self._planned_last_lh_rhythm = lh_pattern if chosen_lh_grip else "hold_or_rest"
-        self._planned_last_rh_rhythm = rh_pattern if chosen_rh_grip else "hold_or_rest"
+        lh_rhythm_used = lh_pattern if chosen_lh_grip else "hold_or_rest"
+        rh_rhythm_used = rh_pattern if chosen_rh_grip else "hold_or_rest"
+        self._planned_last_lh_rhythm = lh_rhythm_used
+        self._planned_last_rh_rhythm = rh_rhythm_used
 
         any_active = any(
             chosen_lh_by_slot[s] or chosen_rh_by_slot[s] for s in slot_indices
@@ -1392,7 +1515,7 @@ class PianoDecisionEngine:
                 max_steps=max_steps,
             )
 
-        planned_by_slot, c2_ans = self._ask_beat_16th_pitches_and_next(
+        planned_by_slot, c2_ans, finger_plan = self._ask_beat_16th_pitches_and_next(
             slot_indices=slot_indices,
             chosen_lh_by_slot=chosen_lh_by_slot,
             chosen_rh_by_slot=chosen_rh_by_slot,
@@ -1404,6 +1527,25 @@ class PianoDecisionEngine:
             rh_anchor_sf=rh_anchor_sf,
         )
 
+        planned_by_slot, lh_style, rh_style, sp_score = (
+            self._evaluate_superposition_candidates(
+                slot_indices=slot_indices,
+                start_sub=start_sub,
+                beat_num=beat_num,
+                lh_rhythm=lh_rhythm_used,
+                rh_rhythm=rh_rhythm_used,
+                lh_style=lh_style,
+                rh_style=rh_style,
+                lh_anchor_sf=lh_anchor_sf,
+                rh_anchor_sf=rh_anchor_sf,
+                finger_plan=finger_plan,
+                primary_planned_by_slot=planned_by_slot,
+                c1_ans=c1_ans,
+                c2_ans=c2_ans,
+            )
+        )
+        self._planned_superposition_score = sp_score
+
         done_ans = c2_ans.get("is_song_done")
         noul_val = (
             float(done_ans.noul)
@@ -1414,6 +1556,8 @@ class PianoDecisionEngine:
             c2_ans, "navigation_direction", _NAV_CRITERIA, "next_beat"
         )
 
+        committed_by_slot: dict[int, list[dict[str, Any]]] = {s: [] for s in slot_indices}
+        beat_events: list[ScheduledEvent] = []
         events_emitted = 0
         for s in slot_indices:
             if max_steps is not None and (steps_done + events_emitted) >= max_steps:
@@ -1433,6 +1577,8 @@ class PianoDecisionEngine:
             else:
                 lh_span_rolled = False
                 rh_span_rolled = False
+
+            committed_by_slot[s] = [dict(item) for item in slot_notes]
 
             lh_final_count = sum(1 for n in slot_notes if n["hand"] == "LH")
             rh_final_count = sum(1 for n in slot_notes if n["hand"] == "RH")
@@ -1523,9 +1669,24 @@ class PianoDecisionEngine:
                 lh_technique=lh_technique,
                 rh_technique=rh_technique,
                 roll_frames=roll_frames,
+                superposition_score=self._planned_superposition_score,
             )
-            self._enqueue_event(event)
+            beat_events.append(event)
             events_emitted += 1
+
+        if beat_events:
+            self._append_composition_history_beat(
+                measure=beat_measure,
+                beat_num=beat_num,
+                slot_indices=slot_indices,
+                planned_by_slot=committed_by_slot,
+                lh_rhythm=lh_rhythm_used,
+                rh_rhythm=rh_rhythm_used,
+            )
+            beats_count = len(self._planned_composition_history)
+            for ev in beat_events:
+                ev.composition_beats_count = beats_count
+                self._enqueue_event(ev)
 
         self._planned_last_was_rest = False
         should_finish = (
@@ -1533,36 +1694,304 @@ class PianoDecisionEngine:
         ) or (noul_val >= 0.9)
         return events_emitted, should_finish
 
+    def _evaluate_superposition_candidates(
+        self,
+        slot_indices: list[int],
+        start_sub: int,
+        beat_num: int,
+        lh_rhythm: str,
+        rh_rhythm: str,
+        lh_style: str,
+        rh_style: str,
+        lh_anchor_sf: tuple[int, int] | None,
+        rh_anchor_sf: tuple[int, int] | None,
+        finger_plan: list[tuple[int, str, int, int, int, str, bool]],
+        primary_planned_by_slot: dict[int, list[dict[str, Any]]],
+        c1_ans: dict[str, DecisionAnswer],
+        c2_ans: dict[str, DecisionAnswer],
+    ) -> tuple[dict[int, list[dict[str, Any]]], str, str, float]:
+        k = max(1, min(5, int(self._superposition_candidates)))
+        style_criteria = self._valid_multi_finger_style_criteria()
+
+        def _ranked_options(
+            ans: DecisionAnswer | None,
+            valid_map: dict[str, Any],
+            primary_key: str,
+        ) -> list[str]:
+            probs = ans.probabilities if ans is not None else {}
+            others = [
+                opt
+                for opt in valid_map
+                if opt != primary_key and probs.get(opt, 0.0) > 0.0
+            ]
+            others.sort(key=lambda opt: probs.get(opt, 0.0), reverse=True)
+            return [primary_key] + others
+
+        ranked_lh_styles = _ranked_options(
+            c1_ans.get("lh_action"), style_criteria, lh_style
+        )
+        ranked_rh_styles = _ranked_options(
+            c1_ans.get("rh_action"), style_criteria, rh_style
+        )
+
+        any_lh = any(hand == "LH" for _s, hand, *_rest in finger_plan)
+        any_rh = any(hand == "RH" for _s, hand, *_rest in finger_plan)
+        artic_by_hand: dict[str, str] = {}
+        vel_by_hand: dict[str, int] = {}
+        for hand, active_flag in (("LH", any_lh), ("RH", any_rh)):
+            if not active_flag:
+                continue
+            h_low = hand.lower()
+            artic_by_hand[hand] = self._pick_choice(
+                c2_ans, f"{h_low}_articulation", _ARTICULATION_CRITERIA, "legato"
+            )
+            dyn_key = self._pick_choice(
+                c2_ans,
+                f"{h_low}_dynamic",
+                _DYNAMIC_VELOCITY,
+                self._planned_opening_dynamic,
+            )
+            vel_by_hand[hand] = _DYNAMIC_VELOCITY[dyn_key]
+
+        candidates: list[dict[str, Any]] = []
+        for cand_idx in range(1, k + 1):
+            rank_idx = cand_idx - 1
+            cand_key = f"candidate_{cand_idx}"
+
+            if rank_idx == 0:
+                cand_by_slot: dict[int, list[dict[str, Any]]] = {
+                    s: [dict(item) for item in primary_planned_by_slot.get(s, [])]
+                    for s in slot_indices
+                }
+                lh_style_i = lh_style
+                rh_style_i = rh_style
+            else:
+                lh_style_i = ranked_lh_styles[
+                    min(rank_idx, len(ranked_lh_styles) - 1)
+                ]
+                rh_style_i = ranked_rh_styles[
+                    min(rank_idx, len(ranked_rh_styles) - 1)
+                ]
+                cand_by_slot = {s: [] for s in slot_indices}
+                used_in_slot_i: dict[int, set[int]] = {
+                    s: {
+                        n.midi
+                        for n in self._planned_active_notes
+                        if not n.sustained_by_pedal
+                        and n.remaining_beats
+                        > ((s - start_sub) * _SIXTEENTH_STEP_BEATS + 1e-6)
+                    }
+                    for s in slot_indices
+                }
+
+                for s, hand, finger, pos, _total, _action, _is_anchor in finger_plan:
+                    h_low = hand.lower()
+                    prefix = f"s{s}_{h_low}_f{finger}"
+                    pitch_criteria = self._pitch_criteria_for_hand(hand)
+                    primary_pitch = self._pick_choice(
+                        c2_ans, f"{prefix}_pitch", pitch_criteria
+                    )
+                    ranked_pitches = _ranked_options(
+                        c2_ans.get(f"{prefix}_pitch"),
+                        pitch_criteria,
+                        primary_pitch,
+                    )
+                    if rank_idx < len(ranked_pitches):
+                        pitch_name = ranked_pitches[rank_idx]
+                        midi = note_name_to_midi(pitch_name)
+                    else:
+                        base_midi = note_name_to_midi(primary_pitch)
+                        exclude = {
+                            note_name_to_midi(p) for p in ranked_pitches
+                        } | used_in_slot_i[s]
+                        midi = self._pick_harmonious_fallback(
+                            base_midi,
+                            pitch_criteria,
+                            exclude,
+                            prefer_up=(rank_idx % 2 == 1),
+                        )
+
+                    if midi in used_in_slot_i[s]:
+                        midi = self._pick_harmonious_fallback(
+                            midi,
+                            pitch_criteria,
+                            used_in_slot_i[s],
+                            prefer_up=(pos > 0),
+                        )
+                    used_in_slot_i[s].add(midi)
+
+                    primary_dur = self._pick_choice(
+                        c2_ans, f"{prefix}_duration", _DURATION_BEATS, "quarter"
+                    )
+                    ranked_durs = _ranked_options(
+                        c2_ans.get(f"{prefix}_duration"),
+                        _DURATION_BEATS,
+                        primary_dur,
+                    )
+                    dur_key = ranked_durs[min(rank_idx, len(ranked_durs) - 1)]
+
+                    cand_by_slot[s].append(
+                        {
+                            "midi": midi,
+                            "note_name": midi_to_note_name(midi),
+                            "hand": hand,
+                            "finger": finger,
+                            "duration_beats": _DURATION_BEATS[dur_key],
+                            "velocity": vel_by_hand[hand],
+                            "articulation": artic_by_hand[hand],
+                        }
+                    )
+
+                self._apply_independent_duration_differentiation(
+                    slot_indices=slot_indices,
+                    planned_by_slot=cand_by_slot,
+                    lh_action=lh_style_i,
+                    rh_action=rh_style_i,
+                    lh_anchor_sf=lh_anchor_sf,
+                    rh_anchor_sf=rh_anchor_sf,
+                )
+
+            events_i = self._format_slot_events_summary(
+                beat_num, slot_indices, cand_by_slot
+            )
+            summary_str_i = (
+                f"M{self._planned_measure}B{beat_num} "
+                f"[LH:{lh_rhythm}/{lh_style_i}, RH:{rh_rhythm}/{rh_style_i}]: "
+                + "; ".join(events_i)
+            )
+            summary_dict_i = {
+                "measure": self._planned_measure,
+                "beat": beat_num,
+                "lh_rhythm": lh_rhythm,
+                "rh_rhythm": rh_rhythm,
+                "lh_style": lh_style_i,
+                "rh_style": rh_style_i,
+                "events": events_i,
+                "summary": summary_str_i,
+            }
+            candidates.append(
+                {
+                    "key": cand_key,
+                    "index": cand_idx,
+                    "planned_by_slot": cand_by_slot,
+                    "lh_style": lh_style_i,
+                    "rh_style": rh_style_i,
+                    "events": events_i,
+                    "summary": summary_str_i,
+                    "summary_dict": summary_dict_i,
+                }
+            )
+
+        state_payload = self._planned_state_context()
+        state_payload["superposition_candidates"] = {
+            c["key"]: c["summary_dict"] for c in candidates
+        }
+
+        sp_questions: list[DecisionQuestion] = []
+        for i in range(1, k + 1):
+            sp_questions.append(
+                DecisionQuestion(
+                    key=f"candidate_{i}_good",
+                    qtype="noul",
+                    instructions=(
+                        f"Candidate {i}: Would this sound good and does it make sense "
+                        "for this composition?"
+                    ),
+                    criteria=dict(_SUPERPOSITION_GOOD_CRITERIA),
+                )
+            )
+        sp_questions.append(
+            DecisionQuestion(
+                key="superposition_choice",
+                qtype="choice",
+                instructions=(
+                    "Which candidate continuation sounds best and makes the most sense "
+                    "for this composition?"
+                ),
+                criteria={c["key"]: c["summary"] for c in candidates},
+            )
+        )
+
+        sp_answers = self._ask(
+            "Super-Positioning",
+            sp_questions,
+            state_override=state_payload,
+        )
+
+        valid_cand_keys = [c["key"] for c in candidates]
+        preferred_choice = self._pick_choice(
+            sp_answers, "superposition_choice", valid_cand_keys, "candidate_1"
+        )
+        choice_ans = sp_answers.get("superposition_choice")
+
+        noul_scores: dict[int, float] = {}
+        for i in range(1, k + 1):
+            cand_key = f"candidate_{i}"
+            ans_good = sp_answers.get(f"candidate_{i}_good")
+            if ans_good is not None and not ans_good.refusal and ans_good.noul is not None:
+                noul_scores[i] = max(0.0, min(1.0, float(ans_good.noul)))
+            elif choice_ans is not None and not choice_ans.refusal:
+                if cand_key in choice_ans.probabilities:
+                    noul_scores[i] = max(
+                        0.0, min(1.0, float(choice_ans.probabilities[cand_key]))
+                    )
+                elif choice_ans.choice == cand_key:
+                    noul_scores[i] = max(
+                        0.5, min(1.0, float(choice_ans.confidence or 0.85))
+                    )
+                else:
+                    noul_scores[i] = 0.5 if i == 1 else 0.0
+            else:
+                noul_scores[i] = 0.85 if i == 1 else 0.0
+
+        best_idx = max(
+            range(1, k + 1),
+            key=lambda i: (
+                round(noul_scores[i], 6),
+                1 if f"candidate_{i}" == preferred_choice else 0,
+                -i,
+            ),
+        )
+        winner = candidates[best_idx - 1]
+        winning_score = round(float(noul_scores[best_idx]), 4)
+        return (
+            winner["planned_by_slot"],
+            winner["lh_style"],
+            winner["rh_style"],
+            winning_score,
+        )
+
     def _plan_rest_beat(
         self,
         slot_indices: list[int],
         steps_done: int,
         max_steps: int | None,
     ) -> tuple[int, bool]:
+        start_sub, _ = format_beat_subdivision(self._planned_beat)
+        beat_num = max(0, int(round(self._planned_beat - (start_sub * _SIXTEENTH_STEP_BEATS))))
+        beat_measure = self._planned_measure
+
         rest_behavior_criteria = {
-            "hold_ringing": "Keep currently held fingers / sustain pedal ringing",
-            "damp_all": "Lift sustain pedal to damp sustained strings",
+            "hold_ringing": "Keep currently held fingers and sustain pedal ringing",
+            "damp_all": "Lift sustain pedal to damp sustained notes",
         }
         questions = [
             DecisionQuestion(
                 key="rest_behavior",
                 qtype="choice",
-                instructions="Sub-Flow B (Rest Beat): Hold ringing notes or damp pedal?",
+                instructions="How should held notes and the sustain pedal behave during this rest beat?",
                 criteria=rest_behavior_criteria,
             ),
             DecisionQuestion(
                 key="is_song_done",
                 qtype="noul",
-                instructions=(
-                    f"SEED: Is this song done? (Measure {self._planned_measure}/{self._max_measures}, "
-                    f"beat {self._planned_beat:.2f}; minimum 4 measures recommended unless cadencing)"
-                ),
+                instructions="Is this musical composition done?",
                 criteria=_DONE_CRITERIA,
             ),
             DecisionQuestion(
                 key="navigation_direction",
                 qtype="choice",
-                instructions="Sub-Flow E: What form/phrase direction next?",
+                instructions="What should happen next in this musical composition?",
                 criteria=_NAV_CRITERIA,
             ),
         ]
@@ -1578,6 +2007,7 @@ class PianoDecisionEngine:
         self._planned_last_lh_action = "hold_or_rest"
         self._planned_last_rh_action = "hold_or_rest"
 
+        beat_events: list[ScheduledEvent] = []
         events_emitted = 0
         for _s in slot_indices:
             if max_steps is not None and (steps_done + events_emitted) >= max_steps:
@@ -1629,9 +2059,24 @@ class PianoDecisionEngine:
                 lh_technique=lh_technique,
                 rh_technique=rh_technique,
                 roll_frames=[],
+                superposition_score=self._planned_superposition_score,
             )
-            self._enqueue_event(event)
+            beat_events.append(event)
             events_emitted += 1
+
+        if beat_events:
+            self._append_composition_history_beat(
+                measure=beat_measure,
+                beat_num=beat_num,
+                slot_indices=slot_indices,
+                planned_by_slot={s: [] for s in slot_indices},
+                lh_rhythm="hold_or_rest",
+                rh_rhythm="hold_or_rest",
+            )
+            beats_count = len(self._planned_composition_history)
+            for ev in beat_events:
+                ev.composition_beats_count = beats_count
+                self._enqueue_event(ev)
 
         self._planned_last_was_rest = True
         ans = answers.get("is_song_done")
@@ -1647,7 +2092,7 @@ class PianoDecisionEngine:
     @staticmethod
     def _anchor_finger_for_independent(hand: str, fingers: list[int]) -> int:
         if hand == "LH":
-            return fingers[0]  # lowest bass finger (e.g. f5)
+            return fingers[0]
         return 5 if 5 in fingers else fingers[0]
 
     def _resolve_slot_finger_conflicts(
@@ -1699,15 +2144,54 @@ class PianoDecisionEngine:
         return slot_notes
 
     @staticmethod
-    def _next_strike_gap_beats(
-        slot_idx: int,
+    def _human_finger_name(hand: str, finger: int) -> str:
+        hand_word = _HAND_NAMES.get(hand, hand.lower())
+        finger_word = _FINGER_NAMES.get(finger, f"finger {finger}")
+        return f"{hand_word} {finger_word}"
+
+    def _apply_independent_duration_differentiation(
+        self,
         slot_indices: list[int],
-        chosen_by_slot: dict[int, list[int]],
-    ) -> float | None:
-        for later_s in slot_indices:
-            if later_s > slot_idx and chosen_by_slot.get(later_s):
-                return (later_s - slot_idx) * _SIXTEENTH_STEP_BEATS
-        return None
+        planned_by_slot: dict[int, list[dict[str, Any]]],
+        lh_action: str,
+        rh_action: str,
+        lh_anchor_sf: tuple[int, int] | None,
+        rh_anchor_sf: tuple[int, int] | None,
+    ) -> None:
+        for hand, action, anchor_sf in (
+            ("LH", lh_action, lh_anchor_sf),
+            ("RH", rh_action, rh_anchor_sf),
+        ):
+            if action != "independent_fingers":
+                continue
+            if anchor_sf is not None:
+                beat_hand_items = [
+                    (s, item)
+                    for s in slot_indices
+                    for item in planned_by_slot[s]
+                    if item["hand"] == hand
+                ]
+                if (
+                    len(beat_hand_items) >= 2
+                    and len({item["duration_beats"] for _s, item in beat_hand_items}) == 1
+                ):
+                    for s, item in beat_hand_items:
+                        if (s, int(item["finger"])) == anchor_sf:
+                            item["duration_beats"] = max(2.0, item["duration_beats"])
+                        else:
+                            item["duration_beats"] = min(0.5, item["duration_beats"])
+                continue
+            for s in slot_indices:
+                hand_items = [item for item in planned_by_slot[s] if item["hand"] == hand]
+                if len(hand_items) >= 2 and len({item["duration_beats"] for item in hand_items}) == 1:
+                    anchor_f = self._anchor_finger_for_independent(
+                        hand, [int(item["finger"]) for item in hand_items]
+                    )
+                    for item in hand_items:
+                        if int(item["finger"]) == anchor_f:
+                            item["duration_beats"] = max(2.0, item["duration_beats"])
+                        else:
+                            item["duration_beats"] = min(0.5, item["duration_beats"])
 
     def _ask_beat_16th_pitches_and_next(
         self,
@@ -1720,17 +2204,18 @@ class PianoDecisionEngine:
         beat_num: int,
         lh_anchor_sf: tuple[int, int] | None = None,
         rh_anchor_sf: tuple[int, int] | None = None,
-    ) -> tuple[dict[int, list[dict[str, Any]]], dict[str, DecisionAnswer]]:
-        recent_str = (
-            ", ".join(self._planned_recent_notes[-4:])
-            if self._planned_recent_notes
-            else "start of piece"
-        )
-
+    ) -> tuple[
+        dict[int, list[dict[str, Any]]],
+        dict[str, DecisionAnswer],
+        list[tuple[int, str, int, int, int, str, bool]],
+    ]:
         # (slot_idx, hand, finger, pos, total, action, is_anchor)
         finger_plan: list[tuple[int, str, int, int, int, str, bool]] = []
         any_lh = False
         any_rh = False
+        lh_active_slots = [s for s in slot_indices if chosen_lh_by_slot.get(s)]
+        rh_active_slots = [s for s in slot_indices if chosen_rh_by_slot.get(s)]
+
         for s in slot_indices:
             lh_fingers = chosen_lh_by_slot.get(s, [])
             rh_fingers = chosen_rh_by_slot.get(s, [])
@@ -1766,56 +2251,27 @@ class PianoDecisionEngine:
                     )
 
         questions: list[DecisionQuestion] = []
-        for s, hand, finger, pos, total, action, is_anchor in finger_plan:
-            clef = self._planned_lh_clef if hand == "LH" else self._planned_rh_clef
+        for s, hand, finger, _pos, _total, _action, _is_anchor in finger_plan:
             pitch_criteria = self._pitch_criteria_for_hand(hand)
-            role_hint = self._finger_role_hint(hand, finger, pos, total, clef)
+            human_finger = self._human_finger_name(hand, finger)
             slot_label = f"{beat_num}{_SUBDIVISION_NAMES[s]}"
             h_low = hand.lower()
             prefix = f"s{s}_{h_low}_f{finger}"
 
-            chosen_map = chosen_lh_by_slot if hand == "LH" else chosen_rh_by_slot
-            gap_beats = self._next_strike_gap_beats(s, slot_indices, chosen_map)
-
-            has_anchor_for_hand = (
-                (hand == "LH" and (lh_anchor_sf is not None or (action == "independent_fingers" and total >= 2)))
-                or (hand == "RH" and (rh_anchor_sf is not None or (action == "independent_fingers" and total >= 2)))
-            )
-            if action == "independent_fingers" and has_anchor_for_hand:
-                if is_anchor:
-                    dur_instruction = (
-                        f"16th Slot {slot_label} Duration for {hand} f{finger} (ANCHOR finger): "
-                        "choose half or whole to hold while other fingers move."
-                    )
-                else:
-                    dur_instruction = (
-                        f"16th Slot {slot_label} Duration for {hand} f{finger} (MOVING finger): "
-                        "choose sixteenth, eighth, or dotted_eighth while anchor finger holds."
-                    )
+            active_slots_for_hand = lh_active_slots if hand == "LH" else rh_active_slots
+            if len(active_slots_for_hand) == 1 and s == 0:
+                pitch_instruction = f"What note should the {human_finger} play?"
+                dur_instruction = f"What duration should the {human_finger} hold?"
             else:
-                if gap_beats is not None:
-                    gap_hint = (
-                        f"Next {hand} strike in {gap_beats:.2f}b; match length cleanly "
-                        "(e.g. sixteenth=0.25b, eighth=0.5b, dotted_eighth=0.75b) or hold longer to overlap."
-                    )
-                else:
-                    gap_hint = (
-                        "Vary note lengths naturally (sixteenth, eighth, dotted_eighth, quarter, half, whole)."
-                    )
-                dur_instruction = (
-                    f"16th Slot {slot_label} Duration for {hand} f{finger}: {gap_hint}"
-                )
+                pitch_instruction = f"What note should the {human_finger} play on {slot_label}?"
+                dur_instruction = f"What duration should the {human_finger} hold on {slot_label}?"
 
             questions.extend(
                 [
                     DecisionQuestion(
                         key=f"{prefix}_pitch",
                         qtype="choice",
-                        instructions=(
-                            f"16th Slot {slot_label} Pitch: Choose {hand} f{finger} ({clef} clef, {role_hint}) "
-                            f"in {self._planned_key_signature} (M{self._planned_measure} {slot_label}; "
-                            f"recent: {recent_str}). Create melodic/harmonic progression across 1 -> 1e -> 1& -> 1a."
-                        ),
+                        instructions=pitch_instruction,
                         criteria=pitch_criteria,
                     ),
                     DecisionQuestion(
@@ -1833,16 +2289,13 @@ class PianoDecisionEngine:
                     DecisionQuestion(
                         key="lh_articulation",
                         qtype="choice",
-                        instructions=f"Sub-Flow C: Articulation for LH on beat {beat_num}?",
+                        instructions="What articulation should the left hand use?",
                         criteria=_ARTICULATION_CRITERIA,
                     ),
                     DecisionQuestion(
                         key="lh_dynamic",
                         qtype="choice",
-                        instructions=(
-                            f"Sub-Flow C: Dynamic level for LH on beat {beat_num} "
-                            f"(opening dynamic: {self._planned_opening_dynamic})?"
-                        ),
+                        instructions="What dynamic should the left hand use?",
                         criteria=_DYNAMIC_CRITERIA,
                     ),
                 ]
@@ -1853,16 +2306,13 @@ class PianoDecisionEngine:
                     DecisionQuestion(
                         key="rh_articulation",
                         qtype="choice",
-                        instructions=f"Sub-Flow C: Articulation for RH on beat {beat_num}?",
+                        instructions="What articulation should the right hand use?",
                         criteria=_ARTICULATION_CRITERIA,
                     ),
                     DecisionQuestion(
                         key="rh_dynamic",
                         qtype="choice",
-                        instructions=(
-                            f"Sub-Flow C: Dynamic level for RH on beat {beat_num} "
-                            f"(opening dynamic: {self._planned_opening_dynamic})?"
-                        ),
+                        instructions="What dynamic should the right hand use?",
                         criteria=_DYNAMIC_CRITERIA,
                     ),
                 ]
@@ -1873,17 +2323,13 @@ class PianoDecisionEngine:
                 DecisionQuestion(
                     key="is_song_done",
                     qtype="noul",
-                    instructions=(
-                        f"SEED: Is this song done after beat {beat_num}? "
-                        f"(Measure {self._planned_measure}/{self._max_measures}, "
-                        f"beat {beat_num}; minimum 4 measures recommended unless cadencing)"
-                    ),
+                    instructions="Is this musical composition done?",
                     criteria=_DONE_CRITERIA,
                 ),
                 DecisionQuestion(
                     key="navigation_direction",
                     qtype="choice",
-                    instructions="Sub-Flow E: What form/phrase direction next?",
+                    instructions="What should happen next in this musical composition?",
                     criteria=_NAV_CRITERIA,
                 ),
             ]
@@ -1946,43 +2392,16 @@ class PianoDecisionEngine:
                 }
             )
 
-        # Ensure independent_fingers differentiates anchor vs moving finger durations across the beat.
-        for hand, action, anchor_sf in (
-            ("LH", lh_action, lh_anchor_sf),
-            ("RH", rh_action, rh_anchor_sf),
-        ):
-            if action != "independent_fingers":
-                continue
-            if anchor_sf is not None:
-                beat_hand_items = [
-                    (s, item)
-                    for s in slot_indices
-                    for item in planned_by_slot[s]
-                    if item["hand"] == hand
-                ]
-                if (
-                    len(beat_hand_items) >= 2
-                    and len({item["duration_beats"] for _s, item in beat_hand_items}) == 1
-                ):
-                    for s, item in beat_hand_items:
-                        if (s, int(item["finger"])) == anchor_sf:
-                            item["duration_beats"] = max(2.0, item["duration_beats"])
-                        else:
-                            item["duration_beats"] = min(0.5, item["duration_beats"])
-                continue
-            for s in slot_indices:
-                hand_items = [item for item in planned_by_slot[s] if item["hand"] == hand]
-                if len(hand_items) >= 2 and len({item["duration_beats"] for item in hand_items}) == 1:
-                    anchor_f = self._anchor_finger_for_independent(
-                        hand, [int(item["finger"]) for item in hand_items]
-                    )
-                    for item in hand_items:
-                        if int(item["finger"]) == anchor_f:
-                            item["duration_beats"] = max(2.0, item["duration_beats"])
-                        else:
-                            item["duration_beats"] = min(0.5, item["duration_beats"])
+        self._apply_independent_duration_differentiation(
+            slot_indices=slot_indices,
+            planned_by_slot=planned_by_slot,
+            lh_action=lh_action,
+            rh_action=rh_action,
+            lh_anchor_sf=lh_anchor_sf,
+            rh_anchor_sf=rh_anchor_sf,
+        )
 
-        return planned_by_slot, answers
+        return planned_by_slot, answers, finger_plan
 
     @staticmethod
     def _align_pitches_anatomically(planned: list[dict[str, Any]]) -> None:
@@ -2001,53 +2420,6 @@ class PianoDecisionEngine:
             for item, (midi, note_name) in zip(hand_items, sorted_pitches):
                 item["midi"] = midi
                 item["note_name"] = note_name
-
-    @staticmethod
-    def _finger_role_hint(
-        hand: str, finger: int, pos: int, total: int, clef: str | None = None
-    ) -> str:
-        effective_clef = clef or ("Bass" if hand == "LH" else "Treble")
-        if hand == "LH":
-            if effective_clef == "Treble":
-                if total <= 1:
-                    return f"treble-clef LH f{finger} accompaniment (C4-C6)"
-                if pos == 0:
-                    return f"lower treble LH f{finger} accompaniment (C4-G4)"
-                return f"upper treble LH f{finger} accompaniment (A4-C6)"
-            finger_roles = {
-                5: "lowest bass root / foundation (C2-B2)",
-                4: "lower-middle bass voice (E2-D3)",
-                3: "middle bass fifth/third (G2-G3)",
-                2: "upper-inner tenor voice (C3-A3)",
-                1: "upper bass/tenor voice (C3-C4)",
-            }
-            if total <= 1:
-                return f"bass root / foundation (f{finger})"
-            return finger_roles.get(finger, f"LH bass f{finger} voice")
-
-        if effective_clef == "Bass":
-            if total <= 1:
-                return f"bass-clef RH f{finger} baritone melody (C2-C4)"
-            if pos == 0:
-                return f"lower bass-clef RH f{finger} harmony (C2-G2)"
-            return f"upper bass-clef RH f{finger} melody (A2-C4)"
-        if total <= 1:
-            return f"top melody line (f{finger})"
-        rh_roles = {
-            1: "RH thumb (1) lower harmony / pedal anchor (C4-B4)",
-            2: "RH index (2) lower-middle harmony/melody (D4-C5)",
-            3: "RH middle (3) inner chord/melody voice (E4-E5)",
-            4: "RH ring (4) upper-middle harmony/melody (F4-G5)",
-            5: "RH pinky (5) top soprano melody (G4-C6)",
-        }
-        return rh_roles.get(finger, f"RH f{finger} treble voice")
-
-    @staticmethod
-    def _voice_role_hint(
-        hand: str, pos: int, total: int, clef: str | None = None
-    ) -> str:
-        default_f = _HAND_FINGER_ORDER[hand][min(pos, 4)]
-        return PianoDecisionEngine._finger_role_hint(hand, default_f, pos, total, clef)
 
     @staticmethod
     def _pick_harmonious_fallback(
@@ -2108,23 +2480,20 @@ class PianoDecisionEngine:
             other_planned = sum(1 for n in planned if n["hand"] == other)
             other_free_after = self._planned_free_fingers(other) - other_planned
             hand_new_notes = [n for n in planned if n["hand"] == hand]
+            hand_word = _HAND_NAMES.get(hand, hand.lower())
 
             criteria: dict[str, str] = {
-                "roll": f"Roll / arpeggiate {hand} chord rapidly",
+                "roll": f"Roll the {hand_word}-hand chord",
             }
             if other_free_after >= 1 and hand_new_notes:
                 criteria["borrow_other_hand"] = (
-                    f"Redistribute innermost {hand} note to {other}"
+                    "Play the inner note with the other hand"
                 )
 
-            span_val = self._hand_span_semitones(hand, planned)
             q = DecisionQuestion(
                 key="hand_span_adaptation",
                 qtype="choice",
-                instructions=(
-                    f"Hand-Span Gate: {hand} span is {span_val} semitones (>12). "
-                    "Roll chord or borrow finger from other hand?"
-                ),
+                instructions=f"How should the {hand_word} hand play this wide chord?",
                 criteria=criteria,
             )
             answers = self._ask("Hand-Span Check", [q])
@@ -2368,6 +2737,15 @@ class PianoDecisionEngine:
                         continue
 
                 if event.is_ending:
+                    with self._live_lock:
+                        self._live_superposition_score = getattr(
+                            event, "superposition_score", self._live_superposition_score
+                        )
+                        self._live_composition_beats_count = getattr(
+                            event,
+                            "composition_beats_count",
+                            self._live_composition_beats_count,
+                        )
                     return self._emit_done_state()
 
                 with self._live_lock:
@@ -2387,6 +2765,14 @@ class PianoDecisionEngine:
                     self._live_subdivision_label = getattr(event, "subdivision_label", sub_label)
                     self._live_lh_technique = event.lh_technique
                     self._live_rh_technique = event.rh_technique
+                    self._live_superposition_score = getattr(
+                        event, "superposition_score", self._live_superposition_score
+                    )
+                    self._live_composition_beats_count = getattr(
+                        event,
+                        "composition_beats_count",
+                        self._live_composition_beats_count,
+                    )
                     initial_notes = (
                         event.roll_frames[0][1]
                         if event.roll_frames
