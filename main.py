@@ -177,7 +177,11 @@ def render_preview_png(output_path: Path | str, width: int = 1280, height: int =
     return out
 
 
-def run_headless(config_path: Optional[str], max_steps: int) -> int:
+def run_headless(
+    config_path: Optional[str],
+    max_steps: int,
+    export_abc_path: Optional[str] = None,
+) -> int:
     """Run the decision tree synchronously in headless terminal mode."""
     cfg = load_config(config_path)
     client = SystemOneDecisionClient(cfg)
@@ -257,6 +261,15 @@ def run_headless(config_path: Optional[str], max_steps: int) -> int:
     )
     final_snap = engine.run_sync(max_steps=max_steps)
     print(f"[Done] Final status={final_snap.status} measure={final_snap.measure}")
+    if hasattr(engine, "get_abc_score"):
+        abc_score = str(engine.get_abc_score() or "")
+        print(f"--- ABC Score ---\n{abc_score}")
+        if export_abc_path:
+            out_abc = Path(export_abc_path)
+            out_abc.parent.mkdir(parents=True, exist_ok=True)
+            text_out = abc_score if abc_score.endswith("\n") else f"{abc_score}\n"
+            out_abc.write_text(text_out, encoding="utf-8")
+            print(f"Exported ABC score to {out_abc}")
     return 1 if final_snap.status == "error" else 0
 
 
@@ -280,6 +293,12 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
         default=None,
         help="Render a sample 88-key piano state PNG to the given path and exit.",
     )
+    parser.add_argument(
+        "--export-abc",
+        type=str,
+        default=None,
+        help="Write the generated ABC 2.1 score to the given file path (used with --headless-steps).",
+    )
     return parser.parse_args(argv)
 
 
@@ -302,7 +321,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     if args.headless_steps is not None:
-        return run_headless(args.config, args.headless_steps)
+        return run_headless(args.config, args.headless_steps, export_abc_path=args.export_abc)
 
     try:
         from piano_demo.ui import PianoDemoApp

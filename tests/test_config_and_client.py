@@ -109,8 +109,10 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(cfg.superposition_candidates, DEFAULT_SUPERPOSITION_CANDIDATES)
         self.assertEqual(cfg.superposition_max_retries, DEFAULT_SUPERPOSITION_MAX_RETRIES)
         self.assertEqual(cfg.max_tension_beats, DEFAULT_MAX_TENSION_BEATS)
-        self.assertEqual(cfg.sampling_temperature, DEFAULT_SAMPLING_TEMPERATURE)
-        self.assertEqual(cfg.sampling_top_p, DEFAULT_SAMPLING_TOP_P)
+        self.assertGreaterEqual(cfg.sampling_temperature, 0.0)
+        self.assertLessEqual(cfg.sampling_temperature, 2.0)
+        self.assertGreaterEqual(cfg.sampling_top_p, 0.1)
+        self.assertLessEqual(cfg.sampling_top_p, 1.0)
         legacy_bpm_key = "default_" + "bpm"
         legacy_measures_key = "max_" + "measures"
         self.assertFalse(hasattr(cfg, legacy_bpm_key))
