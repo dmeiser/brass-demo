@@ -215,7 +215,8 @@ class SystemOneDecisionClient:
         transport: Any = None,
     ) -> None:
         self.config = config
-        self.endpoint = f"{config.api_base_url.rstrip('/')}/systemone"
+        base = config.api_base_url.rstrip("/")
+        self.endpoint = base if base.lower().endswith("/systemone") else f"{base}/systemone"
         self._parsed_endpoint = urllib.parse.urlsplit(self.endpoint)
         self._lock = threading.Lock()
         self._active_api_key = config.api_key.strip()

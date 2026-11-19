@@ -13,24 +13,25 @@ DEFAULT_MODEL = "opencode/jev-1.13-free"
 DEFAULT_API_BASE_URL = "https://opencode.ai/inference/systemone/v1"
 DEFAULT_TIMEOUT_SECONDS = 30.0
 DEFAULT_AUDIO_ENABLED = True
-DEFAULT_BPM = 100
-DEFAULT_MAX_MEASURES = 16
 DEFAULT_PREBUFFER_EVENTS = 8
 DEFAULT_QUEUE_MAXSIZE = 32
 DEFAULT_COMPOSITION_CONTEXT_MAX_BEATS = 64
 DEFAULT_COMPOSITION_CONTEXT_MAX_CHARS = 12000
 DEFAULT_SUPERPOSITION_CANDIDATES = 3
+DEFAULT_SUPERPOSITION_MAX_RETRIES = 2
+DEFAULT_MAX_TENSION_BEATS = 2
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG_PATH = REPO_ROOT / ".config"
 DEFAULT_AUTH_PATH = Path.home() / ".local" / "share" / "opencode" / "auth.json"
 
 
-def normalize_model_name(model: str) -> tuple[str, str]:
+def normalize_model_name(model: str, provider: str | None = None) -> tuple[str, str]:
     """Normalize a model identifier into `(canonical_model, api_model)`.
 
     Normalizes the typo prefix ``ooencode/`` to ``opencode/`` and strips the
-    provider prefix for the wire ``api_model`` field.
+    OpenCode provider prefix for the wire ``api_model`` field, while preserving
+    vendor-prefixed model IDs (such as ``typesafe/jev-1.14`` on OpenRouter).
     """
     if not isinstance(model, str):
         raise ValueError("Model name must be a string")
@@ -46,13 +47,22 @@ def normalize_model_name(model: str) -> tuple[str, str]:
             raise ValueError(f"Invalid model name without model suffix: {model!r}")
         return f"opencode/{api_model}", api_model
 
+    norm_provider = _normalize_provider(provider).lower() if provider else ""
+    if norm_provider and norm_provider not in ("opencode", "ooencode"):
+        prefix = f"{norm_provider}/"
+        if lower.startswith(prefix):
+            stripped = stripped[len(prefix) :].strip()
+            if not stripped:
+                raise ValueError(f"Invalid model name without model suffix: {model!r}")
+
     if "/" in stripped:
-        provider, rest = stripped.split("/", 1)
-        provider_clean = provider.strip()
-        api_model = rest.strip()
-        if not provider_clean or not api_model:
+        vendor, rest = stripped.split("/", 1)
+        vendor_clean = vendor.strip()
+        rest_clean = rest.strip()
+        if not vendor_clean or not rest_clean:
             raise ValueError(f"Invalid model name: {model!r}")
-        return f"{provider_clean}/{api_model}", api_model
+        full_model = f"{vendor_clean}/{rest_clean}"
+        return full_model, full_model
 
     return f"opencode/{stripped}", stripped
 
@@ -78,20 +88,22 @@ class AppConfig:
     fallback_api_key: str = ""
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS
     audio_enabled: bool = DEFAULT_AUDIO_ENABLED
-    default_bpm: int = DEFAULT_BPM
-    max_measures: int = DEFAULT_MAX_MEASURES
     prebuffer_events: int = DEFAULT_PREBUFFER_EVENTS
     queue_maxsize: int = DEFAULT_QUEUE_MAXSIZE
     composition_context_max_beats: int = DEFAULT_COMPOSITION_CONTEXT_MAX_BEATS
     composition_context_max_chars: int = DEFAULT_COMPOSITION_CONTEXT_MAX_CHARS
     superposition_candidates: int = DEFAULT_SUPERPOSITION_CANDIDATES
+    superposition_max_retries: int = DEFAULT_SUPERPOSITION_MAX_RETRIES
+    max_tension_beats: int = DEFAULT_MAX_TENSION_BEATS
 
     def __post_init__(self) -> None:
-        canonical_model, derived_api_model = normalize_model_name(self.model)
+        self.provider = _normalize_provider(self.provider)
+        canonical_model, derived_api_model = normalize_model_name(
+            self.model, provider=self.provider
+        )
         self.model = canonical_model
         if not self.api_model or self.api_model.lower().startswith(("opencode/", "ooencode/")):
             self.api_model = derived_api_model
-        self.provider = _normalize_provider(self.provider)
         self.api_base_url = str(self.api_base_url).rstrip("/")
         self.api_key = str(self.api_key) if self.api_key is not None else ""
         self.fallback_api_key = (
@@ -99,13 +111,13 @@ class AppConfig:
         )
         self.timeout_seconds = float(self.timeout_seconds)
         self.audio_enabled = bool(self.audio_enabled)
-        self.default_bpm = int(self.default_bpm)
-        self.max_measures = int(self.max_measures)
         self.prebuffer_events = max(1, int(self.prebuffer_events))
         self.queue_maxsize = max(self.prebuffer_events, int(self.queue_maxsize))
         self.composition_context_max_beats = max(4, int(self.composition_context_max_beats))
         self.composition_context_max_chars = max(512, int(self.composition_context_max_chars))
         self.superposition_candidates = max(1, min(5, int(self.superposition_candidates)))
+        self.superposition_max_retries = max(0, min(5, int(self.superposition_max_retries)))
+        self.max_tension_beats = max(1, min(8, int(self.max_tension_beats)))
 
     def to_dict(self, include_api_key: bool = True) -> dict[str, Any]:
         """Serialize configuration to a JSON-compatible dictionary."""
@@ -121,13 +133,13 @@ class AppConfig:
             ),
             "timeout_seconds": self.timeout_seconds,
             "audio_enabled": self.audio_enabled,
-            "default_bpm": self.default_bpm,
-            "max_measures": self.max_measures,
             "prebuffer_events": self.prebuffer_events,
             "queue_maxsize": self.queue_maxsize,
             "composition_context_max_beats": self.composition_context_max_beats,
             "composition_context_max_chars": self.composition_context_max_chars,
             "superposition_candidates": self.superposition_candidates,
+            "superposition_max_retries": self.superposition_max_retries,
+            "max_tension_beats": self.max_tension_beats,
         }
 
     def __repr__(self) -> str:
@@ -138,12 +150,14 @@ class AppConfig:
             f"api_model={self.api_model!r}, api_base_url={self.api_base_url!r}, "
             f"api_key={redacted!r}, fallback_api_key={redacted_fallback!r}, "
             f"timeout_seconds={self.timeout_seconds!r}, "
-            f"audio_enabled={self.audio_enabled!r}, default_bpm={self.default_bpm!r}, "
-            f"max_measures={self.max_measures!r}, prebuffer_events={self.prebuffer_events!r}, "
+            f"audio_enabled={self.audio_enabled!r}, "
+            f"prebuffer_events={self.prebuffer_events!r}, "
             f"queue_maxsize={self.queue_maxsize!r}, "
             f"composition_context_max_beats={self.composition_context_max_beats!r}, "
             f"composition_context_max_chars={self.composition_context_max_chars!r}, "
-            f"superposition_candidates={self.superposition_candidates!r})"
+            f"superposition_candidates={self.superposition_candidates!r}, "
+            f"superposition_max_retries={self.superposition_max_retries!r}, "
+            f"max_tension_beats={self.max_tension_beats!r})"
         )
 
 
@@ -155,8 +169,9 @@ def load_config(config_path: Path | str | None = None) -> AppConfig:
     if not isinstance(data, dict):
         raise ValueError(f"Config file {path} must contain a JSON object")
 
+    provider = _normalize_provider(data.get("provider"))
     raw_model = str(data.get("model") or DEFAULT_MODEL)
-    canonical_model, api_model = normalize_model_name(raw_model)
+    canonical_model, api_model = normalize_model_name(raw_model, provider=provider)
 
     raw_prebuffer = data.get("prebuffer_events")
     prebuffer_events = (
@@ -184,9 +199,21 @@ def load_config(config_path: Path | str | None = None) -> AppConfig:
         if raw_superposition_candidates is None
         else int(raw_superposition_candidates)
     )
+    raw_superposition_max_retries = data.get("superposition_max_retries")
+    superposition_max_retries = (
+        DEFAULT_SUPERPOSITION_MAX_RETRIES
+        if raw_superposition_max_retries is None
+        else int(raw_superposition_max_retries)
+    )
+    raw_max_tension_beats = data.get("max_tension_beats")
+    max_tension_beats = (
+        DEFAULT_MAX_TENSION_BEATS
+        if raw_max_tension_beats is None
+        else int(raw_max_tension_beats)
+    )
 
     return AppConfig(
-        provider=_normalize_provider(data.get("provider")),
+        provider=provider,
         model=canonical_model,
         api_model=api_model,
         api_base_url=str(data.get("api_base_url") or DEFAULT_API_BASE_URL),
@@ -194,13 +221,13 @@ def load_config(config_path: Path | str | None = None) -> AppConfig:
         fallback_api_key=str(data.get("fallback_api_key") or ""),
         timeout_seconds=float(data.get("timeout_seconds", DEFAULT_TIMEOUT_SECONDS)),
         audio_enabled=bool(data.get("audio_enabled", DEFAULT_AUDIO_ENABLED)),
-        default_bpm=int(data.get("default_bpm", DEFAULT_BPM)),
-        max_measures=int(data.get("max_measures", DEFAULT_MAX_MEASURES)),
         prebuffer_events=prebuffer_events,
         queue_maxsize=queue_maxsize,
         composition_context_max_beats=composition_context_max_beats,
         composition_context_max_chars=composition_context_max_chars,
         superposition_candidates=superposition_candidates,
+        superposition_max_retries=superposition_max_retries,
+        max_tension_beats=max_tension_beats,
     )
 
 
@@ -258,13 +285,13 @@ def bootstrap_config_from_opencode(
         fallback_api_key=fallback_api_key,
         timeout_seconds=DEFAULT_TIMEOUT_SECONDS,
         audio_enabled=DEFAULT_AUDIO_ENABLED,
-        default_bpm=DEFAULT_BPM,
-        max_measures=DEFAULT_MAX_MEASURES,
         prebuffer_events=DEFAULT_PREBUFFER_EVENTS,
         queue_maxsize=DEFAULT_QUEUE_MAXSIZE,
         composition_context_max_beats=DEFAULT_COMPOSITION_CONTEXT_MAX_BEATS,
         composition_context_max_chars=DEFAULT_COMPOSITION_CONTEXT_MAX_CHARS,
         superposition_candidates=DEFAULT_SUPERPOSITION_CANDIDATES,
+        superposition_max_retries=DEFAULT_SUPERPOSITION_MAX_RETRIES,
+        max_tension_beats=DEFAULT_MAX_TENSION_BEATS,
     )
 
     target_path.parent.mkdir(parents=True, exist_ok=True)

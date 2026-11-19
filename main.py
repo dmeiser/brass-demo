@@ -222,16 +222,23 @@ def run_headless(config_path: Optional[str], max_steps: int) -> int:
             raw_score = getattr(snap, "superposition_score", 0.0)
             score = 0.0 if raw_score is None else float(raw_score)
             fit_str = f" | Fit={score:.0%}" if score > 0.0 else ""
+            raw_tension = getattr(snap, "unresolved_tension_beats", 0)
+            tension = 0 if raw_tension is None else int(raw_tension)
+            tension_str = f" | Tension={tension}b" if tension > 0 else ""
+            raw_retries = getattr(snap, "superposition_retries", 0)
+            retries = 0 if raw_retries is None else int(raw_retries)
+            retries_str = f" | Retries={retries}" if retries > 0 else ""
             chord = ", ".join(
                 f"{n.note_name}({n.hand}:f{n.finger})"
                 + ("*" if n.sustained_by_pedal else "")
                 for n in snap.active_notes
             ) or "(rest)"
+            bpm_str = f"{snap.bpm} BPM" if (snap.bpm or 0) > 0 else "—"
             print(
                 f"[State {pos_str} | {snap.key_signature} "
-                f"{snap.time_signature} @ {snap.bpm} BPM | "
+                f"{snap.time_signature} @ {bpm_str} | "
                 f"Clefs=RH:{rh_clef}/LH:{lh_clef} | Queue={queued} | "
-                f"LH={lh_tech} RH={rh_tech}{fit_str} | "
+                f"LH={lh_tech} RH={rh_tech}{fit_str}{tension_str}{retries_str} | "
                 f"Sustain={'ON' if snap.pedals.sustain else 'OFF'} "
                 f"Soft={'ON' if snap.pedals.soft else 'OFF'}] {chord}"
             )

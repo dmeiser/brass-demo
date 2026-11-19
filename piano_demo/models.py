@@ -152,7 +152,7 @@ class PianoStateSnapshot:
     status: str = "idle"
     key_signature: str = "C major"
     time_signature: str = "4/4"
-    bpm: int = 100
+    bpm: int = 0
     measure: int = 1
     beat: float = 1.0
     subdivision_index: int = 0
@@ -174,6 +174,9 @@ class PianoStateSnapshot:
     rh_technique: str = "idle"
     superposition_score: float = 0.0
     composition_beats_count: int = 0
+    unresolved_tension_beats: int = 0
+    superposition_retries: int = 0
+    sound_good_verdict: str = ""
 
 
 @dataclass
@@ -210,3 +213,6 @@ class ScheduledEvent:
     roll_frames: list[tuple[float, list[ActiveNote]]] = field(default_factory=list)
     superposition_score: float = 0.0
     composition_beats_count: int = 0
+    unresolved_tension_beats: int = 0
+    superposition_retries: int = 0
+    sound_good_verdict: str = ""

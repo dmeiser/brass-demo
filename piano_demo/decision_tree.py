@@ -251,6 +251,17 @@ _SUPERPOSITION_GOOD_CRITERIA: dict[str, str] = {
     "false": "No, it does not fit this composition.",
 }
 
+_SUPERPOSITION_SOUND_GOOD_CRITERIA: dict[str, str] = {
+    "yes": "Yes",
+    "yes_with_resolution": "Yes, with resolution",
+    "no": "No",
+}
+
+_SUPERPOSITION_MAKES_SENSE_CRITERIA: dict[str, str] = {
+    "true": "Yes",
+    "false": "No",
+}
+
 _NOTE_COUNT_LABELS: dict[int, str] = {
     1: "One note",
     2: "Two notes",
@@ -295,8 +306,6 @@ class PianoDecisionEngine:
         self._player_thread: threading.Thread | None = None
         self._running = False
 
-        self._max_measures = max(1, int(getattr(self._config, "max_measures", 16)))
-        self._default_bpm = max(20, int(getattr(self._config, "default_bpm", 100)))
         raw_prebuffer = getattr(self._config, "prebuffer_events", 8)
         self._prebuffer_events = max(1, int(8 if raw_prebuffer is None else raw_prebuffer))
         raw_maxsize = getattr(self._config, "queue_maxsize", 32)
@@ -318,6 +327,14 @@ class PianoDecisionEngine:
         self._superposition_candidates = max(
             1, min(5, int(3 if raw_candidates is None else raw_candidates))
         )
+        raw_max_retries = getattr(self._config, "superposition_max_retries", 2)
+        self._superposition_max_retries = max(
+            0, min(5, int(2 if raw_max_retries is None else raw_max_retries))
+        )
+        raw_max_tension = getattr(self._config, "max_tension_beats", 2)
+        self._max_tension_beats = max(
+            1, min(8, int(2 if raw_max_tension is None else raw_max_tension))
+        )
 
         self._event_queue: queue.Queue[ScheduledEvent] = queue.Queue(
             maxsize=self._queue_maxsize
@@ -329,7 +346,7 @@ class PianoDecisionEngine:
         # Planned state (mutated exclusively by the producer thread)
         self._planned_key_signature = "C major"
         self._planned_time_signature = "4/4"
-        self._planned_bpm = self._default_bpm
+        self._planned_bpm = 0
         self._planned_musical_style = "classical_lyrical"
         self._planned_lh_clef = "Bass"
         self._planned_rh_clef = "Treble"
@@ -342,6 +359,10 @@ class PianoDecisionEngine:
         self._planned_recent_notes: list[str] = []
         self._planned_composition_history: list[dict[str, Any]] = []
         self._planned_superposition_score: float = 0.0
+        self._planned_unresolved_tension_beats: int = 0
+        self._planned_tension_origin: str = ""
+        self._planned_superposition_retries: int = 0
+        self._planned_sound_good_verdict: str = ""
         self._planned_navigation = "next_beat"
         self._planned_last_was_rest = False
         self._planned_last_lh_action = "idle"
@@ -355,7 +376,7 @@ class PianoDecisionEngine:
         self._live_status = "idle"
         self._live_key_signature = "C major"
         self._live_time_signature = "4/4"
-        self._live_bpm = self._default_bpm
+        self._live_bpm = 0
         self._live_lh_clef = "Bass"
         self._live_rh_clef = "Treble"
         self._live_opening_dynamic = "mp"
@@ -372,6 +393,9 @@ class PianoDecisionEngine:
         self._live_rh_technique = "idle"
         self._live_superposition_score = 0.0
         self._live_composition_beats_count = 0
+        self._live_unresolved_tension_beats = 0
+        self._live_superposition_retries = 0
+        self._live_sound_good_verdict = ""
         self._live_current_stage = "Idle"
         self._live_last_decision: DecisionTraceEntry | None = None
         self._live_error_message: str | None = None
@@ -497,7 +521,7 @@ class PianoDecisionEngine:
     def _reset_musical_state(self) -> None:
         self._planned_key_signature = "C major"
         self._planned_time_signature = "4/4"
-        self._planned_bpm = self._default_bpm
+        self._planned_bpm = 0
         self._planned_musical_style = "classical_lyrical"
         self._planned_lh_clef = "Bass"
         self._planned_rh_clef = "Treble"
@@ -510,6 +534,10 @@ class PianoDecisionEngine:
         self._planned_recent_notes = []
         self._planned_composition_history = []
         self._planned_superposition_score = 0.0
+        self._planned_unresolved_tension_beats = 0
+        self._planned_tension_origin = ""
+        self._planned_superposition_retries = 0
+        self._planned_sound_good_verdict = ""
         self._planned_navigation = "next_beat"
         self._planned_last_was_rest = False
         self._planned_last_lh_action = "idle"
@@ -522,7 +550,7 @@ class PianoDecisionEngine:
         with self._live_lock:
             self._live_key_signature = "C major"
             self._live_time_signature = "4/4"
-            self._live_bpm = self._default_bpm
+            self._live_bpm = 0
             self._live_lh_clef = "Bass"
             self._live_rh_clef = "Treble"
             self._live_opening_dynamic = "mp"
@@ -539,6 +567,9 @@ class PianoDecisionEngine:
             self._live_rh_technique = "idle"
             self._live_superposition_score = 0.0
             self._live_composition_beats_count = 0
+            self._live_unresolved_tension_beats = 0
+            self._live_superposition_retries = 0
+            self._live_sound_good_verdict = ""
             self._live_last_decision = None
             self._live_error_message = None
 
@@ -619,6 +650,9 @@ class PianoDecisionEngine:
                 rh_technique=self._live_rh_technique,
                 superposition_score=self._live_superposition_score,
                 composition_beats_count=self._live_composition_beats_count,
+                unresolved_tension_beats=self._live_unresolved_tension_beats,
+                superposition_retries=self._live_superposition_retries,
+                sound_good_verdict=self._live_sound_good_verdict,
             )
 
     def _emit_state(self) -> PianoStateSnapshot:
@@ -705,6 +739,9 @@ class PianoDecisionEngine:
             "rh_rhythm": rh_rhythm,
             "events": events,
             "summary": summary,
+            "superposition_retries": self._planned_superposition_retries,
+            "unresolved_tension_beats": self._planned_unresolved_tension_beats,
+            "sound_good_verdict": self._planned_sound_good_verdict,
         }
         self._planned_composition_history.append(entry)
         return entry
@@ -777,7 +814,7 @@ class PianoDecisionEngine:
 
     def _planned_state_context(self) -> dict[str, Any]:
         sub_idx, sub_label = format_beat_subdivision(self._planned_beat)
-        return {
+        ctx: dict[str, Any] = {
             "key_signature": self._planned_key_signature,
             "time_signature": self._planned_time_signature,
             "bpm": self._planned_bpm,
@@ -787,7 +824,6 @@ class PianoDecisionEngine:
             "opening_dynamic": self._planned_opening_dynamic,
             "pickup_measure": self._planned_pickup_measure,
             "measure": self._planned_measure,
-            "max_measures": self._max_measures,
             "beat": round(self._planned_beat, 2),
             "subdivision_index": sub_idx,
             "subdivision_label": sub_label,
@@ -813,8 +849,12 @@ class PianoDecisionEngine:
             },
             "recent_notes": list(self._planned_recent_notes[-6:]),
             "navigation_direction": self._planned_navigation,
+            "unresolved_tension_beats": self._planned_unresolved_tension_beats,
             "composition_so_far": self._get_capped_composition_context(),
         }
+        if self._planned_unresolved_tension_beats > 0:
+            ctx["tension_origin"] = self._planned_tension_origin
+        return ctx
 
     def _state_context(self) -> dict[str, Any]:
         return self._planned_state_context()
@@ -947,7 +987,7 @@ class PianoDecisionEngine:
             self._sync_setup_to_live()
 
             steps_done = 0
-            while self._planned_measure <= self._max_measures:
+            while not self._stop_event.is_set():
                 self._check_stopped()
                 if max_steps is not None and steps_done >= max_steps:
                     break
@@ -983,6 +1023,9 @@ class PianoDecisionEngine:
                     is_ending=True,
                     superposition_score=self._planned_superposition_score,
                     composition_beats_count=len(self._planned_composition_history),
+                    unresolved_tension_beats=self._planned_unresolved_tension_beats,
+                    superposition_retries=self._planned_superposition_retries,
+                    sound_good_verdict=self._planned_sound_good_verdict,
                 )
             )
         except _StoppedSignal:
@@ -1094,12 +1137,12 @@ class PianoDecisionEngine:
             answers, "time_signature", questions[1].criteria, "4/4"
         )
         tempo_choice = self._pick_choice(
-            answers, "tempo_bpm", questions[2].criteria, None
+            answers, "tempo_bpm", questions[2].criteria, "96"
         )
         try:
             self._planned_bpm = max(20, int(tempo_choice))
         except ValueError:
-            self._planned_bpm = self._default_bpm
+            self._planned_bpm = 96
         self._planned_musical_style = self._pick_choice(
             answers, "musical_style", questions[3].criteria, "classical_lyrical"
         )
@@ -1420,115 +1463,144 @@ class PianoDecisionEngine:
             ),
         ]
 
-        c1_ans = self._ask("16th-Note Beat Grid & Pedals", call1_questions)
+        rejected_attempts: list[dict[str, Any]] = []
+        best_attempt_bundle: dict[str, Any] | None = None
+        accepted_bundle: dict[str, Any] | None = None
+        retries_used = 0
 
-        lh_default_pat = self._pick_best_active_pattern(None, lh_rhythm_criteria)
-        rh_default_pat = self._pick_best_active_pattern(None, rh_rhythm_criteria)
-        lh_pattern = self._pick_choice(
-            c1_ans, "lh_rhythm_pattern", lh_rhythm_criteria, lh_default_pat
-        )
-        rh_pattern = self._pick_choice(
-            c1_ans, "rh_rhythm_pattern", rh_rhythm_criteria, rh_default_pat
-        )
+        for attempt in range(self._superposition_max_retries + 1):
+            self._check_stopped()
+            attempt_state = self._planned_state_context()
+            attempt_state["rejected_attempts"] = list(rejected_attempts)
 
-        # Guard: Beat 1 (and after a completely silent beat) must play >= 1 note.
-        if (
-            not allow_silent_beat
-            and lh_pattern == "hold_or_rest"
-            and rh_pattern == "hold_or_rest"
-            and (free_lh_initial or free_rh_initial)
-        ):
-            lh_best_pat = self._pick_best_active_pattern(
-                c1_ans.get("lh_rhythm_pattern"), lh_rhythm_criteria
-            )
-            rh_best_pat = self._pick_best_active_pattern(
-                c1_ans.get("rh_rhythm_pattern"), rh_rhythm_criteria
-            )
-            lh_prob = (
-                c1_ans["lh_rhythm_pattern"].probabilities.get(lh_best_pat, 0.0)
-                if "lh_rhythm_pattern" in c1_ans
-                else 0.0
-            )
-            rh_prob = (
-                c1_ans["rh_rhythm_pattern"].probabilities.get(rh_best_pat, 0.0)
-                if "rh_rhythm_pattern" in c1_ans
-                else 0.0
-            )
-            if free_rh_initial and (not free_lh_initial or rh_prob >= lh_prob):
-                rh_pattern = rh_best_pat
-            else:
-                lh_pattern = lh_best_pat
-
-        lh_default_f = self._pick_best_active_fingers(None, lh_finger_criteria)
-        rh_default_f = self._pick_best_active_fingers(None, rh_finger_criteria)
-        raw_lh_fingers = self._pick_choice(c1_ans, "lh_fingers", lh_finger_criteria, lh_default_f)
-        raw_rh_fingers = self._pick_choice(c1_ans, "rh_fingers", rh_finger_criteria, rh_default_f)
-
-        chosen_lh_grip = (
-            []
-            if lh_pattern == "hold_or_rest"
-            else self._resolve_primary_fingers(
-                "LH",
-                raw_lh_fingers,
-                c1_ans.get("lh_fingers"),
-                lh_finger_criteria,
-                free_lh_initial,
-            )
-        )
-        chosen_rh_grip = (
-            []
-            if rh_pattern == "hold_or_rest"
-            else self._resolve_primary_fingers(
-                "RH",
-                raw_rh_fingers,
-                c1_ans.get("rh_fingers"),
-                rh_finger_criteria,
-                free_rh_initial,
-            )
-        )
-
-        lh_style = self._pick_choice(c1_ans, "lh_action", style_criteria, "chord_block")
-        rh_style = self._pick_choice(c1_ans, "rh_action", style_criteria, "chord_block")
-        sustain_choice = self._pick_choice(c1_ans, "sustain_pedal", sustain_criteria, "up")
-        soft_choice = self._pick_choice(c1_ans, "soft_pedal", soft_criteria, "up")
-        self._apply_planned_pedals(sustain_choice, soft_choice)
-
-        chosen_lh_by_slot, lh_anchor_sf = self._expand_pattern_to_slots(
-            "LH", lh_pattern, chosen_lh_grip, lh_style, slot_indices
-        )
-        chosen_rh_by_slot, rh_anchor_sf = self._expand_pattern_to_slots(
-            "RH", rh_pattern, chosen_rh_grip, rh_style, slot_indices
-        )
-
-        lh_rhythm_used = lh_pattern if chosen_lh_grip else "hold_or_rest"
-        rh_rhythm_used = rh_pattern if chosen_rh_grip else "hold_or_rest"
-        self._planned_last_lh_rhythm = lh_rhythm_used
-        self._planned_last_rh_rhythm = rh_rhythm_used
-
-        any_active = any(
-            chosen_lh_by_slot[s] or chosen_rh_by_slot[s] for s in slot_indices
-        )
-        if not any_active:
-            return self._plan_rest_beat(
-                slot_indices=slot_indices,
-                steps_done=steps_done,
-                max_steps=max_steps,
+            c1_ans = self._ask(
+                "16th-Note Beat Grid & Pedals",
+                call1_questions,
+                state_override=attempt_state,
             )
 
-        planned_by_slot, c2_ans, finger_plan = self._ask_beat_16th_pitches_and_next(
-            slot_indices=slot_indices,
-            chosen_lh_by_slot=chosen_lh_by_slot,
-            chosen_rh_by_slot=chosen_rh_by_slot,
-            lh_action=lh_style,
-            rh_action=rh_style,
-            start_sub=start_sub,
-            beat_num=beat_num,
-            lh_anchor_sf=lh_anchor_sf,
-            rh_anchor_sf=rh_anchor_sf,
-        )
+            lh_default_pat = self._pick_best_active_pattern(None, lh_rhythm_criteria)
+            rh_default_pat = self._pick_best_active_pattern(None, rh_rhythm_criteria)
+            lh_pattern = self._pick_choice(
+                c1_ans, "lh_rhythm_pattern", lh_rhythm_criteria, lh_default_pat
+            )
+            rh_pattern = self._pick_choice(
+                c1_ans, "rh_rhythm_pattern", rh_rhythm_criteria, rh_default_pat
+            )
 
-        planned_by_slot, lh_style, rh_style, sp_score = (
-            self._evaluate_superposition_candidates(
+            # Guard: Beat 1 (and after a completely silent beat) must play >= 1 note.
+            if (
+                not allow_silent_beat
+                and lh_pattern == "hold_or_rest"
+                and rh_pattern == "hold_or_rest"
+                and (free_lh_initial or free_rh_initial)
+            ):
+                lh_best_pat = self._pick_best_active_pattern(
+                    c1_ans.get("lh_rhythm_pattern"), lh_rhythm_criteria
+                )
+                rh_best_pat = self._pick_best_active_pattern(
+                    c1_ans.get("rh_rhythm_pattern"), rh_rhythm_criteria
+                )
+                lh_prob = (
+                    c1_ans["lh_rhythm_pattern"].probabilities.get(lh_best_pat, 0.0)
+                    if "lh_rhythm_pattern" in c1_ans
+                    else 0.0
+                )
+                rh_prob = (
+                    c1_ans["rh_rhythm_pattern"].probabilities.get(rh_best_pat, 0.0)
+                    if "rh_rhythm_pattern" in c1_ans
+                    else 0.0
+                )
+                if free_rh_initial and (not free_lh_initial or rh_prob >= lh_prob):
+                    rh_pattern = rh_best_pat
+                else:
+                    lh_pattern = lh_best_pat
+
+            lh_default_f = self._pick_best_active_fingers(None, lh_finger_criteria)
+            rh_default_f = self._pick_best_active_fingers(None, rh_finger_criteria)
+            raw_lh_fingers = self._pick_choice(
+                c1_ans, "lh_fingers", lh_finger_criteria, lh_default_f
+            )
+            raw_rh_fingers = self._pick_choice(
+                c1_ans, "rh_fingers", rh_finger_criteria, rh_default_f
+            )
+
+            chosen_lh_grip = (
+                []
+                if lh_pattern == "hold_or_rest"
+                else self._resolve_primary_fingers(
+                    "LH",
+                    raw_lh_fingers,
+                    c1_ans.get("lh_fingers"),
+                    lh_finger_criteria,
+                    free_lh_initial,
+                )
+            )
+            chosen_rh_grip = (
+                []
+                if rh_pattern == "hold_or_rest"
+                else self._resolve_primary_fingers(
+                    "RH",
+                    raw_rh_fingers,
+                    c1_ans.get("rh_fingers"),
+                    rh_finger_criteria,
+                    free_rh_initial,
+                )
+            )
+
+            lh_style = self._pick_choice(
+                c1_ans, "lh_action", style_criteria, "chord_block"
+            )
+            rh_style = self._pick_choice(
+                c1_ans, "rh_action", style_criteria, "chord_block"
+            )
+            sustain_choice = self._pick_choice(
+                c1_ans, "sustain_pedal", sustain_criteria, "up"
+            )
+            soft_choice = self._pick_choice(
+                c1_ans, "soft_pedal", soft_criteria, "up"
+            )
+
+            chosen_lh_by_slot, lh_anchor_sf = self._expand_pattern_to_slots(
+                "LH", lh_pattern, chosen_lh_grip, lh_style, slot_indices
+            )
+            chosen_rh_by_slot, rh_anchor_sf = self._expand_pattern_to_slots(
+                "RH", rh_pattern, chosen_rh_grip, rh_style, slot_indices
+            )
+
+            lh_rhythm_used = lh_pattern if chosen_lh_grip else "hold_or_rest"
+            rh_rhythm_used = rh_pattern if chosen_rh_grip else "hold_or_rest"
+
+            any_active = any(
+                chosen_lh_by_slot[s] or chosen_rh_by_slot[s] for s in slot_indices
+            )
+            if not any_active:
+                self._apply_planned_pedals(sustain_choice, soft_choice)
+                self._planned_last_lh_rhythm = lh_rhythm_used
+                self._planned_last_rh_rhythm = rh_rhythm_used
+                self._planned_superposition_retries = attempt
+                return self._plan_rest_beat(
+                    slot_indices=slot_indices,
+                    steps_done=steps_done,
+                    max_steps=max_steps,
+                )
+
+            planned_by_slot, c2_ans, finger_plan = (
+                self._ask_beat_16th_pitches_and_next(
+                    slot_indices=slot_indices,
+                    chosen_lh_by_slot=chosen_lh_by_slot,
+                    chosen_rh_by_slot=chosen_rh_by_slot,
+                    lh_action=lh_style,
+                    rh_action=rh_style,
+                    start_sub=start_sub,
+                    beat_num=beat_num,
+                    lh_anchor_sf=lh_anchor_sf,
+                    rh_anchor_sf=rh_anchor_sf,
+                    state_override=attempt_state,
+                )
+            )
+
+            eval_result = self._evaluate_superposition_candidates(
                 slot_indices=slot_indices,
                 start_sub=start_sub,
                 beat_num=beat_num,
@@ -1542,9 +1614,111 @@ class PianoDecisionEngine:
                 primary_planned_by_slot=planned_by_slot,
                 c1_ans=c1_ans,
                 c2_ans=c2_ans,
+                rejected_attempts=rejected_attempts,
             )
-        )
+
+            current_bundle: dict[str, Any] = {
+                "attempt": attempt,
+                "winner": eval_result["winner"],
+                "sustain_choice": sustain_choice,
+                "soft_choice": soft_choice,
+                "lh_rhythm_used": lh_rhythm_used,
+                "rh_rhythm_used": rh_rhythm_used,
+                "c2_ans": c2_ans,
+            }
+            if best_attempt_bundle is None or (
+                round(float(eval_result["winner"]["combined_score"]), 6),
+                int(eval_result["winner"]["verdict_rank"]),
+                round(float(eval_result["winner"]["makes_sense_score"]), 6),
+            ) > (
+                round(float(best_attempt_bundle["winner"]["combined_score"]), 6),
+                int(best_attempt_bundle["winner"]["verdict_rank"]),
+                round(float(best_attempt_bundle["winner"]["makes_sense_score"]), 6),
+            ):
+                best_attempt_bundle = current_bundle
+
+            if eval_result["passed"]:
+                accepted_bundle = current_bundle
+                retries_used = attempt
+                break
+
+            self._step_id += 1
+            trace_choice = (
+                "discarded_retry"
+                if attempt < self._superposition_max_retries
+                else "fallback_after_retries"
+            )
+            self._emit_decision(
+                DecisionTraceEntry(
+                    step_id=self._step_id,
+                    stage="Super-Positioning",
+                    question=(
+                        f"Beat M{beat_measure}B{beat_num} "
+                        f"attempt {attempt + 1} acceptance"
+                    ),
+                    choice=trace_choice,
+                    confidence=round(
+                        float(eval_result["winner"]["combined_score"]), 4
+                    ),
+                    probabilities={},
+                    detail=eval_result["reject_reason_summary"],
+                )
+            )
+            rejected_attempts.append(
+                {
+                    "attempt": attempt + 1,
+                    "summary": eval_result["winner"]["summary"],
+                    "reason": eval_result["reject_reason_summary"],
+                    "candidates": [
+                        {
+                            "candidate": c["key"],
+                            "summary": c["summary"],
+                            "sound_good": c["sound_good"],
+                            "makes_sense": round(
+                                float(c["makes_sense_score"]), 4
+                            ),
+                            "reason": c["reject_reason"],
+                        }
+                        for c in eval_result["candidates"]
+                    ],
+                }
+            )
+
+            if attempt < self._superposition_max_retries:
+                continue
+
+            accepted_bundle = best_attempt_bundle
+            retries_used = attempt
+            break
+
+        assert accepted_bundle is not None
+        winner = accepted_bundle["winner"]
+        planned_by_slot = winner["planned_by_slot"]
+        lh_style = winner["lh_style"]
+        rh_style = winner["rh_style"]
+        sp_score = round(float(winner["combined_score"]), 4)
+        verdict = str(winner["sound_good"])
+        sustain_choice = accepted_bundle["sustain_choice"]
+        soft_choice = accepted_bundle["soft_choice"]
+        lh_rhythm_used = accepted_bundle["lh_rhythm_used"]
+        rh_rhythm_used = accepted_bundle["rh_rhythm_used"]
+        c2_ans = accepted_bundle["c2_ans"]
+
+        self._apply_planned_pedals(sustain_choice, soft_choice)
+        self._planned_last_lh_rhythm = lh_rhythm_used
+        self._planned_last_rh_rhythm = rh_rhythm_used
         self._planned_superposition_score = sp_score
+        self._planned_superposition_retries = retries_used
+        self._planned_sound_good_verdict = verdict
+
+        if verdict == "yes":
+            self._planned_unresolved_tension_beats = 0
+            self._planned_tension_origin = ""
+        elif verdict == "yes_with_resolution":
+            if self._planned_unresolved_tension_beats < self._max_tension_beats:
+                self._planned_unresolved_tension_beats += 1
+            if not self._planned_tension_origin:
+                self._planned_tension_origin = winner["summary"]
 
         done_ans = c2_ans.get("is_song_done")
         noul_val = (
@@ -1670,6 +1844,9 @@ class PianoDecisionEngine:
                 rh_technique=rh_technique,
                 roll_frames=roll_frames,
                 superposition_score=self._planned_superposition_score,
+                unresolved_tension_beats=self._planned_unresolved_tension_beats,
+                superposition_retries=self._planned_superposition_retries,
+                sound_good_verdict=self._planned_sound_good_verdict,
             )
             beat_events.append(event)
             events_emitted += 1
@@ -1689,9 +1866,7 @@ class PianoDecisionEngine:
                 self._enqueue_event(ev)
 
         self._planned_last_was_rest = False
-        should_finish = (
-            self._planned_measure >= 4 and noul_val >= 0.5
-        ) or (noul_val >= 0.9)
+        should_finish = noul_val >= 0.5
         return events_emitted, should_finish
 
     def _evaluate_superposition_candidates(
@@ -1709,7 +1884,8 @@ class PianoDecisionEngine:
         primary_planned_by_slot: dict[int, list[dict[str, Any]]],
         c1_ans: dict[str, DecisionAnswer],
         c2_ans: dict[str, DecisionAnswer],
-    ) -> tuple[dict[int, list[dict[str, Any]]], str, str, float]:
+        rejected_attempts: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
         k = max(1, min(5, int(self._superposition_candidates)))
         style_criteria = self._valid_multi_finger_style_criteria()
 
@@ -1883,6 +2059,7 @@ class PianoDecisionEngine:
             )
 
         state_payload = self._planned_state_context()
+        state_payload["rejected_attempts"] = list(rejected_attempts or [])
         state_payload["superposition_candidates"] = {
             c["key"]: c["summary_dict"] for c in candidates
         }
@@ -1891,13 +2068,20 @@ class PianoDecisionEngine:
         for i in range(1, k + 1):
             sp_questions.append(
                 DecisionQuestion(
-                    key=f"candidate_{i}_good",
+                    key=f"candidate_{i}_sound_good",
+                    qtype="choice",
+                    instructions=f"Candidate {i}: Would this sound good?",
+                    criteria=dict(_SUPERPOSITION_SOUND_GOOD_CRITERIA),
+                )
+            )
+            sp_questions.append(
+                DecisionQuestion(
+                    key=f"candidate_{i}_makes_sense",
                     qtype="noul",
                     instructions=(
-                        f"Candidate {i}: Would this sound good and does it make sense "
-                        "for this composition?"
+                        f"Candidate {i}: Does this make sense for this composition?"
                     ),
-                    criteria=dict(_SUPERPOSITION_GOOD_CRITERIA),
+                    criteria=dict(_SUPERPOSITION_MAKES_SENSE_CRITERIA),
                 )
             )
         sp_questions.append(
@@ -1924,42 +2108,128 @@ class PianoDecisionEngine:
         )
         choice_ans = sp_answers.get("superposition_choice")
 
-        noul_scores: dict[int, float] = {}
         for i in range(1, k + 1):
-            cand_key = f"candidate_{i}"
-            ans_good = sp_answers.get(f"candidate_{i}_good")
-            if ans_good is not None and not ans_good.refusal and ans_good.noul is not None:
-                noul_scores[i] = max(0.0, min(1.0, float(ans_good.noul)))
+            cand = candidates[i - 1]
+            cand_key = cand["key"]
+
+            ans_sound = sp_answers.get(f"candidate_{i}_sound_good")
+            if ans_sound is not None and ans_sound.refusal:
+                sound_good = "no"
+                sound_good_prob = 0.0
+            elif (
+                ans_sound is not None
+                and ans_sound.choice in _SUPERPOSITION_SOUND_GOOD_CRITERIA
+            ):
+                sound_good = ans_sound.choice
+                if sound_good in ans_sound.probabilities:
+                    sound_good_prob = max(
+                        0.0, min(1.0, float(ans_sound.probabilities[sound_good]))
+                    )
+                elif (
+                    ans_sound.confidence is not None
+                    and ans_sound.confidence > 0.0
+                ):
+                    sound_good_prob = max(
+                        0.0, min(1.0, float(ans_sound.confidence))
+                    )
+                else:
+                    sound_good_prob = 1.0
+            else:
+                sound_good = "yes"
+                sound_good_prob = 1.0
+
+            ans_sense = sp_answers.get(f"candidate_{i}_makes_sense")
+            ans_good_legacy = sp_answers.get(f"candidate_{i}_good")
+            if ans_sense is not None and ans_sense.refusal:
+                makes_sense_score = 0.0
+            elif (
+                ans_sense is not None
+                and not ans_sense.refusal
+                and ans_sense.noul is not None
+            ):
+                makes_sense_score = max(0.0, min(1.0, float(ans_sense.noul)))
+            elif (
+                ans_good_legacy is not None
+                and not ans_good_legacy.refusal
+                and ans_good_legacy.noul is not None
+            ):
+                makes_sense_score = max(
+                    0.0, min(1.0, float(ans_good_legacy.noul))
+                )
             elif choice_ans is not None and not choice_ans.refusal:
                 if cand_key in choice_ans.probabilities:
-                    noul_scores[i] = max(
+                    makes_sense_score = max(
                         0.0, min(1.0, float(choice_ans.probabilities[cand_key]))
                     )
                 elif choice_ans.choice == cand_key:
-                    noul_scores[i] = max(
+                    makes_sense_score = max(
                         0.5, min(1.0, float(choice_ans.confidence or 0.85))
                     )
                 else:
-                    noul_scores[i] = 0.5 if i == 1 else 0.0
+                    makes_sense_score = 0.5 if i == 1 else 0.0
             else:
-                noul_scores[i] = 0.85 if i == 1 else 0.0
+                makes_sense_score = 0.85 if i == 1 else 0.5
 
-        best_idx = max(
-            range(1, k + 1),
-            key=lambda i: (
-                round(noul_scores[i], 6),
-                1 if f"candidate_{i}" == preferred_choice else 0,
-                -i,
+            makes_sense_ok = makes_sense_score >= 0.5
+            if not makes_sense_ok:
+                passed = False
+                reject_reason = "makes_sense=no"
+            elif sound_good == "no":
+                passed = False
+                reject_reason = "sound_good=no"
+            elif sound_good == "yes_with_resolution":
+                if self._planned_unresolved_tension_beats < self._max_tension_beats:
+                    passed = True
+                    reject_reason = ""
+                else:
+                    passed = False
+                    reject_reason = "tension_cap_reached"
+            else:
+                passed = True
+                reject_reason = ""
+
+            verdict_rank = (
+                2
+                if sound_good == "yes"
+                else (1 if sound_good == "yes_with_resolution" else 0)
+            )
+            combined_score = (
+                round(makes_sense_score * sound_good_prob, 6)
+                if sound_good != "no"
+                else round(makes_sense_score * (1.0 - sound_good_prob) * 0.5, 6)
+            )
+
+            cand["sound_good"] = sound_good
+            cand["sound_good_prob"] = sound_good_prob
+            cand["makes_sense_score"] = makes_sense_score
+            cand["combined_score"] = combined_score
+            cand["verdict_rank"] = verdict_rank
+            cand["passed"] = passed
+            cand["reject_reason"] = reject_reason
+
+        passing_candidates = [c for c in candidates if c["passed"]]
+        pool = passing_candidates if passing_candidates else candidates
+        winner = max(
+            pool,
+            key=lambda c: (
+                round(float(c["combined_score"]), 6),
+                int(c["verdict_rank"]),
+                round(float(c["makes_sense_score"]), 6),
+                1 if c["key"] == preferred_choice else 0,
+                -int(c["index"]),
             ),
         )
-        winner = candidates[best_idx - 1]
-        winning_score = round(float(noul_scores[best_idx]), 4)
-        return (
-            winner["planned_by_slot"],
-            winner["lh_style"],
-            winner["rh_style"],
-            winning_score,
+        reject_reason_summary = "; ".join(
+            f"{c['key']}: {c['reject_reason']}"
+            for c in candidates
+            if not c["passed"]
         )
+        return {
+            "passed": bool(passing_candidates),
+            "winner": winner,
+            "candidates": candidates,
+            "reject_reason_summary": reject_reason_summary,
+        }
 
     def _plan_rest_beat(
         self,
@@ -2060,6 +2330,9 @@ class PianoDecisionEngine:
                 rh_technique=rh_technique,
                 roll_frames=[],
                 superposition_score=self._planned_superposition_score,
+                unresolved_tension_beats=self._planned_unresolved_tension_beats,
+                superposition_retries=self._planned_superposition_retries,
+                sound_good_verdict=self._planned_sound_good_verdict,
             )
             beat_events.append(event)
             events_emitted += 1
@@ -2084,9 +2357,7 @@ class PianoDecisionEngine:
         self._planned_navigation = self._pick_choice(
             answers, "navigation_direction", _NAV_CRITERIA, "next_beat"
         )
-        should_finish = (
-            self._planned_measure >= 4 and noul_val >= 0.5
-        ) or (noul_val >= 0.9)
+        should_finish = noul_val >= 0.5
         return events_emitted, should_finish
 
     @staticmethod
@@ -2204,6 +2475,7 @@ class PianoDecisionEngine:
         beat_num: int,
         lh_anchor_sf: tuple[int, int] | None = None,
         rh_anchor_sf: tuple[int, int] | None = None,
+        state_override: dict[str, Any] | None = None,
     ) -> tuple[
         dict[int, list[dict[str, Any]]],
         dict[str, DecisionAnswer],
@@ -2335,7 +2607,11 @@ class PianoDecisionEngine:
             ]
         )
 
-        answers = self._ask("16th-Note Pitches, Lengths & Next", questions)
+        answers = self._ask(
+            "16th-Note Pitches, Lengths & Next",
+            questions,
+            state_override=state_override,
+        )
 
         artic_by_hand: dict[str, str] = {}
         vel_by_hand: dict[str, int] = {}
@@ -2746,6 +3022,21 @@ class PianoDecisionEngine:
                             "composition_beats_count",
                             self._live_composition_beats_count,
                         )
+                        self._live_unresolved_tension_beats = getattr(
+                            event,
+                            "unresolved_tension_beats",
+                            self._live_unresolved_tension_beats,
+                        )
+                        self._live_superposition_retries = getattr(
+                            event,
+                            "superposition_retries",
+                            self._live_superposition_retries,
+                        )
+                        self._live_sound_good_verdict = getattr(
+                            event,
+                            "sound_good_verdict",
+                            self._live_sound_good_verdict,
+                        )
                     return self._emit_done_state()
 
                 with self._live_lock:
@@ -2772,6 +3063,21 @@ class PianoDecisionEngine:
                         event,
                         "composition_beats_count",
                         self._live_composition_beats_count,
+                    )
+                    self._live_unresolved_tension_beats = getattr(
+                        event,
+                        "unresolved_tension_beats",
+                        self._live_unresolved_tension_beats,
+                    )
+                    self._live_superposition_retries = getattr(
+                        event,
+                        "superposition_retries",
+                        self._live_superposition_retries,
+                    )
+                    self._live_sound_good_verdict = getattr(
+                        event,
+                        "sound_good_verdict",
+                        self._live_sound_good_verdict,
                     )
                     initial_notes = (
                         event.roll_frames[0][1]

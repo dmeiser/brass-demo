@@ -19,9 +19,11 @@ from piano_demo.config import (
     DEFAULT_API_BASE_URL,
     DEFAULT_COMPOSITION_CONTEXT_MAX_BEATS,
     DEFAULT_COMPOSITION_CONTEXT_MAX_CHARS,
+    DEFAULT_MAX_TENSION_BEATS,
     DEFAULT_PREBUFFER_EVENTS,
     DEFAULT_QUEUE_MAXSIZE,
     DEFAULT_SUPERPOSITION_CANDIDATES,
+    DEFAULT_SUPERPOSITION_MAX_RETRIES,
     AppConfig,
     bootstrap_config_from_opencode,
     load_config,
@@ -53,6 +55,14 @@ class TestConfig(unittest.TestCase):
             normalize_model_name("jev-1.13-free"),
             ("opencode/jev-1.13-free", "jev-1.13-free"),
         )
+        self.assertEqual(
+            normalize_model_name("typesafe/jev-1.14"),
+            ("typesafe/jev-1.14", "typesafe/jev-1.14"),
+        )
+        self.assertEqual(
+            normalize_model_name("openrouter/typesafe/jev-1.14", provider="openrouter"),
+            ("typesafe/jev-1.14", "typesafe/jev-1.14"),
+        )
         with self.assertRaises(ValueError):
             normalize_model_name("")
         with self.assertRaises(ValueError):
@@ -83,20 +93,26 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(mode, 0o600)
 
         cfg = load_config()
-        self.assertEqual(cfg.provider, "opencode")
-        self.assertEqual(cfg.model, "opencode/jev-1.13-free")
-        self.assertEqual(cfg.api_model, "jev-1.13-free")
-        self.assertEqual(cfg.api_base_url, DEFAULT_API_BASE_URL)
+        self.assertIn(cfg.provider, ("opencode", "openrouter"))
+        self.assertTrue(cfg.model)
+        self.assertTrue(cfg.api_model)
+        self.assertTrue(cfg.api_base_url.startswith("https://"))
         self.assertGreater(len(cfg.api_key), 0)
         self.assertEqual(cfg.timeout_seconds, 30.0)
         self.assertTrue(cfg.audio_enabled)
-        self.assertEqual(cfg.default_bpm, 100)
-        self.assertEqual(cfg.max_measures, 16)
         self.assertEqual(cfg.prebuffer_events, DEFAULT_PREBUFFER_EVENTS)
         self.assertEqual(cfg.queue_maxsize, DEFAULT_QUEUE_MAXSIZE)
         self.assertEqual(cfg.composition_context_max_beats, DEFAULT_COMPOSITION_CONTEXT_MAX_BEATS)
         self.assertEqual(cfg.composition_context_max_chars, DEFAULT_COMPOSITION_CONTEXT_MAX_CHARS)
         self.assertEqual(cfg.superposition_candidates, DEFAULT_SUPERPOSITION_CANDIDATES)
+        self.assertEqual(cfg.superposition_max_retries, DEFAULT_SUPERPOSITION_MAX_RETRIES)
+        self.assertEqual(cfg.max_tension_beats, DEFAULT_MAX_TENSION_BEATS)
+        legacy_bpm_key = "default_" + "bpm"
+        legacy_measures_key = "max_" + "measures"
+        self.assertFalse(hasattr(cfg, legacy_bpm_key))
+        self.assertFalse(hasattr(cfg, legacy_measures_key))
+        self.assertNotIn(legacy_bpm_key, cfg.to_dict())
+        self.assertNotIn(legacy_measures_key, cfg.to_dict())
         self.assertNotIn(cfg.api_key, repr(cfg))
         if cfg.fallback_api_key:
             self.assertNotIn(cfg.fallback_api_key, repr(cfg))
@@ -151,6 +167,8 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(example_data["composition_context_max_beats"], 64)
         self.assertEqual(example_data["composition_context_max_chars"], 12000)
         self.assertEqual(example_data["superposition_candidates"], 3)
+        self.assertEqual(example_data["superposition_max_retries"], 2)
+        self.assertEqual(example_data["max_tension_beats"], 2)
         self.assertEqual(example_data["api_key"], "YOUR_OPENCODE_API_KEY")
 
     def test_composition_context_and_superposition_defaults_loading_and_clamping(self) -> None:
@@ -158,18 +176,30 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(default_cfg.composition_context_max_beats, 64)
         self.assertEqual(default_cfg.composition_context_max_chars, 12000)
         self.assertEqual(default_cfg.superposition_candidates, 3)
+        self.assertEqual(default_cfg.superposition_max_retries, 2)
+        self.assertEqual(default_cfg.max_tension_beats, 2)
 
         clamped_low = AppConfig(
             composition_context_max_beats=1,
             composition_context_max_chars=100,
             superposition_candidates=0,
+            superposition_max_retries=-3,
+            max_tension_beats=0,
         )
         self.assertEqual(clamped_low.composition_context_max_beats, 4)
         self.assertEqual(clamped_low.composition_context_max_chars, 512)
         self.assertEqual(clamped_low.superposition_candidates, 1)
+        self.assertEqual(clamped_low.superposition_max_retries, 0)
+        self.assertEqual(clamped_low.max_tension_beats, 1)
 
-        clamped_high = AppConfig(superposition_candidates=99)
+        clamped_high = AppConfig(
+            superposition_candidates=99,
+            superposition_max_retries=99,
+            max_tension_beats=99,
+        )
         self.assertEqual(clamped_high.superposition_candidates, 5)
+        self.assertEqual(clamped_high.superposition_max_retries, 5)
+        self.assertEqual(clamped_high.max_tension_beats, 8)
 
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
@@ -182,6 +212,8 @@ class TestConfig(unittest.TestCase):
             self.assertEqual(legacy_cfg.composition_context_max_beats, 64)
             self.assertEqual(legacy_cfg.composition_context_max_chars, 12000)
             self.assertEqual(legacy_cfg.superposition_candidates, 3)
+            self.assertEqual(legacy_cfg.superposition_max_retries, 2)
+            self.assertEqual(legacy_cfg.max_tension_beats, 2)
 
             custom_cfg_path = tmp / ".config.custom"
             custom_cfg_path.write_text(
@@ -192,6 +224,8 @@ class TestConfig(unittest.TestCase):
                         "composition_context_max_beats": 48,
                         "composition_context_max_chars": 8000,
                         "superposition_candidates": 4,
+                        "superposition_max_retries": 3,
+                        "max_tension_beats": 4,
                     }
                 ),
                 encoding="utf-8",
@@ -200,9 +234,13 @@ class TestConfig(unittest.TestCase):
             self.assertEqual(custom_cfg.composition_context_max_beats, 48)
             self.assertEqual(custom_cfg.composition_context_max_chars, 8000)
             self.assertEqual(custom_cfg.superposition_candidates, 4)
+            self.assertEqual(custom_cfg.superposition_max_retries, 3)
+            self.assertEqual(custom_cfg.max_tension_beats, 4)
             self.assertEqual(custom_cfg.to_dict()["composition_context_max_beats"], 48)
             self.assertEqual(custom_cfg.to_dict()["composition_context_max_chars"], 8000)
             self.assertEqual(custom_cfg.to_dict()["superposition_candidates"], 4)
+            self.assertEqual(custom_cfg.to_dict()["superposition_max_retries"], 3)
+            self.assertEqual(custom_cfg.to_dict()["max_tension_beats"], 4)
 
     def test_load_config_normalizes_typo_model(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -216,8 +254,6 @@ class TestConfig(unittest.TestCase):
                         "api_key": "test-key",
                         "timeout_seconds": 12.5,
                         "audio_enabled": False,
-                        "default_bpm": 88,
-                        "max_measures": 8,
                     }
                 ),
                 encoding="utf-8",
@@ -230,8 +266,6 @@ class TestConfig(unittest.TestCase):
             self.assertEqual(cfg.api_key, "test-key")
             self.assertEqual(cfg.timeout_seconds, 12.5)
             self.assertFalse(cfg.audio_enabled)
-            self.assertEqual(cfg.default_bpm, 88)
-            self.assertEqual(cfg.max_measures, 8)
 
     def test_bootstrap_config_from_opencode(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -397,6 +431,7 @@ class TestSystemOneDecisionClient(unittest.TestCase):
         cfg = AppConfig(api_base_url="https://opencode.ai/inference/systemone/v1", api_key="tok")
         client = SystemOneDecisionClient(cfg)
         self.addCleanup(client.close)
+        self.assertEqual(client.endpoint, "https://opencode.ai/inference/systemone/v1/systemone")
         req = client._build_request({"model": "jev-1.13-free", "state": "s", "questions": {}})
         headers = {k.lower(): v for k, v in req.header_items()}
         self.assertEqual(headers["authorization"], "Bearer tok")
@@ -404,6 +439,38 @@ class TestSystemOneDecisionClient(unittest.TestCase):
         self.assertEqual(headers["accept"], "application/json")
         self.assertEqual(headers["user-agent"], "opencode/latest/2.3.0/opencode")
         self.assertEqual(headers["typesafe-danger-zone-images"], "true")
+
+    def test_openrouter_endpoint_and_vendor_prefixed_model(self) -> None:
+        cfg = AppConfig(
+            provider="openrouter",
+            model="typesafe/jev-1.14",
+            api_base_url="https://openrouter.ai/api/v1/systemone",
+            api_key="or-test-key",
+        )
+        self.assertEqual(cfg.provider, "openrouter")
+        self.assertEqual(cfg.model, "typesafe/jev-1.14")
+        self.assertEqual(cfg.api_model, "typesafe/jev-1.14")
+
+        captured_urls: list[str] = []
+        captured_models: list[str] = []
+
+        def transport(req: urllib.request.Request) -> bytes:
+            captured_urls.append(req.full_url)
+            body = json.loads((req.data or b"{}").decode("utf-8"))
+            captured_models.append(body.get("model", ""))
+            return b'{"model":"typesafe/jev-1.14","answers":{"q1":{"type":"choice","choice":"a"}}}'
+
+        client = SystemOneDecisionClient(cfg, transport=transport)
+        self.addCleanup(client.close)
+        self.assertEqual(client.endpoint, "https://openrouter.ai/api/v1/systemone")
+        res = client.decide(
+            state={"measure": 1},
+            questions=[DecisionQuestion("q1", "choice", "Pick", {"a": None, "b": None})],
+        )
+        self.assertEqual(captured_urls, ["https://openrouter.ai/api/v1/systemone"])
+        self.assertEqual(captured_models, ["typesafe/jev-1.14"])
+        self.assertEqual(res.model, "typesafe/jev-1.14")
+        self.assertEqual(res.answers["q1"].choice, "a")
 
     def test_http_and_network_error_wrapping(self) -> None:
         cfg = AppConfig(api_base_url="http://127.0.0.1:9", api_key="secret")

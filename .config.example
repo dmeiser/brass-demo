@@ -5,11 +5,11 @@
   "api_key": "YOUR_OPENCODE_API_KEY",
   "timeout_seconds": 30.0,
   "audio_enabled": true,
-  "default_bpm": 100,
-  "max_measures": 16,
   "prebuffer_events": 8,
   "queue_maxsize": 32,
   "composition_context_max_beats": 64,
   "composition_context_max_chars": 12000,
-  "superposition_candidates": 3
+  "superposition_candidates": 3,
+  "superposition_max_retries": 2,
+  "max_tension_beats": 2
 }

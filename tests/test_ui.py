@@ -287,8 +287,6 @@ class TestPianoUIController(unittest.TestCase):
             api_key="",
             timeout_seconds=10.0,
             audio_enabled=True,
-            default_bpm=100,
-            max_measures=8,
         )
 
     def test_helper_functions(self) -> None:
@@ -320,6 +318,30 @@ class TestPianoUIController(unittest.TestCase):
         self.assertEqual(
             format_stage_detail_text("Playing", "chord_roll", "chord_block", 0.91),
             "Stage: Playing · LH: Roll · RH: Chord · Fit: 91%",
+        )
+        self.assertEqual(
+            format_stage_detail_text(
+                "Playing",
+                "chord_roll",
+                "chord_block",
+                0.91,
+                unresolved_tension_beats=2,
+                superposition_retries=1,
+            ),
+            "Stage: Playing · LH: Roll · RH: Chord · Fit: 91% · Tension: 2b · Retries: 1",
+        )
+        snap_with_tension = PianoStateSnapshot(
+            status="playing",
+            current_stage="Super-Positioning",
+        )
+        setattr(snap_with_tension, "lh_technique", "chord_roll")
+        setattr(snap_with_tension, "rh_technique", "single_note")
+        setattr(snap_with_tension, "superposition_score", 0.85)
+        setattr(snap_with_tension, "unresolved_tension_beats", 1)
+        setattr(snap_with_tension, "superposition_retries", 2)
+        self.assertEqual(
+            format_stage_detail_text(snap_with_tension),
+            "Stage: Super-Positioning · LH: Roll · RH: Note · Fit: 85% · Tension: 1b · Retries: 2",
         )
         stage_keys = [k for k, _ in FLOWCHART_STAGES]
         self.assertIn("superposition", stage_keys)
@@ -625,8 +647,6 @@ class TestLiveGtkWidgets(unittest.TestCase):
             api_key="",
             timeout_seconds=10.0,
             audio_enabled=False,
-            default_bpm=100,
-            max_measures=4,
         )
         app = Gtk.Application(
             application_id="ai.opencode.PianoDemo.Test",
@@ -639,6 +659,7 @@ class TestLiveGtkWidgets(unittest.TestCase):
         self.assertIsInstance(win.piano_canvas, PianoCanvas)
         self.assertTrue(win.start_button.get_sensitive())
         self.assertFalse(win.stop_button.get_sensitive())
+        self.assertEqual(win.bpm_label.get_text(), "—")
         self.assertEqual(win.clef_label.get_text(), "RH Treble / LH Bass")
         self.assertEqual(win.measure_label.get_text(), "M1 · 1")
         self.assertEqual(win.queue_label.get_text(), "Queue: 0t (0.0b)")
@@ -705,6 +726,8 @@ class TestLiveGtkWidgets(unittest.TestCase):
         setattr(playing_snap, "lh_technique", "chord_roll")
         setattr(playing_snap, "rh_technique", "independent_fingers")
         setattr(playing_snap, "superposition_score", 0.91)
+        setattr(playing_snap, "unresolved_tension_beats", 2)
+        setattr(playing_snap, "superposition_retries", 1)
         win.controller.on_engine_state(playing_snap)
         win.controller.on_engine_decision(
             DecisionTraceEntry(
@@ -732,6 +755,8 @@ class TestLiveGtkWidgets(unittest.TestCase):
         self.assertEqual(win.queue_label.get_text(), "Queue: 8t (2.0b)")
         self.assertEqual(win.technique_label.get_text(), "LH: Roll · RH: Indep. Fingers")
         self.assertIn("Fit: 91%", win.stage_detail_label.get_text())
+        self.assertIn("Tension: 2b", win.stage_detail_label.get_text())
+        self.assertIn("Retries: 1", win.stage_detail_label.get_text())
         self.assertTrue(win._stage_labels["superposition"].has_css_class("stage-node-active"))
         self.assertIsNotNone(win.decision_feed_box.get_first_child())
 
@@ -835,8 +860,6 @@ class TestHeadlessCliOutput(unittest.TestCase):
             api_key="",
             timeout_seconds=10.0,
             audio_enabled=False,
-            default_bpm=100,
-            max_measures=2,
         )
 
         class _StubEngine:
@@ -900,6 +923,8 @@ class TestHeadlessCliOutput(unittest.TestCase):
                 setattr(final, "lh_technique", "chord_roll")
                 setattr(final, "rh_technique", "independent_fingers")
                 setattr(final, "superposition_score", 0.91)
+                setattr(final, "unresolved_tension_beats", 2)
+                setattr(final, "superposition_retries", 1)
                 self._on_state(final)
                 return PianoStateSnapshot(status="done", measure=1)
 
@@ -920,7 +945,7 @@ class TestHeadlessCliOutput(unittest.TestCase):
         self.assertIn("[State M1 1& |", out)
         self.assertIn("Clefs=RH:Treble/LH:Bass", out)
         self.assertIn("Queue=3", out)
-        self.assertIn("LH=chord_roll RH=independent_fingers | Fit=91%", out)
+        self.assertIn("LH=chord_roll RH=independent_fingers | Fit=91% | Tension=2b | Retries=1", out)
 
     def test_headless_steps_help_mentions_16th_note_ticks(self) -> None:
         import io

@@ -110,6 +110,7 @@ class TestModels(unittest.TestCase):
 
     def test_snapshot_defaults_and_scheduled_event(self) -> None:
         snap = PianoStateSnapshot()
+        self.assertEqual(snap.bpm, 0)
         self.assertEqual(snap.lh_clef, "Bass")
         self.assertEqual(snap.rh_clef, "Treble")
         self.assertEqual(snap.opening_dynamic, "mp")
@@ -122,6 +123,9 @@ class TestModels(unittest.TestCase):
         self.assertEqual(snap.subdivision_label, "1")
         self.assertEqual(snap.superposition_score, 0.0)
         self.assertEqual(snap.composition_beats_count, 0)
+        self.assertEqual(snap.unresolved_tension_beats, 0)
+        self.assertEqual(snap.superposition_retries, 0)
+        self.assertEqual(snap.sound_good_verdict, "")
 
         note = ActiveNote(60, "C4", "RH", 1, 1.0, 1.0, 80, "legato")
         self.assertEqual(note.onset_offset_sec, 0.0)
@@ -136,6 +140,9 @@ class TestModels(unittest.TestCase):
         self.assertEqual(ev.subdivision_label, "1")
         self.assertEqual(ev.superposition_score, 0.0)
         self.assertEqual(ev.composition_beats_count, 0)
+        self.assertEqual(ev.unresolved_tension_beats, 0)
+        self.assertEqual(ev.superposition_retries, 0)
+        self.assertEqual(ev.sound_good_verdict, "")
 
     def test_format_beat_subdivision(self) -> None:
         self.assertEqual(format_beat_subdivision(1.0), (0, "1"))
@@ -202,14 +209,10 @@ class TestAudioSynth(unittest.TestCase):
 class TestDecisionEngine(unittest.TestCase):
     def _fast_config(
         self,
-        max_measures: int = 8,
         prebuffer_events: int = 2,
         queue_maxsize: int = 12,
     ) -> AppConfig:
-        # High BPM keeps cooperative timed sleeps quick in unit tests.
         return AppConfig(
-            default_bpm=240,
-            max_measures=max_measures,
             audio_enabled=False,
             prebuffer_events=prebuffer_events,
             queue_maxsize=queue_maxsize,
@@ -242,16 +245,33 @@ class TestDecisionEngine(unittest.TestCase):
         winner: int = 1,
         scores: dict[int, float] | None = None,
         k: int = 3,
+        verdicts: dict[int, str] | None = None,
+        sound_good_confs: dict[int, float] | None = None,
     ) -> dict[str, DecisionAnswer]:
         default_scores = scores or {
             i: (0.91 if i == winner else 0.45) for i in range(1, k + 1)
         }
-        ans: dict[str, DecisionAnswer] = {
-            f"candidate_{i}_good": _noul(
-                f"candidate_{i}_good", default_scores.get(i, 0.4)
-            )
+        default_verdicts = verdicts or {
+            i: ("yes" if default_scores.get(i, 0.4) >= 0.5 else "no")
             for i in range(1, k + 1)
         }
+        ans: dict[str, DecisionAnswer] = {}
+        for i in range(1, k + 1):
+            verdict_i = default_verdicts.get(i, "yes")
+            sg_conf = (
+                sound_good_confs[i]
+                if sound_good_confs and i in sound_good_confs
+                else 1.0
+            )
+            ans[f"candidate_{i}_sound_good"] = _choice(
+                f"candidate_{i}_sound_good",
+                verdict_i,
+                conf=sg_conf,
+            )
+            ans[f"candidate_{i}_makes_sense"] = _noul(
+                f"candidate_{i}_makes_sense",
+                default_scores.get(i, 0.4),
+            )
         ans["superposition_choice"] = _choice(
             "superposition_choice",
             f"candidate_{winner}",
@@ -966,8 +986,6 @@ class TestDecisionEngine(unittest.TestCase):
                 strike_times.append(time.monotonic())
 
         cfg = AppConfig(
-            default_bpm=124,
-            max_measures=8,
             audio_enabled=False,
             prebuffer_events=4,
             queue_maxsize=12,
@@ -1044,8 +1062,6 @@ class TestDecisionEngine(unittest.TestCase):
             client=FakeDecisionClient(resolver),
             audio=synth,
             config=AppConfig(
-                default_bpm=72,
-                max_measures=16,
                 audio_enabled=False,
                 prebuffer_events=2,
                 queue_maxsize=8,
@@ -1329,8 +1345,6 @@ class TestDecisionEngine(unittest.TestCase):
         engine = PianoDecisionEngine(
             client=client,
             config=AppConfig(
-                default_bpm=96,
-                max_measures=8,
                 audio_enabled=False,
                 prebuffer_events=1,
                 queue_maxsize=4,
@@ -1883,12 +1897,32 @@ class TestDecisionEngine(unittest.TestCase):
         self.assertEqual(
             sp_q_map,
             {
-                "candidate_1_good": "Candidate 1: Would this sound good and does it make sense for this composition?",
-                "candidate_2_good": "Candidate 2: Would this sound good and does it make sense for this composition?",
-                "candidate_3_good": "Candidate 3: Would this sound good and does it make sense for this composition?",
+                "candidate_1_sound_good": "Candidate 1: Would this sound good?",
+                "candidate_1_makes_sense": "Candidate 1: Does this make sense for this composition?",
+                "candidate_2_sound_good": "Candidate 2: Would this sound good?",
+                "candidate_2_makes_sense": "Candidate 2: Does this make sense for this composition?",
+                "candidate_3_sound_good": "Candidate 3: Would this sound good?",
+                "candidate_3_makes_sense": "Candidate 3: Does this make sense for this composition?",
                 "superposition_choice": "Which candidate continuation sounds best and makes the most sense for this composition?",
             },
         )
+        sg_q1 = next(
+            q for q in sp_questions_seen[0] if q.key == "candidate_1_sound_good"
+        )
+        self.assertEqual(sg_q1.qtype, "choice")
+        self.assertEqual(
+            sg_q1.criteria,
+            {
+                "yes": "Yes",
+                "yes_with_resolution": "Yes, with resolution",
+                "no": "No",
+            },
+        )
+        ms_q1 = next(
+            q for q in sp_questions_seen[0] if q.key == "candidate_1_makes_sense"
+        )
+        self.assertEqual(ms_q1.qtype, "noul")
+        self.assertEqual(ms_q1.criteria, {"true": "Yes", "false": "No"})
         cands_b1 = sp_states_seen[0]["superposition_candidates"]
         self.assertIn("C3/f2", cands_b1["candidate_1"]["summary"])
         self.assertIn("E3/f2", cands_b1["candidate_2"]["summary"])
@@ -1918,12 +1952,395 @@ class TestDecisionEngine(unittest.TestCase):
         self.assertEqual(playing_b2[0].composition_beats_count, 2)
         self.assertTrue(any(d.stage == "Super-Positioning" for d in decisions))
 
+    def test_superposition_discard_and_retry_when_sound_good_no(self) -> None:
+        # Attempt 1: plays C3 / E4, all candidates have sound_good == "no" -> discarded!
+        # Attempt 2: plays G2 / G4, candidate 1 has sound_good == "yes" & makes_sense == 0.92 -> accepted!
+        call1_states: list[dict] = []
+        call2_states: list[dict] = []
+        sp_attempts = {"n": 0}
+
+        def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
+            keys = {q.key for q in questions}
+            if "key_signature" in keys:
+                return {
+                    "key_signature": _choice("key_signature", "C major"),
+                    "time_signature": _choice("time_signature", "4/4"),
+                    "tempo_bpm": _choice("tempo_bpm", "124"),
+                    "musical_style": _choice("musical_style", "classical_lyrical"),
+                    "rh_clef": _choice("rh_clef", "Treble"),
+                    "lh_clef": _choice("lh_clef", "Bass"),
+                    "pickup_measure": _choice("pickup_measure", "beat_1"),
+                    "opening_dynamic": _choice("opening_dynamic", "mp"),
+                }
+            if "lh_rhythm_pattern" in keys:
+                call1_states.append(dict(state))
+                if len(call1_states) == 1:
+                    return self._grid_answers(
+                        lh_pattern="quarter_on_1",
+                        lh_fingers="f2",
+                        rh_pattern="quarter_on_1",
+                        rh_fingers="f3",
+                    )
+                return self._grid_answers(
+                    lh_pattern="quarter_on_1",
+                    lh_fingers="f4",
+                    rh_pattern="quarter_on_1",
+                    rh_fingers="f5",
+                )
+            if "is_song_done" in keys:
+                call2_states.append(dict(state))
+                if len(call2_states) == 1:
+                    return {
+                        "s0_lh_f2_pitch": _choice("s0_lh_f2_pitch", "C3"),
+                        "s0_lh_f2_duration": _choice("s0_lh_f2_duration", "quarter"),
+                        "lh_articulation": _choice("lh_articulation", "legato"),
+                        "lh_dynamic": _choice("lh_dynamic", "mp"),
+                        "s0_rh_f3_pitch": _choice("s0_rh_f3_pitch", "E4"),
+                        "s0_rh_f3_duration": _choice("s0_rh_f3_duration", "quarter"),
+                        "rh_articulation": _choice("rh_articulation", "legato"),
+                        "rh_dynamic": _choice("rh_dynamic", "mf"),
+                        "is_song_done": _noul("is_song_done", 0.95),
+                        "navigation_direction": _choice("navigation_direction", "next_beat"),
+                    }
+                return {
+                    "s0_lh_f4_pitch": _choice("s0_lh_f4_pitch", "G2"),
+                    "s0_lh_f4_duration": _choice("s0_lh_f4_duration", "quarter"),
+                    "lh_articulation": _choice("lh_articulation", "legato"),
+                    "lh_dynamic": _choice("lh_dynamic", "mp"),
+                    "s0_rh_f5_pitch": _choice("s0_rh_f5_pitch", "G4"),
+                    "s0_rh_f5_duration": _choice("s0_rh_f5_duration", "quarter"),
+                    "rh_articulation": _choice("rh_articulation", "legato"),
+                    "rh_dynamic": _choice("rh_dynamic", "mf"),
+                    "is_song_done": _noul("is_song_done", 0.95),
+                    "navigation_direction": _choice("navigation_direction", "next_beat"),
+                }
+            if "superposition_choice" in keys:
+                sp_attempts["n"] += 1
+                if sp_attempts["n"] == 1:
+                    return self._superposition_answers(
+                        winner=1,
+                        scores={1: 0.85, 2: 0.80, 3: 0.75},
+                        verdicts={1: "no", 2: "no", 3: "no"},
+                    )
+                return self._superposition_answers(
+                    winner=1,
+                    scores={1: 0.92, 2: 0.40, 3: 0.40},
+                    verdicts={1: "yes", 2: "no", 3: "no"},
+                )
+            raise AssertionError(f"Unexpected batch: {keys}")
+
+        snapshots: list[PianoStateSnapshot] = []
+        decisions: list[DecisionTraceEntry] = []
+        engine = PianoDecisionEngine(
+            client=FakeDecisionClient(resolver),
+            config=self._fast_config(),
+            on_state=snapshots.append,
+            on_decision=decisions.append,
+        )
+        final_snap = engine.run_sync(max_steps=1)
+        self.assertEqual(final_snap.status, "done")
+
+        # Call 1 and Call 2 both ran twice!
+        self.assertEqual(len(call1_states), 2)
+        self.assertEqual(len(call2_states), 2)
+        self.assertEqual(call1_states[0]["rejected_attempts"], [])
+        self.assertEqual(len(call1_states[1]["rejected_attempts"]), 1)
+        self.assertIn(
+            "sound_good=no", call1_states[1]["rejected_attempts"][0]["reason"]
+        )
+        self.assertIn(
+            "C3/f2", call1_states[1]["rejected_attempts"][0]["summary"]
+        )
+        self.assertEqual(len(call2_states[1]["rejected_attempts"]), 1)
+
+        # Attempt 1 was NOT committed to _planned_composition_history; only Attempt 2 was committed!
+        self.assertEqual(len(engine._planned_composition_history), 1)
+        committed = engine._planned_composition_history[0]
+        self.assertNotIn("C3/f2", committed["summary"])
+        self.assertIn("G2/f4", committed["summary"])
+        self.assertIn("G4/f5", committed["summary"])
+        self.assertEqual(committed["superposition_retries"], 1)
+        self.assertEqual(committed["sound_good_verdict"], "yes")
+
+        playing = [
+            s
+            for s in snapshots
+            if s.status == "playing" and s.current_stage == "Playing"
+        ]
+        self.assertTrue(playing)
+        self.assertEqual(playing[0].superposition_retries, 1)
+        self.assertEqual(playing[0].sound_good_verdict, "yes")
+        self.assertTrue(
+            any(
+                d.stage == "Super-Positioning" and d.choice == "discarded_retry"
+                for d in decisions
+            )
+        )
+
+    def test_superposition_discard_and_retry_when_makes_sense_below_threshold(
+        self,
+    ) -> None:
+        # Attempt 1: sound_good == "yes" for all candidates, but makes_sense < 0.5 -> rejected ("makes_sense=no")!
+        # Attempt 2: sound_good == "yes" and makes_sense == 0.89 -> accepted!
+        call1_states: list[dict] = []
+        sp_attempts = {"n": 0}
+
+        def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
+            keys = {q.key for q in questions}
+            if "key_signature" in keys:
+                return {
+                    "key_signature": _choice("key_signature", "C major"),
+                    "time_signature": _choice("time_signature", "4/4"),
+                    "tempo_bpm": _choice("tempo_bpm", "124"),
+                    "musical_style": _choice("musical_style", "classical_lyrical"),
+                    "rh_clef": _choice("rh_clef", "Treble"),
+                    "lh_clef": _choice("lh_clef", "Bass"),
+                    "pickup_measure": _choice("pickup_measure", "beat_1"),
+                    "opening_dynamic": _choice("opening_dynamic", "mp"),
+                }
+            if "lh_rhythm_pattern" in keys:
+                call1_states.append(dict(state))
+                return self._grid_answers(
+                    lh_pattern="quarter_on_1",
+                    lh_fingers="f3",
+                    rh_pattern="quarter_on_1",
+                    rh_fingers="f2",
+                )
+            if "is_song_done" in keys:
+                pitch_rh = "D4" if len(call1_states) == 1 else "E4"
+                return {
+                    "s0_lh_f3_pitch": _choice("s0_lh_f3_pitch", "C3"),
+                    "s0_lh_f3_duration": _choice("s0_lh_f3_duration", "quarter"),
+                    "lh_articulation": _choice("lh_articulation", "legato"),
+                    "lh_dynamic": _choice("lh_dynamic", "mp"),
+                    "s0_rh_f2_pitch": _choice("s0_rh_f2_pitch", pitch_rh),
+                    "s0_rh_f2_duration": _choice("s0_rh_f2_duration", "quarter"),
+                    "rh_articulation": _choice("rh_articulation", "legato"),
+                    "rh_dynamic": _choice("rh_dynamic", "mf"),
+                    "is_song_done": _noul("is_song_done", 0.95),
+                    "navigation_direction": _choice("navigation_direction", "next_beat"),
+                }
+            if "superposition_choice" in keys:
+                sp_attempts["n"] += 1
+                if sp_attempts["n"] == 1:
+                    return self._superposition_answers(
+                        winner=1,
+                        scores={1: 0.35, 2: 0.25, 3: 0.10},
+                        verdicts={1: "yes", 2: "yes", 3: "yes"},
+                    )
+                return self._superposition_answers(
+                    winner=1,
+                    scores={1: 0.89, 2: 0.40, 3: 0.40},
+                    verdicts={1: "yes", 2: "no", 3: "no"},
+                )
+            raise AssertionError(f"Unexpected batch: {keys}")
+
+        engine = PianoDecisionEngine(
+            client=FakeDecisionClient(resolver),
+            config=self._fast_config(),
+        )
+        final_snap = engine.run_sync(max_steps=1)
+        self.assertEqual(final_snap.status, "done")
+        self.assertEqual(len(call1_states), 2)
+        self.assertIn(
+            "makes_sense=no", call1_states[1]["rejected_attempts"][0]["reason"]
+        )
+        self.assertEqual(len(engine._planned_composition_history), 1)
+        self.assertIn("E4/f2", engine._planned_composition_history[0]["summary"])
+        self.assertEqual(
+            engine._planned_composition_history[0]["superposition_retries"], 1
+        )
+
+    def test_superposition_yes_with_resolution_tension_and_resolution_lifecycle(
+        self,
+    ) -> None:
+        # max_tension_beats=1:
+        # Beat 1: sound_good="yes_with_resolution", makes_sense=0.90 -> accepted, unresolved_tension_beats becomes 1!
+        # Beat 2 attempt 1: sound_good="yes_with_resolution", makes_sense=0.90 -> rejected ("tension_cap_reached")!
+        # Beat 2 attempt 2: sound_good="yes", makes_sense=0.93 -> accepted, resolves unresolved_tension_beats back to 0!
+        beat2_call1_states: list[dict] = []
+        sp_calls = {"n": 0}
+
+        def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
+            keys = {q.key for q in questions}
+            if "key_signature" in keys:
+                return {
+                    "key_signature": _choice("key_signature", "C major"),
+                    "time_signature": _choice("time_signature", "4/4"),
+                    "tempo_bpm": _choice("tempo_bpm", "124"),
+                    "musical_style": _choice("musical_style", "classical_lyrical"),
+                    "rh_clef": _choice("rh_clef", "Treble"),
+                    "lh_clef": _choice("lh_clef", "Bass"),
+                    "pickup_measure": _choice("pickup_measure", "beat_1"),
+                    "opening_dynamic": _choice("opening_dynamic", "mp"),
+                }
+            if "lh_rhythm_pattern" in keys:
+                if state["beat"] == 2.0:
+                    beat2_call1_states.append(dict(state))
+                return self._grid_answers(
+                    lh_pattern="quarter_on_1",
+                    lh_fingers="f5",
+                    rh_pattern="quarter_on_1",
+                    rh_fingers="f3",
+                )
+            if "is_song_done" in keys:
+                is_b2 = state["beat"] == 2.0
+                rh_note = (
+                    "F#4"
+                    if not is_b2
+                    else ("B4" if len(beat2_call1_states) == 1 else "G4")
+                )
+                return {
+                    "s0_lh_f5_pitch": _choice("s0_lh_f5_pitch", "C3"),
+                    "s0_lh_f5_duration": _choice("s0_lh_f5_duration", "quarter"),
+                    "lh_articulation": _choice("lh_articulation", "legato"),
+                    "lh_dynamic": _choice("lh_dynamic", "mp"),
+                    "s0_rh_f3_pitch": _choice("s0_rh_f3_pitch", rh_note),
+                    "s0_rh_f3_duration": _choice("s0_rh_f3_duration", "quarter"),
+                    "rh_articulation": _choice("rh_articulation", "legato"),
+                    "rh_dynamic": _choice("rh_dynamic", "mf"),
+                    "is_song_done": _noul("is_song_done", 0.95 if is_b2 else 0.1),
+                    "navigation_direction": _choice("navigation_direction", "next_beat"),
+                }
+            if "superposition_choice" in keys:
+                sp_calls["n"] += 1
+                if sp_calls["n"] == 1:
+                    # Beat 1: yes_with_resolution is allowed (0 < 1)
+                    return self._superposition_answers(
+                        winner=1,
+                        scores={1: 0.90, 2: 0.30, 3: 0.30},
+                        verdicts={
+                            1: "yes_with_resolution",
+                            2: "no",
+                            3: "no",
+                        },
+                    )
+                if sp_calls["n"] == 2:
+                    # Beat 2 attempt 1: yes_with_resolution rejected (1 == max_tension_beats)
+                    return self._superposition_answers(
+                        winner=1,
+                        scores={1: 0.90, 2: 0.85, 3: 0.80},
+                        verdicts={
+                            1: "yes_with_resolution",
+                            2: "yes_with_resolution",
+                            3: "yes_with_resolution",
+                        },
+                    )
+                # Beat 2 attempt 2: yes resolves tension back to 0!
+                return self._superposition_answers(
+                    winner=1,
+                    scores={1: 0.93, 2: 0.40, 3: 0.40},
+                    verdicts={1: "yes", 2: "no", 3: "no"},
+                )
+            raise AssertionError(f"Unexpected batch: {keys}")
+
+        cfg = self._fast_config()
+        setattr(cfg, "max_tension_beats", 1)
+        setattr(cfg, "superposition_max_retries", 2)
+        snapshots: list[PianoStateSnapshot] = []
+        engine = PianoDecisionEngine(
+            client=FakeDecisionClient(resolver),
+            config=cfg,
+            on_state=snapshots.append,
+        )
+        final_snap = engine.run_sync()
+        self.assertEqual(final_snap.status, "done")
+
+        # Beat 2 Call 1 ran twice: attempt 1 saw unresolved_tension_beats == 1 and tension_origin;
+        # attempt 2 saw tension_cap_reached in rejected_attempts!
+        self.assertEqual(len(beat2_call1_states), 2)
+        self.assertEqual(beat2_call1_states[0]["unresolved_tension_beats"], 1)
+        self.assertIn("F#4/f3", beat2_call1_states[0]["tension_origin"])
+        self.assertIn(
+            "tension_cap_reached",
+            beat2_call1_states[1]["rejected_attempts"][0]["reason"],
+        )
+
+        # History has 2 committed beats: Beat 1 (tension=1, retries=0) and Beat 2 (tension=0, retries=1)!
+        self.assertEqual(len(engine._planned_composition_history), 2)
+        b1_hist, b2_hist = engine._planned_composition_history
+        self.assertEqual(b1_hist["unresolved_tension_beats"], 1)
+        self.assertEqual(b1_hist["superposition_retries"], 0)
+        self.assertEqual(b1_hist["sound_good_verdict"], "yes_with_resolution")
+        self.assertEqual(b2_hist["unresolved_tension_beats"], 0)
+        self.assertEqual(b2_hist["superposition_retries"], 1)
+        self.assertEqual(b2_hist["sound_good_verdict"], "yes")
+        self.assertIn("G4/f3", b2_hist["summary"])
+
+    def test_superposition_max_retries_fallback_stops_cleanly(self) -> None:
+        # When every attempt returns sound_good == "no", stops after superposition_max_retries + 1 attempts.
+        sp_calls = {"n": 0}
+
+        def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
+            keys = {q.key for q in questions}
+            if "key_signature" in keys:
+                return {
+                    "key_signature": _choice("key_signature", "C major"),
+                    "time_signature": _choice("time_signature", "4/4"),
+                    "tempo_bpm": _choice("tempo_bpm", "124"),
+                    "musical_style": _choice("musical_style", "classical_lyrical"),
+                    "rh_clef": _choice("rh_clef", "Treble"),
+                    "lh_clef": _choice("lh_clef", "Bass"),
+                    "pickup_measure": _choice("pickup_measure", "beat_1"),
+                    "opening_dynamic": _choice("opening_dynamic", "mp"),
+                }
+            if "lh_rhythm_pattern" in keys:
+                return self._grid_answers(
+                    lh_pattern="quarter_on_1",
+                    lh_fingers="f5",
+                    rh_pattern="quarter_on_1",
+                    rh_fingers="f3",
+                )
+            if "is_song_done" in keys:
+                return {
+                    "s0_lh_f5_pitch": _choice("s0_lh_f5_pitch", "C3"),
+                    "s0_lh_f5_duration": _choice("s0_lh_f5_duration", "quarter"),
+                    "lh_articulation": _choice("lh_articulation", "legato"),
+                    "lh_dynamic": _choice("lh_dynamic", "mp"),
+                    "s0_rh_f3_pitch": _choice("s0_rh_f3_pitch", "E4"),
+                    "s0_rh_f3_duration": _choice("s0_rh_f3_duration", "quarter"),
+                    "rh_articulation": _choice("rh_articulation", "legato"),
+                    "rh_dynamic": _choice("rh_dynamic", "mf"),
+                    "is_song_done": _noul("is_song_done", 0.95),
+                    "navigation_direction": _choice("navigation_direction", "next_beat"),
+                }
+            if "superposition_choice" in keys:
+                sp_calls["n"] += 1
+                return self._superposition_answers(
+                    winner=1,
+                    scores={1: 0.30, 2: 0.20, 3: 0.10},
+                    verdicts={1: "no", 2: "no", 3: "no"},
+                )
+            raise AssertionError(f"Unexpected batch: {keys}")
+
+        cfg = self._fast_config()
+        setattr(cfg, "superposition_max_retries", 2)
+        decisions: list[DecisionTraceEntry] = []
+        engine = PianoDecisionEngine(
+            client=FakeDecisionClient(resolver),
+            config=cfg,
+            on_decision=decisions.append,
+        )
+        final_snap = engine.run_sync(max_steps=1)
+        self.assertEqual(final_snap.status, "done")
+        # superposition_max_retries=2 -> 3 total attempts (initial + 2 retries)
+        self.assertEqual(sp_calls["n"], 3)
+        self.assertEqual(len(engine._planned_composition_history), 1)
+        self.assertEqual(
+            engine._planned_composition_history[0]["superposition_retries"], 2
+        )
+        self.assertTrue(
+            any(
+                d.stage == "Super-Positioning"
+                and d.choice == "fallback_after_retries"
+                for d in decisions
+            )
+        )
+
     def test_capped_composition_context_enforces_max_beats_and_max_chars(self) -> None:
         import json
 
         cfg_beats = AppConfig(
-            default_bpm=240,
-            max_measures=8,
             audio_enabled=False,
             composition_context_max_beats=6,
             composition_context_max_chars=12000,
@@ -1972,8 +2389,6 @@ class TestDecisionEngine(unittest.TestCase):
 
         # Now enforce tight max_chars=512
         cfg_chars = AppConfig(
-            default_bpm=240,
-            max_measures=8,
             audio_enabled=False,
             composition_context_max_beats=64,
             composition_context_max_chars=512,
@@ -1990,6 +2405,70 @@ class TestDecisionEngine(unittest.TestCase):
         self.assertLessEqual(len(serialized), 512)
         self.assertTrue(ctx_chars["truncated"])
         self.assertLess(ctx_chars["included_beats_count"], 10)
+
+    def test_composition_continues_past_16_measures_and_ends_when_model_decides_done(
+        self,
+    ) -> None:
+        # Verify there is NO measure limit cap: when is_song_done < 0.5, composition continues past
+        # measure 16 into measure 18, and stops immediately on the beat where is_song_done >= 0.5 (e.g. 0.55).
+        measures_seen: list[int] = []
+
+        def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
+            keys = {q.key for q in questions}
+            if "key_signature" in keys:
+                return {
+                    "key_signature": _choice("key_signature", "C major"),
+                    "time_signature": _choice("time_signature", "2/4"),
+                    "tempo_bpm": _choice("tempo_bpm", "124"),
+                    "musical_style": _choice("musical_style", "minimalist_pulse"),
+                    "rh_clef": _choice("rh_clef", "Treble"),
+                    "lh_clef": _choice("lh_clef", "Bass"),
+                    "pickup_measure": _choice("pickup_measure", "beat_1"),
+                    "opening_dynamic": _choice("opening_dynamic", "mp"),
+                }
+            if "lh_rhythm_pattern" in keys:
+                measures_seen.append(int(state["measure"]))
+                return self._grid_answers(
+                    lh_pattern="quarter_on_1",
+                    lh_fingers="f5",
+                    rh_pattern="quarter_on_1",
+                    rh_fingers="f3",
+                )
+            if "is_song_done" in keys:
+                # End immediately on Measure 18 Beat 1 with noul=0.55 (>= 0.5)
+                done_score = 0.55 if int(state["measure"]) >= 18 else 0.10
+                return {
+                    "s0_lh_f5_pitch": _choice("s0_lh_f5_pitch", "C3"),
+                    "s0_lh_f5_duration": _choice("s0_lh_f5_duration", "quarter"),
+                    "lh_articulation": _choice("lh_articulation", "legato"),
+                    "lh_dynamic": _choice("lh_dynamic", "mp"),
+                    "s0_rh_f3_pitch": _choice("s0_rh_f3_pitch", "E4"),
+                    "s0_rh_f3_duration": _choice("s0_rh_f3_duration", "quarter"),
+                    "rh_articulation": _choice("rh_articulation", "legato"),
+                    "rh_dynamic": _choice("rh_dynamic", "mf"),
+                    "is_song_done": _noul("is_song_done", done_score),
+                    "navigation_direction": _choice("navigation_direction", "next_beat"),
+                }
+            if "superposition_choice" in keys:
+                return self._superposition_answers(winner=1)
+            raise AssertionError(f"Unexpected batch: {keys}")
+
+        snapshots: list[PianoStateSnapshot] = []
+        engine = PianoDecisionEngine(
+            client=FakeDecisionClient(resolver),
+            config=self._fast_config(),
+            on_state=snapshots.append,
+        )
+        engine._sleep_until = lambda _end: None  # type: ignore[method-assign]
+        # Before start, bpm is undecided (0)
+        self.assertEqual(engine._snapshot().bpm, 0)
+
+        final_snap = engine.run_sync()
+        self.assertEqual(final_snap.status, "done")
+        self.assertEqual(final_snap.bpm, 124)
+        self.assertIn(17, measures_seen)
+        self.assertIn(18, measures_seen)
+        self.assertEqual(max(measures_seen), 18)
 
 
 if __name__ == "__main__":

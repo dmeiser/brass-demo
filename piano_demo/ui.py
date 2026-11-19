@@ -311,19 +311,48 @@ def format_hands_technique_text(
 
 
 def format_stage_detail_text(
-    current_stage: Optional[str] = "Idle",
+    current_stage: Optional[Any] = "Idle",
     lh_technique: Optional[str] = "idle",
     rh_technique: Optional[str] = "idle",
     superposition_score: float = 0.0,
+    unresolved_tension_beats: int = 0,
+    superposition_retries: int = 0,
+    snapshot: Optional[Any] = None,
 ) -> str:
-    """Format the stage detail subtitle, including Super-Positioning fit score when active."""
-    stage_lbl = (current_stage or "Idle").strip() or "Idle"
+    """Format the stage detail subtitle, including Super-Positioning fit, tension, and retries."""
+    if current_stage is not None and not isinstance(current_stage, str) and hasattr(current_stage, "current_stage"):
+        snapshot = current_stage
+        current_stage = getattr(snapshot, "current_stage", "Idle")
+        lh_technique = getattr(snapshot, "lh_technique", lh_technique)
+        rh_technique = getattr(snapshot, "rh_technique", rh_technique)
+        superposition_score = getattr(snapshot, "superposition_score", superposition_score)
+
+    if snapshot is not None:
+        if not unresolved_tension_beats:
+            raw_t = getattr(snapshot, "unresolved_tension_beats", 0)
+            unresolved_tension_beats = 0 if raw_t is None else int(raw_t)
+        if not superposition_retries:
+            raw_r = getattr(snapshot, "superposition_retries", 0)
+            superposition_retries = 0 if raw_r is None else int(raw_r)
+        if not superposition_score:
+            raw_s = getattr(snapshot, "superposition_score", 0.0)
+            superposition_score = 0.0 if raw_s is None else float(raw_s)
+
+    stage_lbl = (str(current_stage or "Idle")).strip() or "Idle"
     score = float(superposition_score or 0.0)
+    tension = int(unresolved_tension_beats or 0)
+    retries = int(superposition_retries or 0)
+
+    parts = [f"Stage: {stage_lbl}"]
     if score > 0.0:
         lh_lbl = format_technique_label(lh_technique, compact=True)
         rh_lbl = format_technique_label(rh_technique, compact=True)
-        return f"Stage: {stage_lbl} · LH: {lh_lbl} · RH: {rh_lbl} · Fit: {score:.0%}"
-    return f"Stage: {stage_lbl}"
+        parts.extend([f"LH: {lh_lbl}", f"RH: {rh_lbl}", f"Fit: {score:.0%}"])
+    if tension > 0:
+        parts.append(f"Tension: {tension}b")
+    if retries > 0:
+        parts.append(f"Retries: {retries}")
+    return " · ".join(parts)
 
 
 def _make_snapshot(**kwargs: Any) -> PianoStateSnapshot:
@@ -342,7 +371,10 @@ def match_flowchart_stage(stage_text: str) -> str:
     s = (stage_text or "").strip().lower()
     if not s or "idle" in s:
         return ""
-    if any(tok in s for tok in ("superposition", "super-position", "sound good", "candidate")):
+    if any(
+        tok in s
+        for tok in ("superposition", "super-position", "sound good", "make sense", "makes sense", "candidate")
+    ):
         return "superposition"
     if any(
         tok in s
@@ -412,13 +444,12 @@ class PianoUIController:
         self.on_decision_ui = on_decision_ui
         self.on_controls_ui = on_controls_ui
 
-        default_bpm = config.default_bpm if config is not None else 100
         self._gen_lock = threading.Lock()
         self._session_gen: int = 0
         self._stopping: bool = False
         self.snapshot = _make_snapshot(
             status="idle",
-            bpm=default_bpm,
+            bpm=0,
             queued_events=0,
             subdivision_index=0,
             subdivision_label="1",
@@ -518,7 +549,7 @@ class PianoUIController:
             status="starting",
             key_signature=self.snapshot.key_signature,
             time_signature=self.snapshot.time_signature,
-            bpm=self.snapshot.bpm,
+            bpm=0,
             lh_clef=str(getattr(self.snapshot, "lh_clef", "Bass") or "Bass"),
             rh_clef=str(getattr(self.snapshot, "rh_clef", "Treble") or "Treble"),
             measure=1,
@@ -599,7 +630,7 @@ class PianoUIController:
                 status="idle",
                 key_signature=self.snapshot.key_signature,
                 time_signature=self.snapshot.time_signature,
-                bpm=self.snapshot.bpm,
+                bpm=0,
                 lh_clef=str(getattr(self.snapshot, "lh_clef", "Bass") or "Bass"),
                 rh_clef=str(getattr(self.snapshot, "rh_clef", "Treble") or "Treble"),
                 active_notes=[],
@@ -760,7 +791,7 @@ class PianoDemoWindow(Gtk.ApplicationWindow):
         # Telemetry pills
         key_pill, self.key_label = self._make_telemetry_pill("KEY", "C major")
         meter_pill, self.meter_label = self._make_telemetry_pill("METER", "4/4")
-        bpm_pill, self.bpm_label = self._make_telemetry_pill("TEMPO", f"{self.config.default_bpm} BPM")
+        bpm_pill, self.bpm_label = self._make_telemetry_pill("TEMPO", "—")
         clef_pill, self.clef_label = self._make_telemetry_pill("CLEFS", "RH Treble / LH Bass")
         measure_pill, self.measure_label = self._make_telemetry_pill("POS", "M1 · 1")
         queue_pill, self.queue_label = self._make_telemetry_pill("QUEUE", "Queue: 0t (0.0b)")
@@ -911,7 +942,7 @@ class PianoDemoWindow(Gtk.ApplicationWindow):
         # Update telemetry labels
         self.key_label.set_text(snapshot.key_signature or "C major")
         self.meter_label.set_text(snapshot.time_signature or "4/4")
-        self.bpm_label.set_text(f"{snapshot.bpm} BPM")
+        self.bpm_label.set_text(f"{snapshot.bpm} BPM" if (snapshot.bpm or 0) > 0 else "—")
         self.clef_label.set_text(format_clefs_text(rh_clef, lh_clef))
         sub_label = getattr(snapshot, "subdivision_label", None)
         self.measure_label.set_text(
@@ -922,12 +953,19 @@ class PianoDemoWindow(Gtk.ApplicationWindow):
         )
         raw_score = getattr(snapshot, "superposition_score", 0.0)
         superposition_score = 0.0 if raw_score is None else float(raw_score)
+        raw_tension = getattr(snapshot, "unresolved_tension_beats", 0)
+        unresolved_tension_beats = 0 if raw_tension is None else int(raw_tension)
+        raw_retries = getattr(snapshot, "superposition_retries", 0)
+        superposition_retries = 0 if raw_retries is None else int(raw_retries)
         self.stage_detail_label.set_text(
             format_stage_detail_text(
                 snapshot.current_stage,
                 lh_tech,
                 rh_tech,
                 superposition_score,
+                unresolved_tension_beats=unresolved_tension_beats,
+                superposition_retries=superposition_retries,
+                snapshot=snapshot,
             )
         )
         self.technique_label.set_text(format_hands_technique_text(lh_tech, rh_tech))
