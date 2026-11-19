@@ -36,7 +36,7 @@ To keep the model practical and intuitive, we bake in the physical realities of 
 ## Running the App & Tests
 
 ### Graphical Piano UI (GTK4)
-Launch the interactive 88-key piano desktop application with Start/Stop controls, clef, pedal, free-finger, and queue-depth telemetry, audio synthesis, a threaded producer-consumer playback queue (driven by a persistent keep-alive HTTP/TLS client), and the live `opencode/jev-1.13-free` decision trace:
+Launch the interactive 88-key piano desktop application with Start/Stop controls, live **10-finger (`LH 5–1`, `RH 1–5`) and per-hand technique indicators** (`Block Chord`, `Roll`, `Indep. Fingers`, `Melody`, `Hold`/`Rest`), clef, pedal, and queue-depth telemetry, single-threaded PortAudio synthesis with staggered rolled-chord audio, a threaded producer-consumer playback queue (driven by a persistent keep-alive HTTP/TLS client), and the live `opencode/jev-1.13-free` decision trace:
 
 ```bash
 python3 main.py

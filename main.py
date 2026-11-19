@@ -4,10 +4,11 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import fields as dataclass_fields
 import os
 from pathlib import Path
 import sys
-from typing import List, Optional
+from typing import Any, List, Optional
 
 from piano_demo.audio import PianoAudioSynth
 from piano_demo.config import load_config
@@ -35,8 +36,19 @@ def _maybe_reexec_system_python() -> None:
         os.execve(SYSTEM_PYTHON, [SYSTEM_PYTHON, str(Path(__file__).resolve()), *sys.argv[1:]], env)
 
 
+def _make_dataclass_compat(cls: Any, **kwargs: Any) -> Any:
+    """Construct a dataclass instance, setting any forward-contract attrs safely."""
+    supported = {f.name for f in dataclass_fields(cls)}
+    filtered = {k: v for k, v in kwargs.items() if k in supported}
+    inst = cls(**filtered)
+    for k, v in kwargs.items():
+        if k not in supported:
+            setattr(inst, k, v)
+    return inst
+
+
 def build_sample_preview_snapshot() -> PianoStateSnapshot:
-    """Create a rich multi-hand + sustain-pedal snapshot for preview rendering."""
+    """Create a rich multi-hand, multi-finger + sustain-pedal snapshot for preview rendering."""
     notes = [
         ActiveNote(
             midi=36,
@@ -49,58 +61,93 @@ def build_sample_preview_snapshot() -> PianoStateSnapshot:
             articulation="legato",
             sustained_by_pedal=True,
         ),
-        ActiveNote(
-            midi=48,
-            note_name="C3",
+        _make_dataclass_compat(
+            ActiveNote,
+            midi=45,
+            note_name="A2",
             hand="LH",
             finger=5,
             duration_beats=1.0,
             remaining_beats=1.0,
             velocity=84,
             articulation="legato",
+            onset_offset_sec=0.0,
         ),
-        ActiveNote(
-            midi=55,
-            note_name="G3",
+        _make_dataclass_compat(
+            ActiveNote,
+            midi=52,
+            note_name="E3",
+            hand="LH",
+            finger=2,
+            duration_beats=1.0,
+            remaining_beats=1.0,
+            velocity=82,
+            articulation="legato",
+            onset_offset_sec=0.035,
+        ),
+        _make_dataclass_compat(
+            ActiveNote,
+            midi=57,
+            note_name="A3",
             hand="LH",
             finger=1,
             duration_beats=1.0,
             remaining_beats=1.0,
             velocity=80,
             articulation="legato",
+            onset_offset_sec=0.070,
         ),
-        ActiveNote(
+        _make_dataclass_compat(
+            ActiveNote,
             midi=64,
             note_name="E4",
             hand="RH",
             finger=1,
-            duration_beats=0.5,
-            remaining_beats=0.5,
-            velocity=92,
-            articulation="accent",
+            duration_beats=1.0,
+            remaining_beats=1.0,
+            velocity=90,
+            articulation="tenuto",
+            onset_offset_sec=0.0,
         ),
-        ActiveNote(
+        _make_dataclass_compat(
+            ActiveNote,
             midi=68,
             note_name="G#4",
             hand="RH",
-            finger=3,
+            finger=2,
             duration_beats=0.5,
             remaining_beats=0.5,
-            velocity=90,
+            velocity=88,
             articulation="legato",
+            onset_offset_sec=0.0,
         ),
-        ActiveNote(
-            midi=71,
-            note_name="B4",
+        _make_dataclass_compat(
+            ActiveNote,
+            midi=72,
+            note_name="C5",
+            hand="RH",
+            finger=4,
+            duration_beats=0.5,
+            remaining_beats=0.5,
+            velocity=94,
+            articulation="accent",
+            onset_offset_sec=0.0,
+        ),
+        _make_dataclass_compat(
+            ActiveNote,
+            midi=76,
+            note_name="E5",
             hand="RH",
             finger=5,
-            duration_beats=0.5,
-            remaining_beats=0.5,
+            duration_beats=0.25,
+            remaining_beats=0.25,
             velocity=96,
-            articulation="legato",
+            articulation="staccato",
+            onset_offset_sec=0.0,
         ),
     ]
-    return PianoStateSnapshot(
+    return _make_dataclass_compat(
+        PianoStateSnapshot,
         status="playing",
         key_signature="A minor",
         time_signature="4/4",
@@ -109,8 +156,10 @@ def build_sample_preview_snapshot() -> PianoStateSnapshot:
         beat=2.5,
         active_notes=notes,
         pedals=PedalState(sustain=True, soft=False),
-        lh_free_fingers=3,
-        rh_free_fingers=2,
+        lh_free_fingers=2,
+        rh_free_fingers=1,
+        lh_technique="chord_roll",
+        rh_technique="independent_fingers",
         current_stage="Strike & Polyphony",
     )
 
@@ -164,6 +213,8 @@ def run_headless(config_path: Optional[str], max_steps: int) -> int:
                 )
         elif snap.status == "playing":
             last_buffer_progress = None
+            lh_tech = str(getattr(snap, "lh_technique", "idle") or "idle")
+            rh_tech = str(getattr(snap, "rh_technique", "idle") or "idle")
             chord = ", ".join(
                 f"{n.note_name}({n.hand}:f{n.finger})"
                 + ("*" if n.sustained_by_pedal else "")
@@ -173,6 +224,7 @@ def run_headless(config_path: Optional[str], max_steps: int) -> int:
                 f"[State M{snap.measure} B{snap.beat:.1f} | {snap.key_signature} "
                 f"{snap.time_signature} @ {snap.bpm} BPM | "
                 f"Clefs=RH:{rh_clef}/LH:{lh_clef} | Queue={queued} | "
+                f"LH={lh_tech} RH={rh_tech} | "
                 f"Sustain={'ON' if snap.pedals.sustain else 'OFF'} "
                 f"Soft={'ON' if snap.pedals.soft else 'OFF'}] {chord}"
             )

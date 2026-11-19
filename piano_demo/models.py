@@ -107,6 +107,7 @@ class ActiveNote:
     articulation: str
     tied: bool = False
     sustained_by_pedal: bool = False
+    onset_offset_sec: float = 0.0
 
 
 @dataclass
@@ -153,6 +154,8 @@ class PianoStateSnapshot:
     pickup_measure: bool = False
     queued_events: int = 0
     prebuffer_target: int = 3
+    lh_technique: str = "idle"
+    rh_technique: str = "idle"
 
 
 @dataclass
@@ -182,3 +185,6 @@ class ScheduledEvent:
     lh_free_after_release: int = 5
     rh_free_after_release: int = 5
     is_ending: bool = False
+    lh_technique: str = "idle"
+    rh_technique: str = "idle"
+    roll_frames: list[tuple[float, list[ActiveNote]]] = field(default_factory=list)

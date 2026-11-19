@@ -29,12 +29,18 @@ from piano_demo.models import (
     PedalState,
     PianoStateSnapshot,
 )
-from piano_demo.piano_canvas import PianoCanvas, render_piano, render_piano_to_surface
+from piano_demo.piano_canvas import (
+    PianoCanvas,
+    format_technique_label,
+    render_piano,
+    render_piano_to_surface,
+)
 from piano_demo.ui import (
     PianoDemoWindow,
     PianoUIController,
     compute_button_states,
     format_clefs_text,
+    format_hands_technique_text,
     format_probabilities,
     format_queue_text,
     match_flowchart_stage,
@@ -64,6 +70,7 @@ class _MockAudio:
     def __init__(self) -> None:
         self.enabled = True
         self.stop_all_calls = 0
+        self.close_calls = 0
         self.set_enabled_calls: list[bool] = []
 
     def set_enabled(self, enabled: bool) -> None:
@@ -72,6 +79,9 @@ class _MockAudio:
 
     def stop_all(self) -> None:
         self.stop_all_calls += 1
+
+    def close(self) -> None:
+        self.close_calls += 1
 
 
 class TestPianoCanvasRendering(unittest.TestCase):
@@ -166,14 +176,62 @@ class TestPianoCanvasRendering(unittest.TestCase):
     def test_main_render_preview_png(self) -> None:
         snap = build_sample_preview_snapshot()
         self.assertEqual(snap.status, "playing")
-        self.assertGreaterEqual(len(snap.active_notes), 4)
+        self.assertGreaterEqual(len(snap.active_notes), 6)
+        self.assertEqual(getattr(snap, "lh_technique", None), "chord_roll")
+        self.assertEqual(getattr(snap, "rh_technique", None), "independent_fingers")
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            out = render_preview_png(Path(tmpdir) / "preview.png")
+            out_path = Path(tmpdir) / "preview.png"
+            out = render_preview_png(out_path)
             self.assertTrue(out.exists())
             raw = out.read_bytes()
             self.assertTrue(raw.startswith(b"\x89PNG\r\n\x1a\n"))
             self.assertGreater(len(raw), 5000)
+
+            cli_out = Path(tmpdir) / "cli_preview.png"
+            rc = main_mod.main(["--render-preview", str(cli_out)])
+            self.assertEqual(rc, 0)
+            self.assertTrue(cli_out.exists())
+            self.assertTrue(cli_out.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
+
+    def test_ten_finger_indicators_and_technique_labels_render_distinctly(self) -> None:
+        self.assertEqual(format_technique_label("chord_block"), "Block Chord")
+        self.assertEqual(format_technique_label("chord_block", compact=True), "Chord")
+        self.assertEqual(format_technique_label("chord_roll", compact=True), "Roll")
+        self.assertEqual(format_technique_label("independent_fingers"), "Indep. Fingers")
+        self.assertEqual(format_technique_label("independent_fingers", compact=True), "Indep.")
+        self.assertEqual(format_technique_label("single_note"), "Melody")
+        self.assertEqual(format_technique_label("single_note", compact=True), "Note")
+        self.assertEqual(format_technique_label("holding", compact=True), "Hold")
+        self.assertEqual(format_technique_label("rest", compact=True), "Rest")
+
+        snap_a = build_sample_preview_snapshot()
+        snap_b = PianoStateSnapshot(
+            status="playing",
+            active_notes=[
+                ActiveNote(
+                    midi=48,
+                    note_name="C3",
+                    hand="LH",
+                    finger=3,
+                    duration_beats=1.0,
+                    remaining_beats=1.0,
+                    velocity=80,
+                    articulation="legato",
+                )
+            ],
+            lh_free_fingers=4,
+            rh_free_fingers=5,
+        )
+        setattr(snap_b, "lh_technique", "single_note")
+        setattr(snap_b, "rh_technique", "rest")
+
+        surf_a = render_piano_to_surface(snap_a, width=1280, height=280)
+        surf_b = render_piano_to_surface(snap_b, width=1280, height=280)
+        surf_narrow = render_piano_to_surface(snap_a, width=800, height=240)
+
+        self.assertNotEqual(bytes(surf_a.get_data()), bytes(surf_b.get_data()))
+        self.assertGreater(len(set(bytes(surf_narrow.get_data()))), 10)
 
     def test_reexec_helper_and_missing_dep_check(self) -> None:
         self.assertTrue(main_mod._is_gui_dep_missing(ModuleNotFoundError("No module named 'gi'", name="gi")))
@@ -218,6 +276,14 @@ class TestPianoUIController(unittest.TestCase):
         self.assertEqual(format_clefs_text("Bass", "Treble"), "RH Bass / LH Treble")
         self.assertEqual(format_queue_text("buffering", 2, 3), "Buffer: 2/3")
         self.assertEqual(format_queue_text("playing", 3, 3), "Queue: 3 ready")
+        self.assertEqual(
+            format_hands_technique_text("chord_roll", "independent_fingers"),
+            "LH: Roll · RH: Indep. Fingers",
+        )
+        self.assertEqual(
+            format_hands_technique_text("chord_block", "single_note"),
+            "LH: Block Chord · RH: Melody",
+        )
         self.assertEqual(match_flowchart_stage("Setup & Tempo"), "setup")
         self.assertEqual(match_flowchart_stage("Event Count (0-10)"), "count")
         self.assertEqual(match_flowchart_stage("Hand-Span Adaptation"), "span")
@@ -326,6 +392,146 @@ class TestPianoUIController(unittest.TestCase):
         controller.handle_close()
         self.assertEqual(engine.stop_calls, 2)
         self.assertEqual(audio.stop_all_calls, 2)
+        self.assertEqual(audio.close_calls, 1)
+
+    def test_session_gen_drops_stale_worker_callbacks_after_stop_and_restart(self) -> None:
+        engine = _MockEngine()
+        audio = _MockAudio()
+        queued: list[tuple] = []
+        snapshots: list[PianoStateSnapshot] = []
+        decisions: list[DecisionTraceEntry] = []
+
+        controller = PianoUIController(
+            engine=engine,
+            config=self._make_config(),
+            audio=audio,
+            main_thread_dispatch=lambda fn, *args: queued.append((fn, args)),
+            on_snapshot_ui=snapshots.append,
+            on_decision_ui=decisions.append,
+        )
+
+        self.assertEqual(controller.session_gen, 0)
+        controller.start_clicked()
+        gen_play = controller.session_gen
+        self.assertEqual(gen_play, 1)
+
+        # Worker queues state + decision while session_gen == 1 (not yet run on main loop)
+        stale_snap = PianoStateSnapshot(
+            status="playing",
+            measure=4,
+            beat=2.0,
+            queued_events=5,
+            active_notes=[
+                ActiveNote(
+                    midi=60,
+                    note_name="C4",
+                    hand="RH",
+                    finger=1,
+                    duration_beats=1.0,
+                    remaining_beats=1.0,
+                    velocity=90,
+                    articulation="legato",
+                )
+            ],
+            current_stage="Strike & Polyphony",
+        )
+        setattr(stale_snap, "lh_technique", "chord_roll")
+        setattr(stale_snap, "rh_technique", "chord_block")
+        controller.on_engine_state(stale_snap)
+        controller.on_engine_decision(
+            DecisionTraceEntry(
+                step_id=99,
+                stage="Strike & Polyphony",
+                question="Stale question",
+                choice="C4",
+                confidence=0.9,
+            )
+        )
+        self.assertEqual(len(queued), 2)
+
+        # User clicks Stop before main loop drains queued callbacks
+        controller.stop_clicked()
+        self.assertEqual(controller.session_gen, 2)
+        self.assertEqual(audio.close_calls, 0)
+        self.assertEqual(controller.snapshot.status, "idle")
+        self.assertEqual(controller.snapshot.active_notes, [])
+        self.assertEqual(getattr(controller.snapshot, "queued_events", 0), 0)
+        self.assertEqual(getattr(controller.snapshot, "lh_technique", "idle"), "idle")
+        self.assertEqual(getattr(controller.snapshot, "rh_technique", "idle"), "idle")
+
+        # Drain stale queued callbacks — MUST be dropped!
+        for fn, args in queued:
+            fn(*args)
+        queued.clear()
+
+        self.assertEqual(controller.snapshot.status, "idle")
+        self.assertEqual(controller.snapshot.active_notes, [])
+        self.assertEqual(len(decisions), 0)
+
+        # Rapid Start -> Stop -> Start -> Stop cycle
+        for expected_gen in (3, 4, 5, 6):
+            if expected_gen % 2 == 1:
+                controller.start_clicked()
+                self.assertFalse(controller.start_enabled)
+                self.assertTrue(controller.stop_enabled)
+            else:
+                controller.stop_clicked()
+                self.assertTrue(controller.start_enabled)
+                self.assertFalse(controller.stop_enabled)
+                self.assertEqual(controller.snapshot.status, "idle")
+            self.assertEqual(controller.session_gen, expected_gen)
+
+        self.assertEqual(audio.close_calls, 0)
+
+    def test_stop_clicked_idempotent_reentrant_and_exception_safe(self) -> None:
+        class _FlakyEngine(_MockEngine):
+            def stop(self) -> None:
+                self.stop_calls += 1
+                self.running = False
+                raise RuntimeError("stop failed")
+
+        class _FlakyAudio(_MockAudio):
+            def stop_all(self) -> None:
+                self.stop_all_calls += 1
+                raise RuntimeError("audio stop failed")
+
+        engine = _FlakyEngine()
+        audio = _FlakyAudio()
+        reentrant_seen: list[str] = []
+
+        controller: PianoUIController
+
+        def _on_snap(snap: PianoStateSnapshot) -> None:
+            reentrant_seen.append(snap.status)
+            if snap.status == "stopping":
+                # Simulate re-entrant Stop click while already stopping
+                controller.stop_clicked()
+
+        controller = PianoUIController(
+            engine=engine,
+            config=self._make_config(),
+            audio=audio,
+            main_thread_dispatch=lambda fn, *args: fn(*args),
+            on_snapshot_ui=_on_snap,
+        )
+        controller.start_clicked()
+        controller.stop_clicked()
+        # Re-entrant call inside _on_snap was ignored; engine.stop called once
+        self.assertEqual(engine.stop_calls, 1)
+        self.assertEqual(audio.stop_all_calls, 1)
+        self.assertEqual(controller.snapshot.status, "idle")
+        self.assertEqual(controller.snapshot.active_notes, [])
+        self.assertEqual(getattr(controller.snapshot, "queued_events", 0), 0)
+        self.assertEqual(getattr(controller.snapshot, "lh_technique", "idle"), "idle")
+        self.assertEqual(getattr(controller.snapshot, "rh_technique", "idle"), "idle")
+        self.assertTrue(controller.start_enabled)
+        self.assertFalse(controller.stop_enabled)
+
+        # Repeated Stop when already idle is safe and idempotent
+        controller.stop_clicked()
+        controller.stop_clicked()
+        self.assertEqual(controller.snapshot.status, "idle")
+        self.assertEqual(reentrant_seen.count("stopping"), 3)
 
     def test_glib_idle_add_marshaling_from_worker_thread(self) -> None:
         engine = _MockEngine()
@@ -448,6 +654,8 @@ class TestLiveGtkWidgets(unittest.TestCase):
             ],
             current_stage="Strike & Polyphony",
         )
+        setattr(playing_snap, "lh_technique", "chord_roll")
+        setattr(playing_snap, "rh_technique", "independent_fingers")
         win.controller.on_engine_state(playing_snap)
         win.controller.on_engine_decision(
             DecisionTraceEntry(
@@ -472,19 +680,94 @@ class TestLiveGtkWidgets(unittest.TestCase):
         self.assertEqual(win.bpm_label.get_text(), "120 BPM")
         self.assertEqual(win.clef_label.get_text(), "RH Treble / LH Bass")
         self.assertEqual(win.queue_label.get_text(), "Queue: 3 ready")
+        self.assertEqual(win.technique_label.get_text(), "LH: Roll · RH: Indep. Fingers")
         self.assertIsNotNone(win.decision_feed_box.get_first_child())
 
         win.audio_switch.set_active(True)
         win.audio_switch.set_active(False)
         self.assertIn(False, audio.set_enabled_calls)
 
+        # Queue a stale playing snapshot right before clicking Stop; it must be dropped
+        stale_before_stop = PianoStateSnapshot(
+            status="playing",
+            measure=9,
+            beat=4.0,
+            queued_events=4,
+            active_notes=[
+                ActiveNote(
+                    midi=64,
+                    note_name="E4",
+                    hand="RH",
+                    finger=2,
+                    duration_beats=1.0,
+                    remaining_beats=1.0,
+                    velocity=85,
+                    articulation="legato",
+                )
+            ],
+        )
+        win.controller.on_engine_state(stale_before_stop)
         win.stop_button.emit("clicked")
+        for _ in range(20):
+            ctx.iteration(False)
+
         self.assertEqual(engine.stop_calls, 1)
+        self.assertEqual(audio.close_calls, 0)
+        self.assertEqual(win.controller.snapshot.status, "idle")
+        self.assertEqual(win.controller.snapshot.active_notes, [])
+        self.assertEqual(win.status_badge.get_text(), "Idle")
+        self.assertEqual(win.technique_label.get_text(), "LH: Idle · RH: Idle")
+        self.assertTrue(win.start_button.get_sensitive())
+        self.assertFalse(win.stop_button.get_sensitive())
+
+        # Second Start -> Stop cycle on live GTK4
+        win.start_button.emit("clicked")
+        self.assertEqual(engine.start_calls, 2)
+        self.assertFalse(win.start_button.get_sensitive())
+        self.assertTrue(win.stop_button.get_sensitive())
+
+        second_play = PianoStateSnapshot(
+            status="playing",
+            key_signature="F major",
+            time_signature="4/4",
+            bpm=104,
+            queued_events=2,
+            prebuffer_target=3,
+            measure=1,
+            beat=1.0,
+            active_notes=[
+                ActiveNote(
+                    midi=53,
+                    note_name="F3",
+                    hand="LH",
+                    finger=5,
+                    duration_beats=1.0,
+                    remaining_beats=1.0,
+                    velocity=82,
+                    articulation="legato",
+                )
+            ],
+            current_stage="Strike & Polyphony",
+        )
+        setattr(second_play, "lh_technique", "chord_block")
+        setattr(second_play, "rh_technique", "single_note")
+        win.controller.on_engine_state(second_play)
+        for _ in range(30):
+            if win.piano_canvas.snapshot.status == "playing":
+                break
+            ctx.iteration(False)
+        self.assertEqual(win.technique_label.get_text(), "LH: Block Chord · RH: Melody")
+
+        win.stop_button.emit("clicked")
+        self.assertEqual(engine.stop_calls, 2)
+        self.assertEqual(audio.close_calls, 0)
+        self.assertEqual(win.controller.snapshot.status, "idle")
         self.assertTrue(win.start_button.get_sensitive())
         self.assertFalse(win.stop_button.get_sensitive())
 
         win.emit("close-request")
-        self.assertEqual(engine.stop_calls, 2)
+        self.assertEqual(engine.stop_calls, 3)
+        self.assertEqual(audio.close_calls, 1)
         win.destroy()
 
 
@@ -560,6 +843,8 @@ class TestHeadlessCliOutput(unittest.TestCase):
                         )
                     ],
                 )
+                setattr(final, "lh_technique", "chord_roll")
+                setattr(final, "rh_technique", "independent_fingers")
                 self._on_state(final)
                 return PianoStateSnapshot(status="done", measure=1)
 
@@ -579,6 +864,7 @@ class TestHeadlessCliOutput(unittest.TestCase):
         self.assertEqual(out.count("[Buffering 2/3"), 1)
         self.assertIn("Clefs=RH:Treble/LH:Bass", out)
         self.assertIn("Queue=3", out)
+        self.assertIn("LH=chord_roll RH=independent_fingers", out)
 
 
 if __name__ == "__main__":

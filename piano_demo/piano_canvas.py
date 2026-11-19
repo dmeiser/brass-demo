@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 import cairo
 import gi
@@ -48,6 +48,45 @@ BLACK_KEY_OFFSETS = {
     8: 0.0,    # G#
     10: 0.10,  # A#
 }
+
+_TECHNIQUE_LABELS: Dict[str, Tuple[str, str]] = {
+    "chord_block": ("Block Chord", "Chord"),
+    "chord_roll": ("Roll", "Roll"),
+    "independent_fingers": ("Indep. Fingers", "Indep."),
+    "single_note": ("Melody", "Note"),
+    "holding": ("Hold", "Hold"),
+    "hold_or_rest": ("Hold/Rest", "Hold/Rest"),
+    "rest": ("Rest", "Rest"),
+    "idle": ("Idle", "Idle"),
+}
+
+
+def format_technique_label(technique: Optional[str], compact: bool = False) -> str:
+    """Format an internal hand technique identifier for UI or canvas display."""
+    norm = (technique or "idle").strip().lower() or "idle"
+    if norm in _TECHNIQUE_LABELS:
+        full_lbl, compact_lbl = _TECHNIQUE_LABELS[norm]
+        return compact_lbl if compact else full_lbl
+    return norm.replace("_", " ").title()
+
+
+def _collect_held_fingers(snapshot: PianoStateSnapshot) -> Tuple[Set[int], Set[int]]:
+    """Return sets of actively held finger numbers (1..5) for LH and RH."""
+    lh_held: Set[int] = set()
+    rh_held: Set[int] = set()
+    for note in snapshot.active_notes:
+        if note.sustained_by_pedal:
+            continue
+        try:
+            finger = int(note.finger)
+        except (TypeError, ValueError):
+            continue
+        if 1 <= finger <= 5:
+            if (note.hand or "").strip().upper() == "LH":
+                lh_held.add(finger)
+            else:
+                rh_held.add(finger)
+    return lh_held, rh_held
 
 
 def _rounded_bottom_rect(
@@ -133,28 +172,169 @@ def _collect_active_notes(snapshot: PianoStateSnapshot) -> Dict[int, ActiveNote]
     return active
 
 
+def _draw_hand_finger_pill(
+    ctx: cairo.Context,
+    right_x: float,
+    min_left_x: float,
+    cy: float,
+    pill_h: float,
+    hand_label: str,
+    finger_order: Tuple[int, ...],
+    held_fingers: Set[int],
+    technique: str,
+    light_rgb: Tuple[float, float, float],
+    dark_rgb: Tuple[float, float, float],
+    border_rgb: Tuple[float, float, float],
+    bg_rgb: Tuple[float, float, float],
+) -> float:
+    """Draw a hand pill with 5 individual finger cells (5-4-3-2-1 or 1-2-3-4-5) and technique label."""
+    tech_text = format_technique_label(technique, compact=True)
+    is_tech_active = (technique or "idle").strip().lower() not in {"", "idle"}
+
+    label_font = max(8.5, min(10.5, pill_h * 0.42))
+    digit_font = max(8.5, min(10.5, pill_h * 0.43))
+    tech_font = max(8.0, min(9.8, pill_h * 0.38))
+
+    ctx.save()
+    ctx.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+    ctx.set_font_size(label_font)
+    hand_ext = ctx.text_extents(hand_label)
+    ctx.set_font_size(tech_font)
+    tech_ext = ctx.text_extents(tech_text)
+    ctx.restore()
+
+    cell_w = max(13.0, min(17.0, pill_h * 0.64))
+    cell_h = max(13.0, pill_h - 6.0)
+    cell_gap = 2.5
+    cells_total_w = len(finger_order) * cell_w + (len(finger_order) - 1) * cell_gap
+    tech_pad_w = tech_ext.width + 10.0
+
+    pill_w = 8.0 + hand_ext.width + 6.0 + cells_total_w + 6.0 + tech_pad_w + 7.0
+    pill_x = right_x - pill_w
+    if pill_x < min_left_x:
+        return right_x
+
+    pill_y = cy - pill_h / 2.0
+    has_active = bool(held_fingers) or is_tech_active
+
+    # Outer hand capsule
+    _rounded_rect(ctx, pill_x, pill_y, pill_w, pill_h, 5.5)
+    if has_active:
+        ctx.set_source_rgb(*bg_rgb)
+        ctx.fill_preserve()
+        ctx.set_source_rgba(light_rgb[0], light_rgb[1], light_rgb[2], 0.85)
+        ctx.set_line_width(1.15)
+        ctx.stroke()
+    else:
+        ctx.set_source_rgb(0.09, 0.11, 0.16)
+        ctx.fill_preserve()
+        ctx.set_source_rgb(0.21, 0.25, 0.33)
+        ctx.set_line_width(1.0)
+        ctx.stroke()
+
+    # Hand label ("LH" / "RH")
+    cursor_x = pill_x + 8.0
+    _draw_centered_text(
+        ctx,
+        hand_label,
+        cursor_x + hand_ext.width / 2.0,
+        cy,
+        label_font,
+        light_rgb if has_active else (0.58, 0.64, 0.74),
+        bold=True,
+    )
+    cursor_x += hand_ext.width + 6.0
+
+    # 5 individual finger indicators
+    cell_y = cy - cell_h / 2.0
+    for f_num in finger_order:
+        is_held = f_num in held_fingers
+        _rounded_rect(ctx, cursor_x, cell_y, cell_w, cell_h, 3.2)
+        if is_held:
+            grad = cairo.LinearGradient(0.0, cell_y, 0.0, cell_y + cell_h)
+            grad.add_color_stop_rgb(0.0, *light_rgb)
+            grad.add_color_stop_rgb(1.0, *dark_rgb)
+            ctx.set_source(grad)
+            ctx.fill_preserve()
+            ctx.set_source_rgb(*border_rgb)
+            ctx.set_line_width(1.1)
+            ctx.stroke()
+            digit_color: Tuple[float, float, float] = (1.0, 1.0, 1.0)
+        else:
+            ctx.set_source_rgb(0.11, 0.14, 0.20)
+            ctx.fill_preserve()
+            ctx.set_source_rgb(0.22, 0.27, 0.36)
+            ctx.set_line_width(0.85)
+            ctx.stroke()
+            digit_color = (0.46, 0.52, 0.62)
+
+        _draw_centered_text(
+            ctx,
+            str(f_num),
+            cursor_x + cell_w / 2.0,
+            cy,
+            digit_font,
+            digit_color,
+            bold=is_held,
+        )
+        cursor_x += cell_w + cell_gap
+
+    cursor_x += 3.5
+
+    # Technique sub-badge
+    tech_box_h = cell_h
+    tech_box_y = cy - tech_box_h / 2.0
+    _rounded_rect(ctx, cursor_x, tech_box_y, tech_pad_w, tech_box_h, 3.5)
+    if is_tech_active:
+        ctx.set_source_rgba(light_rgb[0], light_rgb[1], light_rgb[2], 0.18)
+        ctx.fill_preserve()
+        ctx.set_source_rgba(light_rgb[0], light_rgb[1], light_rgb[2], 0.55)
+        ctx.set_line_width(0.9)
+        ctx.stroke()
+        tech_fg = border_rgb
+    else:
+        ctx.set_source_rgb(0.10, 0.12, 0.17)
+        ctx.fill_preserve()
+        ctx.set_source_rgb(0.20, 0.24, 0.32)
+        ctx.set_line_width(0.8)
+        ctx.stroke()
+        tech_fg = (0.48, 0.54, 0.63)
+
+    _draw_centered_text(
+        ctx,
+        tech_text,
+        cursor_x + tech_pad_w / 2.0,
+        cy,
+        tech_font,
+        tech_fg,
+        bold=is_tech_active,
+    )
+    return pill_x - 8.0
+
+
 def _draw_top_hud(
     ctx: cairo.Context,
     width: float,
     header_h: float,
     snapshot: PianoStateSnapshot,
 ) -> None:
-    """Render hand color legend, LH/RH free-finger counters, and pedal indicators."""
+    """Render hand color legend, 10 individual finger indicators, techniques, and pedals."""
     cy = header_h * 0.52
-    font_sz = max(9.5, min(12.0, header_h * 0.34))
+    font_sz = max(9.0, min(11.5, header_h * 0.30))
 
-    # Left side: Hand + Pedal color legend
+    # Left side: Hand + Pedal color legend (compact when width is tight)
     x = 14.0
+    compact_legend = width < 960.0
     legend_items = [
-        (LH_LIGHT, False, "Left Hand (LH)"),
-        (RH_LIGHT, False, "Right Hand (RH)"),
-        (SUSTAIN_TEAL, True, "Pedal Sustain"),
+        (LH_LIGHT, False, "LH" if compact_legend else "Left Hand (LH)"),
+        (RH_LIGHT, False, "RH" if compact_legend else "Right Hand (RH)"),
+        (SUSTAIN_TEAL, True, "Sustain" if compact_legend else "Pedal Sustain"),
     ]
     ctx.save()
     ctx.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
     ctx.set_font_size(font_sz)
     for color, is_outline, label in legend_items:
-        swatch_sz = 10.0
+        swatch_sz = 9.5
         _rounded_rect(ctx, x, cy - swatch_sz / 2.0, swatch_sz, swatch_sz, 2.5)
         if is_outline:
             ctx.set_source_rgba(color[0], color[1], color[2], 0.18)
@@ -165,21 +345,22 @@ def _draw_top_hud(
         else:
             ctx.set_source_rgb(*color)
             ctx.fill()
-        x += swatch_sz + 6.0
+        x += swatch_sz + 5.0
         ext = ctx.text_extents(label)
         ctx.set_source_rgb(0.80, 0.84, 0.90)
         ctx.move_to(x, cy - (ext.height / 2.0 + ext.y_bearing))
         ctx.show_text(label)
-        x += ext.width + 16.0
+        x += ext.width + (10.0 if compact_legend else 14.0)
     ctx.restore()
 
-    # Right side: Pedal badges + LH/RH free-finger indicators
+    # Right side: Pedal badges + RH (1-2-3-4-5) + LH (5-4-3-2-1) finger & technique pills
     pedals = snapshot.pedals or PedalState()
-    pill_h = min(22.0, header_h - 8.0)
+    pill_h = min(26.0, max(20.0, header_h - 8.0))
     pill_y = cy - pill_h / 2.0
     right_x = width - 14.0
+    min_left_x = x + 6.0
 
-    badges = [
+    pedal_badges = [
         (
             f"SUSTAIN {'ON' if pedals.sustain else 'OFF'}",
             pedals.sustain,
@@ -192,28 +373,18 @@ def _draw_top_hud(
             SOFT_VIOLET,
             (0.14, 0.16, 0.32),
         ),
-        (
-            f"RH: {snapshot.rh_free_fingers}/5",
-            True,
-            RH_LIGHT,
-            (0.24, 0.13, 0.07),
-        ),
-        (
-            f"LH: {snapshot.lh_free_fingers}/5",
-            True,
-            LH_LIGHT,
-            (0.08, 0.15, 0.28),
-        ),
     ]
 
+    badge_font = max(8.5, min(10.5, font_sz - 0.5))
     ctx.save()
     ctx.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
-    ctx.set_font_size(max(9.0, font_sz - 0.5))
-    for text, is_active, accent, active_bg in badges:
+    ctx.set_font_size(badge_font)
+    for text, is_active, accent, active_bg in pedal_badges:
         ext = ctx.text_extents(text)
-        pill_w = ext.width + 16.0
+        pill_w = ext.width + 14.0
         right_x -= pill_w
-        if right_x < x + 8.0:
+        if right_x < min_left_x:
+            right_x += pill_w
             break
         _rounded_rect(ctx, right_x, pill_y, pill_w, pill_h, 5.0)
         if is_active:
@@ -235,12 +406,48 @@ def _draw_top_hud(
             text,
             right_x + pill_w / 2.0,
             cy,
-            max(9.0, font_sz - 0.5),
+            badge_font,
             txt_color,
             bold=True,
         )
         right_x -= 8.0
     ctx.restore()
+
+    lh_held, rh_held = _collect_held_fingers(snapshot)
+    lh_tech = str(getattr(snapshot, "lh_technique", "idle") or "idle")
+    rh_tech = str(getattr(snapshot, "rh_technique", "idle") or "idle")
+
+    # Draw RH first (rightmost hand pill), then LH to its left so LH sits left of RH
+    right_x = _draw_hand_finger_pill(
+        ctx=ctx,
+        right_x=right_x,
+        min_left_x=min_left_x,
+        cy=cy,
+        pill_h=pill_h,
+        hand_label="RH",
+        finger_order=(1, 2, 3, 4, 5),
+        held_fingers=rh_held,
+        technique=rh_tech,
+        light_rgb=RH_LIGHT,
+        dark_rgb=RH_DARK,
+        border_rgb=RH_BORDER,
+        bg_rgb=(0.20, 0.11, 0.06),
+    )
+    _draw_hand_finger_pill(
+        ctx=ctx,
+        right_x=right_x,
+        min_left_x=min_left_x,
+        cy=cy,
+        pill_h=pill_h,
+        hand_label="LH",
+        finger_order=(5, 4, 3, 2, 1),
+        held_fingers=lh_held,
+        technique=lh_tech,
+        light_rgb=LH_LIGHT,
+        dark_rgb=LH_DARK,
+        border_rgb=LH_BORDER,
+        bg_rgb=(0.07, 0.13, 0.25),
+    )
 
 
 def render_piano(
@@ -261,7 +468,7 @@ def render_piano(
     ctx.rectangle(0.0, 0.0, width, height)
     ctx.fill()
 
-    header_h = min(40.0, max(28.0, height * 0.15))
+    header_h = min(44.0, max(30.0, height * 0.16))
     _draw_top_hud(ctx, width, header_h, snapshot)
 
     pad_x = 12.0

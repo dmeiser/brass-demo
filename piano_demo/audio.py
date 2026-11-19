@@ -28,20 +28,31 @@ def synthesize_chord_pcm(
     if sample_rate <= 0 or duration_sec <= 0.0:
         return b""
 
-    num_samples = max(1, int(round(duration_sec * sample_rate)))
+    base_samples = max(1, int(round(duration_sec * sample_rate)))
     if not notes:
-        return b"\x00\x00" * num_samples
+        return b"\x00\x00" * base_samples
+
+    start_indices = [
+        int(round(max(0.0, float(getattr(note, "onset_offset_sec", 0.0))) * sample_rate))
+        for note in notes
+    ]
+    max_start_idx = max(start_indices, default=0)
+    total_samples = base_samples + max_start_idx
 
     nyquist = sample_rate * 0.48
     attack_sec = 0.014 if soft else 0.006
     attack_samples = max(1, int(attack_sec * sample_rate))
-    release_samples = max(1, min(num_samples // 4, int(0.03 * sample_rate)))
     soft_scale = 0.60 if soft else 1.0
     poly_norm = 1.0 / (max(1.0, len(notes) ** 0.55) * 1.55)
 
     # Precompute per-note harmonic oscillators and exponential decay rates.
-    mix = [0.0] * num_samples
-    for note in notes:
+    mix = [0.0] * total_samples
+    for note, start_idx in zip(notes, start_indices):
+        note_samples = total_samples - start_idx
+        if note_samples <= 0:
+            continue
+        release_samples = max(1, min(note_samples // 4, int(0.03 * sample_rate)))
+
         freq = midi_to_freq(note.midi)
         vel = max(1, min(127, int(note.velocity)))
         vel_gain = ((vel / 127.0) ** 1.35) * soft_scale * poly_norm
@@ -74,7 +85,7 @@ def synthesize_chord_pcm(
             continue
 
         env = vel_gain
-        for i in range(num_samples):
+        for i in range(note_samples):
             val = 0.0
             for osc in harmonics:
                 amp, k, y0, y1 = osc
@@ -86,11 +97,11 @@ def synthesize_chord_pcm(
             # Fast attack ramp, exponential hammer decay, and click-free tail fade.
             att = (i + 1) / attack_samples if i < attack_samples else 1.0
             rel = (
-                (num_samples - i) / release_samples
-                if i >= num_samples - release_samples
+                (note_samples - i) / release_samples
+                if i >= note_samples - release_samples
                 else 1.0
             )
-            mix[i] += val * env * att * rel
+            mix[start_idx + i] += val * env * att * rel
             env *= decay_step
 
     pcm = array("h")
@@ -112,10 +123,11 @@ class PianoAudioSynth:
         self._lock = threading.RLock()
         self._cond = threading.Condition(self._lock)
         self._play_gen = 0
+        self._shutdown = False
         self._pending_job: tuple[int, list[ActiveNote], int, PedalState] | None = None
         self._worker: threading.Thread | None = None
         self._active_proc: subprocess.Popen[bytes] | None = None
-        self._active_stream: object | None = None
+        # PortAudio instances and streams belong exclusively to piano-audio-worker.
         self._pa_instance: object | None = None
         self._backend: str | None = None
         self._unavailable_backends: set[str] = set()
@@ -136,7 +148,7 @@ class PianoAudioSynth:
         if not notes:
             return
         with self._lock:
-            if not self._enabled:
+            if self._shutdown or not self._enabled:
                 return
             self._play_gen += 1
             gen = self._play_gen
@@ -152,14 +164,11 @@ class PianoAudioSynth:
     def stop_all(self) -> None:
         """Immediately halt any active or queued playback."""
         proc: subprocess.Popen[bytes] | None = None
-        stream = None
         with self._lock:
             self._play_gen += 1
             self._pending_job = None
             proc = self._active_proc
             self._active_proc = None
-            stream = self._active_stream
-            self._active_stream = None
             self._cond.notify_all()
 
         if proc is not None:
@@ -167,26 +176,40 @@ class PianoAudioSynth:
                 proc.terminate()
             except Exception:
                 pass
-        if stream is not None:
-            try:
-                stream.stop_stream()
-                stream.close()
-            except Exception:
-                pass
 
     def close(self) -> None:
-        """Stop playback and terminate background audio resources."""
-        self.stop_all()
+        """Stop playback and cleanly shut down the background audio worker."""
+        proc: subprocess.Popen[bytes] | None = None
+        worker: threading.Thread | None = None
         with self._lock:
-            pa = self._pa_instance
-            self._pa_instance = None
-        if pa is not None:
+            self._shutdown = True
+            self._play_gen += 1
+            self._pending_job = None
+            proc = self._active_proc
+            self._active_proc = None
+            worker = self._worker
+            self._cond.notify_all()
+
+        if proc is not None:
             try:
-                pa.terminate()
+                proc.terminate()
             except Exception:
                 pass
 
+        if (
+            worker is not None
+            and worker.is_alive()
+            and worker is not threading.current_thread()
+        ):
+            worker.join(timeout=2.0)
+
+        with self._lock:
+            if self._worker is worker and (worker is None or not worker.is_alive()):
+                self._worker = None
+
     def _ensure_worker_locked(self) -> None:
+        if self._shutdown:
+            return
         if self._worker is not None and self._worker.is_alive():
             return
         self._worker = threading.Thread(
@@ -196,35 +219,54 @@ class PianoAudioSynth:
         )
         self._worker.start()
 
+    def _is_cancelled(self, gen: int) -> bool:
+        with self._lock:
+            return self._shutdown or not self._enabled or gen != self._play_gen
+
+    def _terminate_pyaudio(self) -> None:
+        """Terminate PortAudio exclusively on piano-audio-worker."""
+        pa = self._pa_instance
+        self._pa_instance = None
+        if pa is not None:
+            try:
+                pa.terminate()  # type: ignore[attr-defined]
+            except Exception:
+                pass
+
     def _worker_loop(self) -> None:
-        while True:
-            with self._lock:
-                while self._pending_job is None:
-                    self._cond.wait(timeout=1.0)
-                    if self._pending_job is None:
-                        continue
-                job = self._pending_job
-                self._pending_job = None
+        try:
+            while True:
+                with self._lock:
+                    while self._pending_job is None and not self._shutdown:
+                        self._cond.wait(timeout=0.5)
+                    if self._shutdown:
+                        break
+                    job = self._pending_job
+                    self._pending_job = None
 
-            gen, notes, bpm, pedals = job
-            if not self.enabled or gen != self._get_gen():
-                continue
+                if job is None:
+                    continue
+                gen, notes, bpm, pedals = job
+                if self._is_cancelled(gen):
+                    continue
 
-            max_beats = max((max(0.25, n.duration_beats) for n in notes), default=1.0)
-            beat_sec = 60.0 / max(20, bpm)
-            duration_sec = max_beats * beat_sec * (1.35 if pedals.sustain else 1.0)
-            duration_sec = max(0.15, min(2.5, duration_sec))
+                max_beats = max((max(0.25, n.duration_beats) for n in notes), default=1.0)
+                beat_sec = 60.0 / max(20, bpm)
+                duration_sec = max_beats * beat_sec * (1.35 if pedals.sustain else 1.0)
+                duration_sec = max(0.15, min(2.5, duration_sec))
 
-            pcm = synthesize_chord_pcm(
-                notes,
-                duration_sec=duration_sec,
-                sample_rate=self.sample_rate,
-                soft=pedals.soft,
-            )
-            if not pcm or gen != self._get_gen():
-                continue
+                pcm = synthesize_chord_pcm(
+                    notes,
+                    duration_sec=duration_sec,
+                    sample_rate=self.sample_rate,
+                    soft=pedals.soft,
+                )
+                if not pcm or self._is_cancelled(gen):
+                    continue
 
-            self._output_pcm(pcm, gen)
+                self._output_pcm(pcm, gen)
+        finally:
+            self._terminate_pyaudio()
 
     def _get_gen(self) -> int:
         with self._lock:
@@ -237,6 +279,8 @@ class PianoAudioSynth:
             self._unavailable_backends.add("pyaudio")
 
         for cmd in ("pw-play", "paplay", "aplay"):
+            if self._is_cancelled(gen):
+                return
             if cmd in self._unavailable_backends:
                 continue
             if shutil.which(cmd) is None:
@@ -252,42 +296,43 @@ class PianoAudioSynth:
         except Exception:
             return False
 
+        if self._is_cancelled(gen):
+            return True
+
         stream = None
+        failed = False
         try:
-            with self._lock:
-                if self._pa_instance is None:
-                    self._pa_instance = pyaudio.PyAudio()
-                pa = self._pa_instance
+            if self._pa_instance is None:
+                self._pa_instance = pyaudio.PyAudio()
+            pa = self._pa_instance
             stream = pa.open(  # type: ignore[attr-defined]
                 format=pyaudio.paInt16,
                 channels=1,
                 rate=self.sample_rate,
                 output=True,
             )
-            with self._lock:
-                if gen != self._play_gen or not self._enabled:
-                    stream.close()
-                    return True
-                self._active_stream = stream
 
-            chunk_bytes = 4096
+            chunk_bytes = 1024
             for offset in range(0, len(pcm), chunk_bytes):
-                if gen != self._get_gen() or not self.enabled:
+                if self._is_cancelled(gen):
                     break
                 stream.write(pcm[offset : offset + chunk_bytes])
             return True
         except Exception:
+            failed = True
             return False
         finally:
-            with self._lock:
-                if self._active_stream is stream:
-                    self._active_stream = None
             if stream is not None:
                 try:
                     stream.stop_stream()
+                except Exception:
+                    pass
+                try:
                     stream.close()
                 except Exception:
                     pass
+            if failed:
+                self._terminate_pyaudio()
 
     def _try_cli_player(self, cmd: str, pcm: bytes, gen: int) -> bool:
         tmp_path: str | None = None
@@ -301,7 +346,7 @@ class PianoAudioSynth:
                 wf.setframerate(self.sample_rate)
                 wf.writeframes(pcm)
 
-            if gen != self._get_gen() or not self.enabled:
+            if self._is_cancelled(gen):
                 return True
 
             proc = subprocess.Popen(
@@ -310,17 +355,32 @@ class PianoAudioSynth:
                 stderr=subprocess.DEVNULL,
             )
             with self._lock:
+                if self._is_cancelled(gen):
+                    try:
+                        proc.terminate()
+                    except Exception:
+                        pass
+                    return True
                 self._active_proc = proc
 
             while proc.poll() is None:
-                if gen != self._get_gen() or not self.enabled:
-                    proc.terminate()
+                if self._is_cancelled(gen):
+                    try:
+                        proc.terminate()
+                    except Exception:
+                        pass
                     break
                 threading.Event().wait(0.02)
 
+            if proc.poll() is None:
+                try:
+                    proc.wait(timeout=0.2)
+                except Exception:
+                    pass
+
             rc = proc.returncode
             # Non-zero exit when not interrupted indicates unusable audio daemon.
-            if gen == self._get_gen() and self.enabled and rc not in (0, None):
+            if not self._is_cancelled(gen) and rc not in (0, None):
                 return False
             return True
         except Exception:

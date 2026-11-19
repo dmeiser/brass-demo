@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from collections import deque
+from dataclasses import fields as dataclass_fields
 from pathlib import Path
+import threading
 from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
 
 import gi
@@ -16,8 +18,8 @@ from piano_demo.audio import PianoAudioSynth
 from piano_demo.config import AppConfig, load_config
 from piano_demo.decision_client import SystemOneDecisionClient
 from piano_demo.decision_tree import PianoDecisionEngine
-from piano_demo.models import DecisionTraceEntry, PianoStateSnapshot
-from piano_demo.piano_canvas import PianoCanvas
+from piano_demo.models import DecisionTraceEntry, PedalState, PianoStateSnapshot
+from piano_demo.piano_canvas import PianoCanvas, format_technique_label
 
 RUNNING_STATUSES = frozenset({"starting", "thinking", "buffering", "playing", "stopping"})
 TERMINAL_OR_IDLE_STATUSES = frozenset({"idle", "done", "error"})
@@ -113,6 +115,15 @@ button.btn-stop:disabled {
     font-size: 12px;
     color: #e2e8f0;
     font-weight: 700;
+}
+.technique-pill {
+    background-color: #161f2e;
+    border: 1px solid #2b384d;
+    border-radius: 999px;
+    padding: 3px 10px;
+    font-size: 11px;
+    font-weight: 700;
+    color: #cbd5e1;
 }
 .status-badge {
     border-radius: 999px;
@@ -274,6 +285,27 @@ def format_queue_text(
     return f"Queue: {queued} ready"
 
 
+def format_hands_technique_text(
+    lh_technique: Optional[str] = "idle",
+    rh_technique: Optional[str] = "idle",
+) -> str:
+    """Format per-hand techniques concisely for the studio UI."""
+    lh_lbl = format_technique_label(lh_technique, compact=False)
+    rh_lbl = format_technique_label(rh_technique, compact=False)
+    return f"LH: {lh_lbl} · RH: {rh_lbl}"
+
+
+def _make_snapshot(**kwargs: Any) -> PianoStateSnapshot:
+    """Construct a PianoStateSnapshot safely across parallel model updates."""
+    supported = {f.name for f in dataclass_fields(PianoStateSnapshot)}
+    filtered = {k: v for k, v in kwargs.items() if k in supported}
+    snap = PianoStateSnapshot(**filtered)
+    for k, v in kwargs.items():
+        if k not in supported:
+            setattr(snap, k, v)
+    return snap
+
+
 def match_flowchart_stage(stage_text: str) -> str:
     """Map an arbitrary stage/trace label onto one of FLOWCHART_STAGES keys."""
     s = (stage_text or "").strip().lower()
@@ -348,12 +380,27 @@ class PianoUIController:
         self.on_controls_ui = on_controls_ui
 
         default_bpm = config.default_bpm if config is not None else 100
-        self.snapshot = PianoStateSnapshot(status="idle", bpm=default_bpm)
+        self._gen_lock = threading.Lock()
+        self._session_gen: int = 0
+        self._stopping: bool = False
+        self.snapshot = _make_snapshot(
+            status="idle",
+            bpm=default_bpm,
+            queued_events=0,
+            lh_technique="idle",
+            rh_technique="idle",
+        )
         self.decision_history: Deque[DecisionTraceEntry] = deque(maxlen=max_history)
         self.active_stage_key: str = ""
         self.audio_enabled: bool = config.audio_enabled if config is not None else True
         self.start_enabled: bool = True
         self.stop_enabled: bool = False
+
+    @property
+    def session_gen(self) -> int:
+        """Current monotonically increasing Start/Stop session generation."""
+        with self._gen_lock:
+            return self._session_gen
 
     def bind_engine(self, engine: Any) -> None:
         """Attach the PianoDecisionEngine after construction."""
@@ -396,25 +443,54 @@ class PianoUIController:
         if self.on_decision_ui is not None:
             self.on_decision_ui(entry)
 
+    def _apply_snapshot_if_current(self, gen: int, snapshot: PianoStateSnapshot) -> None:
+        """Drop stale worker snapshots whose session_gen no longer matches."""
+        with self._gen_lock:
+            if gen != self._session_gen or self._stopping:
+                return
+        self._apply_snapshot_on_main(snapshot)
+
+    def _apply_decision_if_current(self, gen: int, entry: DecisionTraceEntry) -> None:
+        """Drop stale worker decisions whose session_gen no longer matches."""
+        with self._gen_lock:
+            if gen != self._session_gen or self._stopping:
+                return
+        self._apply_decision_on_main(entry)
+
     def on_engine_state(self, snapshot: PianoStateSnapshot) -> None:
         """Engine callback (any thread): marshals state snapshot to the GTK main thread."""
-        self._dispatch(self._apply_snapshot_on_main, snapshot)
+        with self._gen_lock:
+            if self._stopping:
+                return
+            gen = self._session_gen
+        self._dispatch(self._apply_snapshot_if_current, gen, snapshot)
 
     def on_engine_decision(self, entry: DecisionTraceEntry) -> None:
         """Engine callback (any thread): marshals decision trace entry to GTK main thread."""
-        self._dispatch(self._apply_decision_on_main, entry)
+        with self._gen_lock:
+            if self._stopping:
+                return
+            gen = self._session_gen
+        self._dispatch(self._apply_decision_if_current, gen, entry)
 
     def start_clicked(self) -> None:
         """Start button handler: starts engine and updates sensitivity."""
-        if self.engine is None or self._is_engine_running():
+        if self._stopping or self.engine is None or self._is_engine_running():
             return
-        starting_snap = PianoStateSnapshot(
+        with self._gen_lock:
+            self._session_gen += 1
+        starting_snap = _make_snapshot(
             status="starting",
             key_signature=self.snapshot.key_signature,
             time_signature=self.snapshot.time_signature,
             bpm=self.snapshot.bpm,
+            lh_clef=str(getattr(self.snapshot, "lh_clef", "Bass") or "Bass"),
+            rh_clef=str(getattr(self.snapshot, "rh_clef", "Treble") or "Treble"),
             measure=1,
             beat=1.0,
+            queued_events=0,
+            lh_technique="idle",
+            rh_technique="idle",
             current_stage="Setup",
         )
         self._apply_snapshot_on_main(starting_snap)
@@ -426,49 +502,79 @@ class PianoUIController:
         try:
             self.engine.start()
         except Exception as exc:
-            err_snap = PianoStateSnapshot(
+            err_snap = _make_snapshot(
                 status="error",
                 key_signature=self.snapshot.key_signature,
                 time_signature=self.snapshot.time_signature,
                 bpm=self.snapshot.bpm,
+                queued_events=0,
+                lh_technique="idle",
+                rh_technique="idle",
                 current_stage="Error",
                 error_message=str(exc),
             )
             self._apply_snapshot_on_main(err_snap)
 
     def stop_clicked(self) -> None:
-        """Stop button handler: stops engine cleanly and halts audio."""
-        if self.engine is not None:
-            stopping_snap = PianoStateSnapshot(
-                status="stopping",
-                key_signature=self.snapshot.key_signature,
-                time_signature=self.snapshot.time_signature,
-                bpm=self.snapshot.bpm,
-                measure=self.snapshot.measure,
-                beat=self.snapshot.beat,
-                active_notes=list(self.snapshot.active_notes),
-                pedals=self.snapshot.pedals,
-                lh_free_fingers=self.snapshot.lh_free_fingers,
-                rh_free_fingers=self.snapshot.rh_free_fingers,
-                current_stage="Stopping",
-                last_decision=self.snapshot.last_decision,
-            )
-            self._apply_snapshot_on_main(stopping_snap)
-            self.engine.stop()
+        """Stop button handler: idempotently stops engine, halts audio, and resets to idle."""
+        if self._stopping:
+            return
+        self._stopping = True
+        try:
+            with self._gen_lock:
+                self._session_gen += 1
 
-        if self.audio is not None:
-            self.audio.stop_all()
+            if self.engine is not None:
+                stopping_snap = _make_snapshot(
+                    status="stopping",
+                    key_signature=self.snapshot.key_signature,
+                    time_signature=self.snapshot.time_signature,
+                    bpm=self.snapshot.bpm,
+                    lh_clef=str(getattr(self.snapshot, "lh_clef", "Bass") or "Bass"),
+                    rh_clef=str(getattr(self.snapshot, "rh_clef", "Treble") or "Treble"),
+                    measure=self.snapshot.measure,
+                    beat=self.snapshot.beat,
+                    active_notes=list(self.snapshot.active_notes),
+                    pedals=self.snapshot.pedals,
+                    lh_free_fingers=self.snapshot.lh_free_fingers,
+                    rh_free_fingers=self.snapshot.rh_free_fingers,
+                    lh_technique=str(getattr(self.snapshot, "lh_technique", "idle") or "idle"),
+                    rh_technique=str(getattr(self.snapshot, "rh_technique", "idle") or "idle"),
+                    queued_events=0,
+                    current_stage="Stopping",
+                    last_decision=self.snapshot.last_decision,
+                )
+                self._apply_snapshot_on_main(stopping_snap)
+                try:
+                    self.engine.stop()
+                except Exception:
+                    pass
 
-        # If engine stopped synchronously (e.g. test mock or already exited), return to idle
-        if not self._is_engine_running():
-            idle_snap = PianoStateSnapshot(
+            if self.audio is not None:
+                try:
+                    self.audio.stop_all()
+                except Exception:
+                    pass
+
+            idle_snap = _make_snapshot(
                 status="idle",
                 key_signature=self.snapshot.key_signature,
                 time_signature=self.snapshot.time_signature,
                 bpm=self.snapshot.bpm,
+                lh_clef=str(getattr(self.snapshot, "lh_clef", "Bass") or "Bass"),
+                rh_clef=str(getattr(self.snapshot, "rh_clef", "Treble") or "Treble"),
+                active_notes=[],
+                pedals=PedalState(),
+                lh_free_fingers=5,
+                rh_free_fingers=5,
+                queued_events=0,
+                lh_technique="idle",
+                rh_technique="idle",
                 current_stage="Idle",
             )
             self._apply_snapshot_on_main(idle_snap)
+        finally:
+            self._stopping = False
 
     def set_audio_enabled(self, enabled: bool) -> None:
         """Toggle synthesizer audio output."""
@@ -478,10 +584,23 @@ class PianoUIController:
 
     def handle_close(self) -> None:
         """Clean shutdown when the window closes."""
+        with self._gen_lock:
+            self._session_gen += 1
         if self.engine is not None:
-            self.engine.stop()
+            try:
+                self.engine.stop()
+            except Exception:
+                pass
         if self.audio is not None:
-            self.audio.stop_all()
+            try:
+                self.audio.stop_all()
+            except Exception:
+                pass
+            if hasattr(self.audio, "close"):
+                try:
+                    self.audio.close()
+                except Exception:
+                    pass
 
 
 class PianoDemoWindow(Gtk.ApplicationWindow):
@@ -662,6 +781,15 @@ class PianoDemoWindow(Gtk.ApplicationWindow):
         self.stage_detail_label.add_css_class("studio-subtitle")
         self.stage_detail_label.set_xalign(0.0)
         stage_header.append(self.stage_detail_label)
+
+        stage_spacer = Gtk.Box()
+        stage_spacer.set_hexpand(True)
+        stage_header.append(stage_spacer)
+
+        self.technique_label = Gtk.Label(label="LH: Idle · RH: Idle")
+        self.technique_label.add_css_class("technique-pill")
+        stage_header.append(self.technique_label)
+
         decision_panel.append(stage_header)
 
         # Flowchart Stage Pipeline bar
@@ -694,6 +822,15 @@ class PianoDemoWindow(Gtk.ApplicationWindow):
 
     def _on_close_request(self, _window: Gtk.Window) -> bool:
         self.controller.handle_close()
+        if (
+            self.audio is not None
+            and self.controller.audio is not self.audio
+            and hasattr(self.audio, "close")
+        ):
+            try:
+                self.audio.close()
+            except Exception:
+                pass
         return False
 
     def _apply_control_sensitivity(self, start_enabled: bool, stop_enabled: bool) -> None:
@@ -705,6 +842,8 @@ class PianoDemoWindow(Gtk.ApplicationWindow):
 
         rh_clef = str(getattr(snapshot, "rh_clef", "Treble") or "Treble")
         lh_clef = str(getattr(snapshot, "lh_clef", "Bass") or "Bass")
+        lh_tech = str(getattr(snapshot, "lh_technique", "idle") or "idle")
+        rh_tech = str(getattr(snapshot, "rh_technique", "idle") or "idle")
         raw_queued = getattr(snapshot, "queued_events", 0)
         queued_events = 0 if raw_queued is None else int(raw_queued)
         raw_target = getattr(snapshot, "prebuffer_target", 3)
@@ -738,6 +877,7 @@ class PianoDemoWindow(Gtk.ApplicationWindow):
             format_queue_text(norm_status, queued_events, prebuffer_target)
         )
         self.stage_detail_label.set_text(f"Stage: {snapshot.current_stage or 'Idle'}")
+        self.technique_label.set_text(format_hands_technique_text(lh_tech, rh_tech))
 
         # Highlight active flowchart stage
         active_key = self.controller.active_stage_key
