@@ -20,6 +20,8 @@ DEFAULT_COMPOSITION_CONTEXT_MAX_CHARS = 12000
 DEFAULT_SUPERPOSITION_CANDIDATES = 3
 DEFAULT_SUPERPOSITION_MAX_RETRIES = 2
 DEFAULT_MAX_TENSION_BEATS = 2
+DEFAULT_SAMPLING_TEMPERATURE = 0.0
+DEFAULT_SAMPLING_TOP_P = 0.92
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG_PATH = REPO_ROOT / ".config"
@@ -95,6 +97,8 @@ class AppConfig:
     superposition_candidates: int = DEFAULT_SUPERPOSITION_CANDIDATES
     superposition_max_retries: int = DEFAULT_SUPERPOSITION_MAX_RETRIES
     max_tension_beats: int = DEFAULT_MAX_TENSION_BEATS
+    sampling_temperature: float = DEFAULT_SAMPLING_TEMPERATURE
+    sampling_top_p: float = DEFAULT_SAMPLING_TOP_P
 
     def __post_init__(self) -> None:
         self.provider = _normalize_provider(self.provider)
@@ -118,6 +122,8 @@ class AppConfig:
         self.superposition_candidates = max(1, min(5, int(self.superposition_candidates)))
         self.superposition_max_retries = max(0, min(5, int(self.superposition_max_retries)))
         self.max_tension_beats = max(1, min(8, int(self.max_tension_beats)))
+        self.sampling_temperature = max(0.0, min(2.0, float(self.sampling_temperature)))
+        self.sampling_top_p = max(0.1, min(1.0, float(self.sampling_top_p)))
 
     def to_dict(self, include_api_key: bool = True) -> dict[str, Any]:
         """Serialize configuration to a JSON-compatible dictionary."""
@@ -140,6 +146,8 @@ class AppConfig:
             "superposition_candidates": self.superposition_candidates,
             "superposition_max_retries": self.superposition_max_retries,
             "max_tension_beats": self.max_tension_beats,
+            "sampling_temperature": self.sampling_temperature,
+            "sampling_top_p": self.sampling_top_p,
         }
 
     def __repr__(self) -> str:
@@ -157,7 +165,9 @@ class AppConfig:
             f"composition_context_max_chars={self.composition_context_max_chars!r}, "
             f"superposition_candidates={self.superposition_candidates!r}, "
             f"superposition_max_retries={self.superposition_max_retries!r}, "
-            f"max_tension_beats={self.max_tension_beats!r})"
+            f"max_tension_beats={self.max_tension_beats!r}, "
+            f"sampling_temperature={self.sampling_temperature!r}, "
+            f"sampling_top_p={self.sampling_top_p!r})"
         )
 
 
@@ -211,6 +221,18 @@ def load_config(config_path: Path | str | None = None) -> AppConfig:
         if raw_max_tension_beats is None
         else int(raw_max_tension_beats)
     )
+    raw_sampling_temperature = data.get("sampling_temperature")
+    sampling_temperature = (
+        DEFAULT_SAMPLING_TEMPERATURE
+        if raw_sampling_temperature is None
+        else float(raw_sampling_temperature)
+    )
+    raw_sampling_top_p = data.get("sampling_top_p")
+    sampling_top_p = (
+        DEFAULT_SAMPLING_TOP_P
+        if raw_sampling_top_p is None
+        else float(raw_sampling_top_p)
+    )
 
     return AppConfig(
         provider=provider,
@@ -228,6 +250,8 @@ def load_config(config_path: Path | str | None = None) -> AppConfig:
         superposition_candidates=superposition_candidates,
         superposition_max_retries=superposition_max_retries,
         max_tension_beats=max_tension_beats,
+        sampling_temperature=sampling_temperature,
+        sampling_top_p=sampling_top_p,
     )
 
 
@@ -292,6 +316,8 @@ def bootstrap_config_from_opencode(
         superposition_candidates=DEFAULT_SUPERPOSITION_CANDIDATES,
         superposition_max_retries=DEFAULT_SUPERPOSITION_MAX_RETRIES,
         max_tension_beats=DEFAULT_MAX_TENSION_BEATS,
+        sampling_temperature=DEFAULT_SAMPLING_TEMPERATURE,
+        sampling_top_p=DEFAULT_SAMPLING_TOP_P,
     )
 
     target_path.parent.mkdir(parents=True, exist_ok=True)

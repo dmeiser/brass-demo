@@ -228,17 +228,34 @@ class TestDecisionEngine(unittest.TestCase):
         rh_action: str = "chord_block",
         sustain: str = "up",
         soft: str = "up",
+        lh_finger_nouls: dict[int, float] | None = None,
+        rh_finger_nouls: dict[int, float] | None = None,
     ) -> dict[str, DecisionAnswer]:
-        return {
+        lh_tokens = set(lh_fingers.split("_")) if lh_fingers else set()
+        rh_tokens = set(rh_fingers.split("_")) if rh_fingers else set()
+        ans: dict[str, DecisionAnswer] = {
             "lh_rhythm_pattern": _choice("lh_rhythm_pattern", lh_pattern),
             "rh_rhythm_pattern": _choice("rh_rhythm_pattern", rh_pattern),
-            "lh_fingers": _choice("lh_fingers", lh_fingers),
-            "rh_fingers": _choice("rh_fingers", rh_fingers),
             "lh_action": _choice("lh_action", lh_action),
             "rh_action": _choice("rh_action", rh_action),
             "sustain_pedal": _choice("sustain_pedal", sustain),
             "soft_pedal": _choice("soft_pedal", soft),
         }
+        for f in (5, 4, 3, 2, 1):
+            val = (
+                lh_finger_nouls[f]
+                if lh_finger_nouls is not None and f in lh_finger_nouls
+                else (0.90 if f"f{f}" in lh_tokens else 0.05)
+            )
+            ans[f"lh_f{f}_play"] = _noul(f"lh_f{f}_play", val)
+        for f in (1, 2, 3, 4, 5):
+            val = (
+                rh_finger_nouls[f]
+                if rh_finger_nouls is not None and f in rh_finger_nouls
+                else (0.90 if f"f{f}" in rh_tokens else 0.05)
+            )
+            ans[f"rh_f{f}_play"] = _noul(f"rh_f{f}_play", val)
+        return ans
 
     @staticmethod
     def _superposition_answers(
@@ -247,6 +264,7 @@ class TestDecisionEngine(unittest.TestCase):
         k: int = 3,
         verdicts: dict[int, str] | None = None,
         sound_good_confs: dict[int, float] | None = None,
+        too_repetitive: dict[int, float] | None = None,
     ) -> dict[str, DecisionAnswer]:
         default_scores = scores or {
             i: (0.91 if i == winner else 0.45) for i in range(1, k + 1)
@@ -272,6 +290,10 @@ class TestDecisionEngine(unittest.TestCase):
                 f"candidate_{i}_makes_sense",
                 default_scores.get(i, 0.4),
             )
+            ans[f"candidate_{i}_too_repetitive"] = _noul(
+                f"candidate_{i}_too_repetitive",
+                (too_repetitive or {}).get(i, 0.10),
+            )
         ans["superposition_choice"] = _choice(
             "superposition_choice",
             f"candidate_{winner}",
@@ -291,6 +313,7 @@ class TestDecisionEngine(unittest.TestCase):
 
         def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
             keys = {q.key for q in questions}
+            self.assertEqual(next(iter(state.keys())), "composition_played_so_far")
             self.assertIn("composition_so_far", state)
             if "key_signature" in keys:
                 setup_keys_seen.update(keys)
@@ -308,8 +331,16 @@ class TestDecisionEngine(unittest.TestCase):
                 expected_keys = {
                     "lh_rhythm_pattern",
                     "rh_rhythm_pattern",
-                    "lh_fingers",
-                    "rh_fingers",
+                    "lh_f5_play",
+                    "lh_f4_play",
+                    "lh_f3_play",
+                    "lh_f2_play",
+                    "lh_f1_play",
+                    "rh_f1_play",
+                    "rh_f2_play",
+                    "rh_f3_play",
+                    "rh_f4_play",
+                    "rh_f5_play",
                     "lh_action",
                     "rh_action",
                     "sustain_pedal",
@@ -320,10 +351,10 @@ class TestDecisionEngine(unittest.TestCase):
                 self.assertIn("rh_fingers_state", state)
                 self.assertIn("subdivision_index", state)
                 self.assertIn("subdivision_label", state)
-                # Primary grip questions must not dilute probabilities with hold_or_rest when free fingers exist.
-                for fkey in ("lh_fingers", "rh_fingers"):
-                    fq = next(q for q in questions if q.key == fkey)
-                    self.assertNotIn("hold_or_rest", fq.criteria)
+                for q in questions:
+                    if q.key.endswith("_play"):
+                        self.assertEqual(q.qtype, "noul")
+                        self.assertEqual(q.criteria, {"true": "Yes", "false": "No"})
                 beat_idx["n"] += 1
                 if beat_idx["n"] == 1:
                     return self._grid_answers(
@@ -730,9 +761,9 @@ class TestDecisionEngine(unittest.TestCase):
                         "f1": "free",
                     },
                 )
-                lh_f_q = next(q for q in questions if q.key == "lh_fingers")
-                self.assertNotIn("f5", lh_f_q.criteria)
-                self.assertNotIn("f5_f3_f1", lh_f_q.criteria)
+                self.assertNotIn("lh_f5_play", keys)
+                for free_f in (4, 3, 2, 1):
+                    self.assertIn(f"lh_f{free_f}_play", keys)
                 return self._grid_answers(
                     rh_pattern="quarter_on_1",
                     rh_fingers="f4",
@@ -1171,19 +1202,19 @@ class TestDecisionEngine(unittest.TestCase):
 
         self.assertEqual(
             pitch_instructions["s0_lh_f5_pitch"],
-            "What note should the left pinky finger play?",
+            "Given what has been played so far in this composition, what note should the left pinky finger play next?",
         )
         self.assertEqual(
             pitch_instructions["s0_lh_f1_pitch"],
-            "What note should the left thumb play?",
+            "Given what has been played so far in this composition, what note should the left thumb play next?",
         )
         self.assertEqual(
             pitch_instructions["s0_rh_f3_pitch"],
-            "What note should the right middle finger play?",
+            "Given what has been played so far in this composition, what note should the right middle finger play next?",
         )
         self.assertEqual(
             duration_instructions["s0_lh_f5_duration"],
-            "What duration should the left pinky finger hold?",
+            "Given what has been played so far in this composition, what duration should the left pinky finger hold?",
         )
 
         forbidden_coaching = (
@@ -1427,8 +1458,9 @@ class TestDecisionEngine(unittest.TestCase):
                         lh_action="independent_fingers",
                     )
                 beat2_lh_state.update(state["lh_fingers_state"])
-                lh_f_q = next(q for q in questions if q.key == "lh_fingers")
-                beat2_lh_finger_options.extend(lh_f_q.criteria.keys())
+                beat2_lh_finger_options.extend(
+                    q.key for q in questions if q.key.startswith("lh_f")
+                )
                 return self._grid_answers(
                     lh_pattern="quarter_on_1",
                     rh_pattern="quarter_on_1",
@@ -1490,9 +1522,12 @@ class TestDecisionEngine(unittest.TestCase):
                 "f1": "free",
             },
         )
-        # f5 is held, so no option using f5 may be offered in lh_fingers on Beat 2!
-        self.assertTrue(all("f5" not in opt for opt in beat2_lh_finger_options))
-        self.assertIn("f3_f1", beat2_lh_finger_options)
+        # f5 is held, so lh_f5_play is omitted on Beat 2 while lh_f4_play..lh_f1_play are asked!
+        self.assertNotIn("lh_f5_play", beat2_lh_finger_options)
+        self.assertEqual(
+            beat2_lh_finger_options,
+            ["lh_f4_play", "lh_f3_play", "lh_f2_play", "lh_f1_play"],
+        )
 
         # On Beat 2 strike, C2 (LH f5) is still held alongside new A2 (f3), C3 (f1), F4 (RH f4)!
         beat2_strike = [
@@ -1539,9 +1574,10 @@ class TestDecisionEngine(unittest.TestCase):
                         set(q.criteria.keys()),
                         {"chord_block", "chord_roll", "independent_fingers"},
                     )
-                for fkey in ("lh_fingers", "rh_fingers"):
-                    fq = next(item for item in questions if item.key == fkey)
-                    self.assertNotIn("hold_or_rest", fq.criteria)
+                for fq in questions:
+                    if fq.key.endswith("_play"):
+                        self.assertEqual(fq.qtype, "noul")
+                        self.assertEqual(fq.criteria, {"true": "Yes", "false": "No"})
                 beat_idx["n"] += 1
                 if beat_idx["n"] == 1:
                     return self._grid_answers(
@@ -1742,14 +1778,22 @@ class TestDecisionEngine(unittest.TestCase):
                 self.assertEqual(
                     q_map,
                     {
-                        "lh_rhythm_pattern": "What rhythm pattern should the left hand play on this beat?",
-                        "rh_rhythm_pattern": "What rhythm pattern should the right hand play on this beat?",
-                        "lh_fingers": "Which free left-hand fingers should play?",
-                        "rh_fingers": "Which free right-hand fingers should play?",
-                        "lh_action": "How should the left hand play multiple fingers?",
-                        "rh_action": "How should the right hand play multiple fingers?",
-                        "sustain_pedal": "What should the right foot do with the sustain pedal?",
-                        "soft_pedal": "What should the left foot do with the soft pedal?",
+                        "lh_rhythm_pattern": "Given what has been played so far in this composition, what rhythm pattern should the left hand play next?",
+                        "rh_rhythm_pattern": "Given what has been played so far in this composition, what rhythm pattern should the right hand play next?",
+                        "lh_f5_play": "Given what has been played so far in this composition, should the left pinky finger play on this beat?",
+                        "lh_f4_play": "Given what has been played so far in this composition, should the left ring finger play on this beat?",
+                        "lh_f3_play": "Given what has been played so far in this composition, should the left middle finger play on this beat?",
+                        "lh_f2_play": "Given what has been played so far in this composition, should the left index finger play on this beat?",
+                        "lh_f1_play": "Given what has been played so far in this composition, should the left thumb play on this beat?",
+                        "rh_f1_play": "Given what has been played so far in this composition, should the right thumb play on this beat?",
+                        "rh_f2_play": "Given what has been played so far in this composition, should the right index finger play on this beat?",
+                        "rh_f3_play": "Given what has been played so far in this composition, should the right middle finger play on this beat?",
+                        "rh_f4_play": "Given what has been played so far in this composition, should the right ring finger play on this beat?",
+                        "rh_f5_play": "Given what has been played so far in this composition, should the right pinky finger play on this beat?",
+                        "lh_action": "Given what has been played so far in this composition, how should the left hand play multiple fingers?",
+                        "rh_action": "Given what has been played so far in this composition, how should the right hand play multiple fingers?",
+                        "sustain_pedal": "Given what has been played so far in this composition, what should the right foot do with the sustain pedal?",
+                        "soft_pedal": "Given what has been played so far in this composition, what should the left foot do with the soft pedal?",
                     },
                 )
                 beat_idx["n"] += 1
@@ -1853,42 +1897,42 @@ class TestDecisionEngine(unittest.TestCase):
         final_snap = engine.run_sync()
         self.assertEqual(final_snap.status, "done")
 
-        # Verify Call 2 human finger names and slot disambiguation ("on 1", "on 1a"):
+        # Verify Call 2 human finger names, composition-so-far phrasing, and slot disambiguation ("on 1", "on 1a"):
         self.assertEqual(
             call2_questions_seen[0]["s0_lh_f2_pitch"],
-            "What note should the left index finger play?",
+            "Given what has been played so far in this composition, what note should the left index finger play next?",
         )
         self.assertEqual(
             call2_questions_seen[0]["s0_lh_f2_duration"],
-            "What duration should the left index finger hold?",
+            "Given what has been played so far in this composition, what duration should the left index finger hold?",
         )
         self.assertEqual(
             call2_questions_seen[0]["s0_rh_f1_pitch"],
-            "What note should the right thumb play on 1?",
+            "Given what has been played so far in this composition, what note should the right thumb play on 1?",
         )
         self.assertEqual(
             call2_questions_seen[0]["s3_rh_f3_pitch"],
-            "What note should the right middle finger play on 1a?",
+            "Given what has been played so far in this composition, what note should the right middle finger play on 1a?",
         )
         self.assertEqual(
             call2_questions_seen[0]["s3_rh_f3_duration"],
-            "What duration should the right middle finger hold on 1a?",
+            "Given what has been played so far in this composition, what duration should the right middle finger hold on 1a?",
         )
         self.assertEqual(
             call2_questions_seen[0]["lh_articulation"],
-            "What articulation should the left hand use?",
+            "Given what has been played so far in this composition, what articulation should the left hand use?",
         )
         self.assertEqual(
             call2_questions_seen[0]["rh_dynamic"],
-            "What dynamic should the right hand use?",
+            "Given what has been played so far in this composition, what dynamic should the right hand use?",
         )
         self.assertEqual(
             call2_questions_seen[0]["is_song_done"],
-            "Is this musical composition done?",
+            "Given what has been played so far in this composition, is this musical composition done?",
         )
         self.assertEqual(
             call2_questions_seen[0]["navigation_direction"],
-            "What should happen next in this musical composition?",
+            "Given what has been played so far in this composition, what should happen next?",
         )
 
         # Verify Super-Positioning questions and candidates in state:
@@ -1897,13 +1941,16 @@ class TestDecisionEngine(unittest.TestCase):
         self.assertEqual(
             sp_q_map,
             {
-                "candidate_1_sound_good": "Candidate 1: Would this sound good?",
-                "candidate_1_makes_sense": "Candidate 1: Does this make sense for this composition?",
-                "candidate_2_sound_good": "Candidate 2: Would this sound good?",
-                "candidate_2_makes_sense": "Candidate 2: Does this make sense for this composition?",
-                "candidate_3_sound_good": "Candidate 3: Would this sound good?",
-                "candidate_3_makes_sense": "Candidate 3: Does this make sense for this composition?",
-                "superposition_choice": "Which candidate continuation sounds best and makes the most sense for this composition?",
+                "candidate_1_sound_good": "Candidate 1: Given what has been played so far, would this sound good?",
+                "candidate_1_makes_sense": "Candidate 1: Given what has been played so far, does this make sense for this composition?",
+                "candidate_1_too_repetitive": "Candidate 1: Given what has been played so far, is this too repetitive?",
+                "candidate_2_sound_good": "Candidate 2: Given what has been played so far, would this sound good?",
+                "candidate_2_makes_sense": "Candidate 2: Given what has been played so far, does this make sense for this composition?",
+                "candidate_2_too_repetitive": "Candidate 2: Given what has been played so far, is this too repetitive?",
+                "candidate_3_sound_good": "Candidate 3: Given what has been played so far, would this sound good?",
+                "candidate_3_makes_sense": "Candidate 3: Given what has been played so far, does this make sense for this composition?",
+                "candidate_3_too_repetitive": "Candidate 3: Given what has been played so far, is this too repetitive?",
+                "superposition_choice": "Given what has been played so far, which candidate continuation sounds best and makes the most sense for this composition?",
             },
         )
         sg_q1 = next(
@@ -1923,6 +1970,17 @@ class TestDecisionEngine(unittest.TestCase):
         )
         self.assertEqual(ms_q1.qtype, "noul")
         self.assertEqual(ms_q1.criteria, {"true": "Yes", "false": "No"})
+        tr_q1 = next(
+            q for q in sp_questions_seen[0] if q.key == "candidate_1_too_repetitive"
+        )
+        self.assertEqual(tr_q1.qtype, "noul")
+        self.assertEqual(
+            tr_q1.criteria,
+            {
+                "true": "Yes, it is too repetitive.",
+                "false": "No, it is not too repetitive.",
+            },
+        )
         cands_b1 = sp_states_seen[0]["superposition_candidates"]
         self.assertIn("C3/f2", cands_b1["candidate_1"]["summary"])
         self.assertIn("E3/f2", cands_b1["candidate_2"]["summary"])
@@ -2469,6 +2527,242 @@ class TestDecisionEngine(unittest.TestCase):
         self.assertIn(17, measures_seen)
         self.assertIn(18, measures_seen)
         self.assertEqual(max(measures_seen), 18)
+
+    def test_per_finger_noul_questions_beat1_fallback_and_composition_played_so_far(
+        self,
+    ) -> None:
+        # Beat 1: LH chooses quarter_on_1 and all 5 LH finger noul probabilities are 0.24..0.39
+        #         (sum = 1.60 -> round = 2) -> LH plays top 2 fingers (f5=0.39, f3=0.37) instead of turning into a rest!
+        #         RH chooses quarter_on_1 with sub-0.5 finger nouls (sum = 1.31 -> round = 1, max f2=0.46) -> RH plays f2 (E4 for half=2.0b).
+        # Beat 2: RH f2 is held, so rh_f2_play is excluded from Call 1;
+        #         LH chooses hold_or_rest -> LH rests while RH f4 (0.88) plays G4!
+        call1_states: list[dict] = []
+        call1_key_lists: list[list[str]] = []
+
+        def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
+            keys = {q.key for q in questions}
+            self.assertEqual(next(iter(state.keys())), "composition_played_so_far")
+            if "key_signature" in keys:
+                return {
+                    "key_signature": _choice("key_signature", "C major"),
+                    "time_signature": _choice("time_signature", "4/4"),
+                    "tempo_bpm": _choice("tempo_bpm", "124"),
+                    "musical_style": _choice("musical_style", "classical_lyrical"),
+                    "rh_clef": _choice("rh_clef", "Treble"),
+                    "lh_clef": _choice("lh_clef", "Bass"),
+                    "pickup_measure": _choice("pickup_measure", "beat_1"),
+                    "opening_dynamic": _choice("opening_dynamic", "mp"),
+                }
+            if "lh_rhythm_pattern" in keys:
+                call1_states.append(dict(state))
+                call1_key_lists.append([q.key for q in questions])
+                if len(call1_states) == 1:
+                    return self._grid_answers(
+                        lh_pattern="quarter_on_1",
+                        rh_pattern="quarter_on_1",
+                        lh_finger_nouls={5: 0.39, 4: 0.24, 3: 0.37, 2: 0.28, 1: 0.32},
+                        rh_finger_nouls={1: 0.20, 2: 0.46, 3: 0.35, 4: 0.18, 5: 0.12},
+                    )
+                return self._grid_answers(
+                    lh_pattern="hold_or_rest",
+                    rh_pattern="quarter_on_1",
+                    lh_finger_nouls={5: 0.22, 4: 0.10, 3: 0.15, 2: 0.12, 1: 0.18},
+                    rh_finger_nouls={1: 0.10, 3: 0.15, 4: 0.88, 5: 0.12},
+                )
+            if "is_song_done" in keys:
+                if len(call1_states) == 1:
+                    # Top 2 LH fingers (f5=0.39, f3=0.37) and top 1 RH finger (f2=0.46) must be asked!
+                    self.assertIn("s0_lh_f5_pitch", keys)
+                    self.assertIn("s0_lh_f3_pitch", keys)
+                    self.assertNotIn("s0_lh_f4_pitch", keys)
+                    self.assertNotIn("s0_lh_f2_pitch", keys)
+                    self.assertNotIn("s0_lh_f1_pitch", keys)
+                    self.assertIn("s0_rh_f2_pitch", keys)
+                    return {
+                        "s0_lh_f5_pitch": _choice("s0_lh_f5_pitch", "C2"),
+                        "s0_lh_f5_duration": _choice("s0_lh_f5_duration", "quarter"),
+                        "s0_lh_f3_pitch": _choice("s0_lh_f3_pitch", "G2"),
+                        "s0_lh_f3_duration": _choice("s0_lh_f3_duration", "quarter"),
+                        "lh_articulation": _choice("lh_articulation", "legato"),
+                        "lh_dynamic": _choice("lh_dynamic", "mp"),
+                        "s0_rh_f2_pitch": _choice("s0_rh_f2_pitch", "E4"),
+                        "s0_rh_f2_duration": _choice("s0_rh_f2_duration", "half"),
+                        "rh_articulation": _choice("rh_articulation", "legato"),
+                        "rh_dynamic": _choice("rh_dynamic", "mf"),
+                        "is_song_done": _noul("is_song_done", 0.1),
+                        "navigation_direction": _choice("navigation_direction", "next_beat"),
+                    }
+                self.assertNotIn("s0_lh_f5_pitch", keys)
+                self.assertIn("s0_rh_f4_pitch", keys)
+                return {
+                    "s0_rh_f4_pitch": _choice("s0_rh_f4_pitch", "G4"),
+                    "s0_rh_f4_duration": _choice("s0_rh_f4_duration", "quarter"),
+                    "rh_articulation": _choice("rh_articulation", "legato"),
+                    "rh_dynamic": _choice("rh_dynamic", "mf"),
+                    "is_song_done": _noul("is_song_done", 0.95),
+                    "navigation_direction": _choice("navigation_direction", "next_beat"),
+                }
+            if "superposition_choice" in keys:
+                return self._superposition_answers(winner=1)
+            raise AssertionError(f"Unexpected batch: {keys}")
+
+        engine = PianoDecisionEngine(
+            client=FakeDecisionClient(resolver),
+            config=self._fast_config(),
+        )
+        engine._sleep_until = lambda _end: None  # type: ignore[method-assign]
+        final_snap = engine.run_sync()
+        self.assertEqual(final_snap.status, "done")
+        self.assertEqual(len(call1_states), 2)
+        self.assertEqual(
+            call1_states[0]["composition_played_so_far"],
+            "Start of composition (no notes played yet).",
+        )
+        self.assertIn("C2/f5:quarter", call1_states[1]["composition_played_so_far"])
+        self.assertIn("G2/f3:quarter", call1_states[1]["composition_played_so_far"])
+        self.assertIn("E4/f2:half", call1_states[1]["composition_played_so_far"])
+        self.assertIn("rh_f2_play", call1_key_lists[0])
+        self.assertNotIn("rh_f2_play", call1_key_lists[1])
+
+    def test_superposition_discard_and_retry_when_too_repetitive(self) -> None:
+        # Attempt 1: all candidates have sound_good="yes" and makes_sense=0.90,
+        #            but candidate_i_too_repetitive >= 0.5 -> rejected ("too_repetitive=yes")!
+        # Attempt 2: candidate_1 has too_repetitive=0.75 (rejected), candidate_2 has too_repetitive=0.12 (accepted)!
+        call1_states: list[dict] = []
+        sp_attempts = {"n": 0}
+
+        def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
+            keys = {q.key for q in questions}
+            if "key_signature" in keys:
+                return {
+                    "key_signature": _choice("key_signature", "C major"),
+                    "time_signature": _choice("time_signature", "4/4"),
+                    "tempo_bpm": _choice("tempo_bpm", "124"),
+                    "musical_style": _choice("musical_style", "classical_lyrical"),
+                    "rh_clef": _choice("rh_clef", "Treble"),
+                    "lh_clef": _choice("lh_clef", "Bass"),
+                    "pickup_measure": _choice("pickup_measure", "beat_1"),
+                    "opening_dynamic": _choice("opening_dynamic", "mp"),
+                }
+            if "lh_rhythm_pattern" in keys:
+                call1_states.append(dict(state))
+                return self._grid_answers(
+                    lh_pattern="quarter_on_1",
+                    lh_fingers="f5",
+                    rh_pattern="quarter_on_1",
+                    rh_fingers="f3",
+                )
+            if "is_song_done" in keys:
+                return {
+                    "s0_lh_f5_pitch": _choice("s0_lh_f5_pitch", "C3"),
+                    "s0_lh_f5_duration": _choice("s0_lh_f5_duration", "quarter"),
+                    "lh_articulation": _choice("lh_articulation", "legato"),
+                    "lh_dynamic": _choice("lh_dynamic", "mp"),
+                    "s0_rh_f3_pitch": DecisionAnswer(
+                        key="s0_rh_f3_pitch",
+                        qtype="choice",
+                        choice="E4",
+                        probabilities={"E4": 0.55, "G4": 0.30, "A4": 0.15},
+                        confidence=0.55,
+                    ),
+                    "s0_rh_f3_duration": _choice("s0_rh_f3_duration", "quarter"),
+                    "rh_articulation": _choice("rh_articulation", "legato"),
+                    "rh_dynamic": _choice("rh_dynamic", "mf"),
+                    "is_song_done": _noul("is_song_done", 0.95),
+                    "navigation_direction": _choice("navigation_direction", "next_beat"),
+                }
+            if "superposition_choice" in keys:
+                sp_attempts["n"] += 1
+                if sp_attempts["n"] == 1:
+                    return self._superposition_answers(
+                        winner=1,
+                        scores={1: 0.92, 2: 0.88, 3: 0.85},
+                        verdicts={1: "yes", 2: "yes", 3: "yes"},
+                        too_repetitive={1: 0.85, 2: 0.62, 3: 0.50},
+                    )
+                return self._superposition_answers(
+                    winner=1,
+                    scores={1: 0.95, 2: 0.89, 3: 0.40},
+                    verdicts={1: "yes", 2: "yes", 3: "no"},
+                    too_repetitive={1: 0.78, 2: 0.12, 3: 0.10},
+                )
+            raise AssertionError(f"Unexpected batch: {keys}")
+
+        engine = PianoDecisionEngine(
+            client=FakeDecisionClient(resolver),
+            config=self._fast_config(),
+        )
+        engine._sleep_until = lambda _end: None  # type: ignore[method-assign]
+        final_snap = engine.run_sync(max_steps=1)
+        self.assertEqual(final_snap.status, "done")
+        self.assertEqual(len(call1_states), 2)
+        rej = call1_states[1]["rejected_attempts"][0]
+        self.assertIn("too_repetitive=yes", rej["reason"])
+        self.assertTrue(all(c["reason"] == "too_repetitive=yes" for c in rej["candidates"]))
+        # On Attempt 2, Candidate 1 was rejected as too_repetitive=0.78, so Candidate 2 (G4) won!
+        self.assertEqual(len(engine._planned_composition_history), 1)
+        self.assertIn("G4/f3", engine._planned_composition_history[0]["summary"])
+        self.assertEqual(
+            engine._planned_composition_history[0]["superposition_retries"], 1
+        )
+
+    def test_weighted_probability_sampling_temperature_zero_vs_positive_and_top_p(
+        self,
+    ) -> None:
+        def make_answers() -> dict[str, DecisionAnswer]:
+            return {
+                "pitch": DecisionAnswer(
+                    key="pitch",
+                    qtype="choice",
+                    choice="C4",
+                    probabilities={"C4": 0.55, "E4": 0.38, "G4": 0.07},
+                    confidence=0.55,
+                )
+            }
+
+        valid_pitches = {"C4": "Note C4", "E4": "Note E4", "G4": "Note G4"}
+
+        # 1. Deterministic (sampling_temperature = 0.0): always returns argmax ("C4")
+        cfg_det = self._fast_config()
+        setattr(cfg_det, "sampling_temperature", 0.0)
+        setattr(cfg_det, "sampling_top_p", 0.90)
+        engine_det = PianoDecisionEngine(
+            client=FakeDecisionClient(lambda *_: {}),
+            config=cfg_det,
+        )
+        det_picks = {
+            engine_det._select_choice(make_answers(), "pitch", valid_pitches)
+            for _ in range(40)
+        }
+        self.assertEqual(det_picks, {"C4"})
+
+        # 2. Weighted sampling (sampling_temperature = 1.0, sampling_top_p = 0.90):
+        #    samples both "C4" (0.55) and "E4" (0.38, cumulative 0.93 >= 0.90),
+        #    while filtering out tail option "G4" (0.07).
+        cfg_sample = self._fast_config()
+        setattr(cfg_sample, "sampling_temperature", 1.0)
+        setattr(cfg_sample, "sampling_top_p", 0.90)
+        engine_sample = PianoDecisionEngine(
+            client=FakeDecisionClient(lambda *_: {}),
+            config=cfg_sample,
+        )
+        engine_sample._rng.seed(42)
+        sampled_picks = [
+            engine_sample._select_choice(make_answers(), "pitch", valid_pitches)
+            for _ in range(100)
+        ]
+        self.assertIn("C4", sampled_picks)
+        self.assertIn("E4", sampled_picks)
+        self.assertNotIn("G4", sampled_picks)
+
+        # 3. Per-finger Bernoulli sampling when sampling_temperature > 0.0 vs 0.0:
+        finger_ans = _noul("rh_f3_play", 0.40)
+        self.assertEqual(engine_det._select_finger_play(finger_ans), (False, 0.40))
+        bernoulli_draws = [
+            engine_sample._select_finger_play(finger_ans)[0] for _ in range(100)
+        ]
+        self.assertIn(True, bernoulli_draws)
+        self.assertIn(False, bernoulli_draws)
 
 
 if __name__ == "__main__":

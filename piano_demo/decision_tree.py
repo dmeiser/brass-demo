@@ -6,6 +6,7 @@ from collections.abc import Callable
 from dataclasses import replace
 import json
 import queue
+import random
 import threading
 import time
 from typing import Any
@@ -262,6 +263,16 @@ _SUPERPOSITION_MAKES_SENSE_CRITERIA: dict[str, str] = {
     "false": "No",
 }
 
+_SUPERPOSITION_TOO_REPETITIVE_CRITERIA: dict[str, str] = {
+    "true": "Yes, it is too repetitive.",
+    "false": "No, it is not too repetitive.",
+}
+
+_FINGER_PLAY_CRITERIA: dict[str, str] = {
+    "true": "Yes",
+    "false": "No",
+}
+
 _NOTE_COUNT_LABELS: dict[int, str] = {
     1: "One note",
     2: "Two notes",
@@ -335,6 +346,15 @@ class PianoDecisionEngine:
         self._max_tension_beats = max(
             1, min(8, int(2 if raw_max_tension is None else raw_max_tension))
         )
+        raw_temp = getattr(self._config, "sampling_temperature", 0.0)
+        self._sampling_temperature = max(
+            0.0, min(2.0, float(0.0 if raw_temp is None else raw_temp))
+        )
+        raw_top_p = getattr(self._config, "sampling_top_p", 0.92)
+        self._sampling_top_p = max(
+            0.1, min(1.0, float(0.92 if raw_top_p is None else raw_top_p))
+        )
+        self._rng = random.Random()
 
         self._event_queue: queue.Queue[ScheduledEvent] = queue.Queue(
             maxsize=self._queue_maxsize
@@ -814,7 +834,15 @@ class PianoDecisionEngine:
 
     def _planned_state_context(self) -> dict[str, Any]:
         sub_idx, sub_label = format_beat_subdivision(self._planned_beat)
+        comp_ctx = self._get_capped_composition_context()
+        timeline = str(comp_ctx.get("timeline", "")).strip()
+        comp_played_so_far = (
+            timeline
+            if timeline
+            else "Start of composition (no notes played yet)."
+        )
         ctx: dict[str, Any] = {
+            "composition_played_so_far": comp_played_so_far,
             "key_signature": self._planned_key_signature,
             "time_signature": self._planned_time_signature,
             "bpm": self._planned_bpm,
@@ -850,7 +878,7 @@ class PianoDecisionEngine:
             "recent_notes": list(self._planned_recent_notes[-6:]),
             "navigation_direction": self._planned_navigation,
             "unresolved_tension_beats": self._planned_unresolved_tension_beats,
-            "composition_so_far": self._get_capped_composition_context(),
+            "composition_so_far": comp_ctx,
         }
         if self._planned_unresolved_tension_beats > 0:
             ctx["tension_origin"] = self._planned_tension_origin
@@ -959,6 +987,121 @@ class PianoDecisionEngine:
         if default is not None and default in valid_options:
             return default
         return next(iter(valid_options))
+
+    def _select_choice(
+        self,
+        answers: dict[str, DecisionAnswer],
+        key: str,
+        valid_options: dict[str, Any] | list[str] | tuple[str, ...],
+        default: str | None = None,
+    ) -> str:
+        if self._sampling_temperature <= 0.0:
+            return self._pick_choice(answers, key, valid_options, default)
+
+        ans = answers.get(key)
+        if ans is None or ans.refusal:
+            return self._pick_choice(answers, key, valid_options, default)
+
+        probs = ans.probabilities or {}
+        valid_items = [
+            (opt, float(probs.get(opt, 0.0)))
+            for opt in valid_options
+            if float(probs.get(opt, 0.0)) > 0.0
+        ]
+        if len(valid_items) <= 1:
+            return self._pick_choice(answers, key, valid_options, default)
+
+        valid_items.sort(key=lambda item: item[1], reverse=True)
+        total_raw = sum(p for _, p in valid_items)
+        if total_raw <= 0.0:
+            return self._pick_choice(answers, key, valid_options, default)
+
+        norm_items = [(opt, p / total_raw) for opt, p in valid_items]
+        nucleus: list[tuple[str, float]] = []
+        cum_p = 0.0
+        for opt, p in norm_items:
+            nucleus.append((opt, p))
+            cum_p += p
+            if cum_p >= self._sampling_top_p:
+                break
+
+        if len(nucleus) == 1:
+            return nucleus[0][0]
+
+        inv_temp = 1.0 / max(1e-6, self._sampling_temperature)
+        scaled = [(opt, p ** inv_temp) for opt, p in nucleus]
+        total_scaled = sum(w for _, w in scaled)
+        if total_scaled <= 0.0:
+            return nucleus[0][0]
+
+        r = self._rng.random() * total_scaled
+        acc = 0.0
+        for opt, w in scaled:
+            acc += w
+            if r <= acc:
+                return opt
+        return scaled[-1][0]
+
+    def _select_finger_play(
+        self,
+        ans: DecisionAnswer | None,
+    ) -> tuple[bool, float]:
+        if ans is None or ans.refusal or ans.noul is None:
+            return False, 0.0
+        prob = max(0.0, min(1.0, float(ans.noul)))
+        if self._sampling_temperature <= 0.0:
+            return prob >= 0.5, prob
+        return (prob > 0.0 and self._rng.random() < prob), prob
+
+    def _select_hand_fingers(
+        self,
+        hand: str,
+        free_fingers: list[int],
+        hand_rhythm: str,
+        finger_plays: dict[int, bool],
+        finger_probs: dict[int, float],
+    ) -> list[int]:
+        if hand_rhythm == "hold_or_rest" or not free_fingers:
+            return []
+
+        direct = [f for f in free_fingers if finger_plays.get(f, False)]
+        if direct:
+            return direct
+
+        total_expected = sum(finger_probs.get(f, 0.0) for f in free_fingers)
+        expected = max(1, min(len(free_fingers), int(round(total_expected))))
+        order_rank = {f: idx for idx, f in enumerate(_HAND_FINGER_ORDER[hand])}
+
+        if self._sampling_temperature <= 0.0:
+            ranked = sorted(
+                free_fingers,
+                key=lambda f: (-finger_probs.get(f, 0.0), order_rank.get(f, 99)),
+            )
+            picked = ranked[:expected]
+            return sorted(picked, key=lambda f: order_rank.get(f, 99))
+
+        inv_temp = 1.0 / max(1e-6, self._sampling_temperature)
+        pool = list(free_fingers)
+        picked = []
+        for _ in range(expected):
+            if not pool:
+                break
+            weights = [max(0.0, finger_probs.get(f, 0.0)) ** inv_temp for f in pool]
+            total_w = sum(weights)
+            if total_w <= 0.0:
+                chosen_f = pool.pop(0)
+            else:
+                r = self._rng.random() * total_w
+                acc = 0.0
+                chosen_idx = len(pool) - 1
+                for idx, w in enumerate(weights):
+                    acc += w
+                    if r <= acc:
+                        chosen_idx = idx
+                        break
+                chosen_f = pool.pop(chosen_idx)
+            picked.append(chosen_f)
+        return sorted(picked, key=lambda f: order_rank.get(f, 99))
 
     def _sleep_until(self, end_time: float) -> None:
         # Sleep in <=20ms slices on _stop_event so Stop aborts nearly instantaneously.
@@ -1130,33 +1273,33 @@ class PianoDecisionEngine:
             ),
         ]
         answers = self._ask("Setup", questions)
-        self._planned_key_signature = self._pick_choice(
+        self._planned_key_signature = self._select_choice(
             answers, "key_signature", questions[0].criteria, "C major"
         )
-        self._planned_time_signature = self._pick_choice(
+        self._planned_time_signature = self._select_choice(
             answers, "time_signature", questions[1].criteria, "4/4"
         )
-        tempo_choice = self._pick_choice(
+        tempo_choice = self._select_choice(
             answers, "tempo_bpm", questions[2].criteria, "96"
         )
         try:
             self._planned_bpm = max(20, int(tempo_choice))
         except ValueError:
             self._planned_bpm = 96
-        self._planned_musical_style = self._pick_choice(
+        self._planned_musical_style = self._select_choice(
             answers, "musical_style", questions[3].criteria, "classical_lyrical"
         )
-        self._planned_rh_clef = self._pick_choice(
+        self._planned_rh_clef = self._select_choice(
             answers, "rh_clef", questions[4].criteria, "Treble"
         )
-        self._planned_lh_clef = self._pick_choice(
+        self._planned_lh_clef = self._select_choice(
             answers, "lh_clef", questions[5].criteria, "Bass"
         )
-        pickup_choice = self._pick_choice(
+        pickup_choice = self._select_choice(
             answers, "pickup_measure", questions[6].criteria, "beat_1"
         )
         self._planned_pickup_measure = pickup_choice == "pickup_anacrusis"
-        self._planned_opening_dynamic = self._pick_choice(
+        self._planned_opening_dynamic = self._select_choice(
             answers, "opening_dynamic", questions[7].criteria, "mp"
         )
 
@@ -1398,8 +1541,6 @@ class PianoDecisionEngine:
         rh_rhythm_criteria = self._valid_rhythm_pattern_criteria(
             "RH", free_rh_initial, len(free_lh_initial), slot_indices, allow_silent_beat
         )
-        lh_finger_criteria = self._valid_finger_combo_criteria("LH", free_lh_initial)
-        rh_finger_criteria = self._valid_finger_combo_criteria("RH", free_rh_initial)
         style_criteria = self._valid_multi_finger_style_criteria()
 
         sustain_criteria = {
@@ -1412,56 +1553,68 @@ class PianoDecisionEngine:
             "down": "Soft pedal down",
         }
 
-        call1_questions = [
+        call1_questions: list[DecisionQuestion] = [
             DecisionQuestion(
                 key="lh_rhythm_pattern",
                 qtype="choice",
-                instructions="What rhythm pattern should the left hand play on this beat?",
+                instructions="Given what has been played so far in this composition, what rhythm pattern should the left hand play next?",
                 criteria=lh_rhythm_criteria,
             ),
             DecisionQuestion(
                 key="rh_rhythm_pattern",
                 qtype="choice",
-                instructions="What rhythm pattern should the right hand play on this beat?",
+                instructions="Given what has been played so far in this composition, what rhythm pattern should the right hand play next?",
                 criteria=rh_rhythm_criteria,
             ),
-            DecisionQuestion(
-                key="lh_fingers",
-                qtype="choice",
-                instructions="Which free left-hand fingers should play?",
-                criteria=lh_finger_criteria,
-            ),
-            DecisionQuestion(
-                key="rh_fingers",
-                qtype="choice",
-                instructions="Which free right-hand fingers should play?",
-                criteria=rh_finger_criteria,
-            ),
-            DecisionQuestion(
-                key="lh_action",
-                qtype="choice",
-                instructions="How should the left hand play multiple fingers?",
-                criteria=style_criteria,
-            ),
-            DecisionQuestion(
-                key="rh_action",
-                qtype="choice",
-                instructions="How should the right hand play multiple fingers?",
-                criteria=style_criteria,
-            ),
-            DecisionQuestion(
-                key="sustain_pedal",
-                qtype="choice",
-                instructions="What should the right foot do with the sustain pedal?",
-                criteria=sustain_criteria,
-            ),
-            DecisionQuestion(
-                key="soft_pedal",
-                qtype="choice",
-                instructions="What should the left foot do with the soft pedal?",
-                criteria=soft_criteria,
-            ),
         ]
+        for finger in free_lh_initial:
+            human_finger = self._human_finger_name("LH", finger)
+            call1_questions.append(
+                DecisionQuestion(
+                    key=f"lh_f{finger}_play",
+                    qtype="noul",
+                    instructions=f"Given what has been played so far in this composition, should the {human_finger} play on this beat?",
+                    criteria=dict(_FINGER_PLAY_CRITERIA),
+                )
+            )
+        for finger in free_rh_initial:
+            human_finger = self._human_finger_name("RH", finger)
+            call1_questions.append(
+                DecisionQuestion(
+                    key=f"rh_f{finger}_play",
+                    qtype="noul",
+                    instructions=f"Given what has been played so far in this composition, should the {human_finger} play on this beat?",
+                    criteria=dict(_FINGER_PLAY_CRITERIA),
+                )
+            )
+        call1_questions.extend(
+            [
+                DecisionQuestion(
+                    key="lh_action",
+                    qtype="choice",
+                    instructions="Given what has been played so far in this composition, how should the left hand play multiple fingers?",
+                    criteria=style_criteria,
+                ),
+                DecisionQuestion(
+                    key="rh_action",
+                    qtype="choice",
+                    instructions="Given what has been played so far in this composition, how should the right hand play multiple fingers?",
+                    criteria=style_criteria,
+                ),
+                DecisionQuestion(
+                    key="sustain_pedal",
+                    qtype="choice",
+                    instructions="Given what has been played so far in this composition, what should the right foot do with the sustain pedal?",
+                    criteria=sustain_criteria,
+                ),
+                DecisionQuestion(
+                    key="soft_pedal",
+                    qtype="choice",
+                    instructions="Given what has been played so far in this composition, what should the left foot do with the soft pedal?",
+                    criteria=soft_criteria,
+                ),
+            ]
+        )
 
         rejected_attempts: list[dict[str, Any]] = []
         best_attempt_bundle: dict[str, Any] | None = None
@@ -1481,12 +1634,30 @@ class PianoDecisionEngine:
 
             lh_default_pat = self._pick_best_active_pattern(None, lh_rhythm_criteria)
             rh_default_pat = self._pick_best_active_pattern(None, rh_rhythm_criteria)
-            lh_pattern = self._pick_choice(
+            lh_pattern = self._select_choice(
                 c1_ans, "lh_rhythm_pattern", lh_rhythm_criteria, lh_default_pat
             )
-            rh_pattern = self._pick_choice(
+            rh_pattern = self._select_choice(
                 c1_ans, "rh_rhythm_pattern", rh_rhythm_criteria, rh_default_pat
             )
+
+            lh_finger_plays: dict[int, bool] = {}
+            lh_finger_probs: dict[int, float] = {}
+            for finger in free_lh_initial:
+                plays, prob = self._select_finger_play(
+                    c1_ans.get(f"lh_f{finger}_play")
+                )
+                lh_finger_plays[finger] = plays
+                lh_finger_probs[finger] = prob
+
+            rh_finger_plays: dict[int, bool] = {}
+            rh_finger_probs: dict[int, float] = {}
+            for finger in free_rh_initial:
+                plays, prob = self._select_finger_play(
+                    c1_ans.get(f"rh_f{finger}_play")
+                )
+                rh_finger_plays[finger] = plays
+                rh_finger_probs[finger] = prob
 
             # Guard: Beat 1 (and after a completely silent beat) must play >= 1 note.
             if (
@@ -1501,63 +1672,60 @@ class PianoDecisionEngine:
                 rh_best_pat = self._pick_best_active_pattern(
                     c1_ans.get("rh_rhythm_pattern"), rh_rhythm_criteria
                 )
-                lh_prob = (
+                lh_pat_prob = (
                     c1_ans["lh_rhythm_pattern"].probabilities.get(lh_best_pat, 0.0)
                     if "lh_rhythm_pattern" in c1_ans
                     else 0.0
                 )
-                rh_prob = (
+                rh_pat_prob = (
                     c1_ans["rh_rhythm_pattern"].probabilities.get(rh_best_pat, 0.0)
                     if "rh_rhythm_pattern" in c1_ans
                     else 0.0
                 )
-                if free_rh_initial and (not free_lh_initial or rh_prob >= lh_prob):
+                lh_max_f_prob = (
+                    max(lh_finger_probs.get(f, 0.0) for f in free_lh_initial)
+                    if free_lh_initial
+                    else -1.0
+                )
+                rh_max_f_prob = (
+                    max(rh_finger_probs.get(f, 0.0) for f in free_rh_initial)
+                    if free_rh_initial
+                    else -1.0
+                )
+
+                if free_rh_initial and (
+                    not free_lh_initial
+                    or (rh_max_f_prob, rh_pat_prob) >= (lh_max_f_prob, lh_pat_prob)
+                ):
                     rh_pattern = rh_best_pat
                 else:
                     lh_pattern = lh_best_pat
 
-            lh_default_f = self._pick_best_active_fingers(None, lh_finger_criteria)
-            rh_default_f = self._pick_best_active_fingers(None, rh_finger_criteria)
-            raw_lh_fingers = self._pick_choice(
-                c1_ans, "lh_fingers", lh_finger_criteria, lh_default_f
+            chosen_lh_grip = self._select_hand_fingers(
+                "LH",
+                free_lh_initial,
+                lh_pattern,
+                lh_finger_plays,
+                lh_finger_probs,
             )
-            raw_rh_fingers = self._pick_choice(
-                c1_ans, "rh_fingers", rh_finger_criteria, rh_default_f
-            )
-
-            chosen_lh_grip = (
-                []
-                if lh_pattern == "hold_or_rest"
-                else self._resolve_primary_fingers(
-                    "LH",
-                    raw_lh_fingers,
-                    c1_ans.get("lh_fingers"),
-                    lh_finger_criteria,
-                    free_lh_initial,
-                )
-            )
-            chosen_rh_grip = (
-                []
-                if rh_pattern == "hold_or_rest"
-                else self._resolve_primary_fingers(
-                    "RH",
-                    raw_rh_fingers,
-                    c1_ans.get("rh_fingers"),
-                    rh_finger_criteria,
-                    free_rh_initial,
-                )
+            chosen_rh_grip = self._select_hand_fingers(
+                "RH",
+                free_rh_initial,
+                rh_pattern,
+                rh_finger_plays,
+                rh_finger_probs,
             )
 
-            lh_style = self._pick_choice(
+            lh_style = self._select_choice(
                 c1_ans, "lh_action", style_criteria, "chord_block"
             )
-            rh_style = self._pick_choice(
+            rh_style = self._select_choice(
                 c1_ans, "rh_action", style_criteria, "chord_block"
             )
-            sustain_choice = self._pick_choice(
+            sustain_choice = self._select_choice(
                 c1_ans, "sustain_pedal", sustain_criteria, "up"
             )
-            soft_choice = self._pick_choice(
+            soft_choice = self._select_choice(
                 c1_ans, "soft_pedal", soft_criteria, "up"
             )
 
@@ -1677,6 +1845,9 @@ class PianoDecisionEngine:
                             "makes_sense": round(
                                 float(c["makes_sense_score"]), 4
                             ),
+                            "too_repetitive": round(
+                                float(c["too_repetitive_score"]), 4
+                            ),
                             "reason": c["reject_reason"],
                         }
                         for c in eval_result["candidates"]
@@ -1726,7 +1897,7 @@ class PianoDecisionEngine:
             if done_ans is not None and done_ans.noul is not None
             else 0.0
         )
-        self._planned_navigation = self._pick_choice(
+        self._planned_navigation = self._select_choice(
             c2_ans, "navigation_direction", _NAV_CRITERIA, "next_beat"
         )
 
@@ -1929,6 +2100,12 @@ class PianoDecisionEngine:
             )
             vel_by_hand[hand] = _DYNAMIC_VELOCITY[dyn_key]
 
+        primary_note_by_shf: dict[tuple[int, str, int], dict[str, Any]] = {
+            (s, str(item["hand"]), int(item["finger"])): item
+            for s in slot_indices
+            for item in primary_planned_by_slot.get(s, [])
+        }
+
         candidates: list[dict[str, Any]] = []
         for cand_idx in range(1, k + 1):
             rank_idx = cand_idx - 1
@@ -1964,8 +2141,14 @@ class PianoDecisionEngine:
                     h_low = hand.lower()
                     prefix = f"s{s}_{h_low}_f{finger}"
                     pitch_criteria = self._pitch_criteria_for_hand(hand)
-                    primary_pitch = self._pick_choice(
-                        c2_ans, f"{prefix}_pitch", pitch_criteria
+                    primary_item = primary_note_by_shf.get((s, hand, finger))
+                    primary_pitch = (
+                        str(primary_item["note_name"])
+                        if primary_item is not None
+                        and str(primary_item["note_name"]) in pitch_criteria
+                        else self._pick_choice(
+                            c2_ans, f"{prefix}_pitch", pitch_criteria
+                        )
                     )
                     ranked_pitches = _ranked_options(
                         c2_ans.get(f"{prefix}_pitch"),
@@ -1999,6 +2182,10 @@ class PianoDecisionEngine:
                     primary_dur = self._pick_choice(
                         c2_ans, f"{prefix}_duration", _DURATION_BEATS, "quarter"
                     )
+                    if primary_item is not None:
+                        primary_dur = _DURATION_NAME_BY_BEATS.get(
+                            float(primary_item["duration_beats"]), primary_dur
+                        )
                     ranked_durs = _ranked_options(
                         c2_ans.get(f"{prefix}_duration"),
                         _DURATION_BEATS,
@@ -2017,6 +2204,71 @@ class PianoDecisionEngine:
                             "articulation": artic_by_hand[hand],
                         }
                     )
+
+                # If candidate_1 only used 1 finger on a hand and Call 1 had a strong runner-up free finger (0.35 <= noul < 0.5),
+                # enrich candidate_3 with that runner-up finger harmony so Super-Positioning has distinct texture options.
+                if rank_idx >= 2:
+                    for hand in ("LH", "RH"):
+                        hand_plan_fingers = {
+                            f for _s, h, f, *_ in finger_plan if h == hand
+                        }
+                        if len(hand_plan_fingers) != 1:
+                            continue
+                        free_for_hand = self._planned_free_finger_list(hand)
+                        h_low = hand.lower()
+                        runner_ups: list[tuple[float, int]] = []
+                        for f in free_for_hand:
+                            if f in hand_plan_fingers:
+                                continue
+                            f_ans = c1_ans.get(f"{h_low}_f{f}_play")
+                            f_noul = (
+                                float(f_ans.noul)
+                                if f_ans is not None
+                                and not f_ans.refusal
+                                and f_ans.noul is not None
+                                else 0.0
+                            )
+                            if 0.35 <= f_noul < 0.5:
+                                runner_ups.append((f_noul, f))
+                        if not runner_ups:
+                            continue
+                        runner_ups.sort(reverse=True)
+                        ru_finger = runner_ups[0][1]
+                        active_slots_hand = [
+                            s
+                            for s in slot_indices
+                            if any(
+                                item["hand"] == hand for item in cand_by_slot[s]
+                            )
+                        ]
+                        if not active_slots_hand:
+                            continue
+                        s0 = active_slots_hand[0]
+                        base_item = next(
+                            item
+                            for item in cand_by_slot[s0]
+                            if item["hand"] == hand
+                        )
+                        pitch_criteria = self._pitch_criteria_for_hand(hand)
+                        ru_midi = self._pick_harmonious_fallback(
+                            int(base_item["midi"]),
+                            pitch_criteria,
+                            used_in_slot_i[s0],
+                            prefer_up=(ru_finger > int(base_item["finger"]) if hand == "RH" else ru_finger < int(base_item["finger"])),
+                        )
+                        used_in_slot_i[s0].add(ru_midi)
+                        cand_by_slot[s0].append(
+                            {
+                                "midi": ru_midi,
+                                "note_name": midi_to_note_name(ru_midi),
+                                "hand": hand,
+                                "finger": ru_finger,
+                                "duration_beats": float(base_item["duration_beats"]),
+                                "velocity": vel_by_hand[hand],
+                                "articulation": artic_by_hand[hand],
+                            }
+                        )
+                        self._align_pitches_anatomically(cand_by_slot[s0])
 
                 self._apply_independent_duration_differentiation(
                     slot_indices=slot_indices,
@@ -2070,7 +2322,7 @@ class PianoDecisionEngine:
                 DecisionQuestion(
                     key=f"candidate_{i}_sound_good",
                     qtype="choice",
-                    instructions=f"Candidate {i}: Would this sound good?",
+                    instructions=f"Candidate {i}: Given what has been played so far, would this sound good?",
                     criteria=dict(_SUPERPOSITION_SOUND_GOOD_CRITERIA),
                 )
             )
@@ -2079,9 +2331,19 @@ class PianoDecisionEngine:
                     key=f"candidate_{i}_makes_sense",
                     qtype="noul",
                     instructions=(
-                        f"Candidate {i}: Does this make sense for this composition?"
+                        f"Candidate {i}: Given what has been played so far, does this make sense for this composition?"
                     ),
                     criteria=dict(_SUPERPOSITION_MAKES_SENSE_CRITERIA),
+                )
+            )
+            sp_questions.append(
+                DecisionQuestion(
+                    key=f"candidate_{i}_too_repetitive",
+                    qtype="noul",
+                    instructions=(
+                        f"Candidate {i}: Given what has been played so far, is this too repetitive?"
+                    ),
+                    criteria=dict(_SUPERPOSITION_TOO_REPETITIVE_CRITERIA),
                 )
             )
         sp_questions.append(
@@ -2089,8 +2351,8 @@ class PianoDecisionEngine:
                 key="superposition_choice",
                 qtype="choice",
                 instructions=(
-                    "Which candidate continuation sounds best and makes the most sense "
-                    "for this composition?"
+                    "Given what has been played so far, which candidate continuation "
+                    "sounds best and makes the most sense for this composition?"
                 ),
                 criteria={c["key"]: c["summary"] for c in candidates},
             )
@@ -2170,8 +2432,24 @@ class PianoDecisionEngine:
             else:
                 makes_sense_score = 0.85 if i == 1 else 0.5
 
+            ans_rep = sp_answers.get(f"candidate_{i}_too_repetitive")
+            if ans_rep is not None and ans_rep.refusal:
+                too_repetitive_score = 0.0
+            elif (
+                ans_rep is not None
+                and not ans_rep.refusal
+                and ans_rep.noul is not None
+            ):
+                too_repetitive_score = max(0.0, min(1.0, float(ans_rep.noul)))
+            else:
+                too_repetitive_score = 0.0
+            too_repetitive = too_repetitive_score >= 0.5
+
             makes_sense_ok = makes_sense_score >= 0.5
-            if not makes_sense_ok:
+            if too_repetitive:
+                passed = False
+                reject_reason = "too_repetitive=yes"
+            elif not makes_sense_ok:
                 passed = False
                 reject_reason = "makes_sense=no"
             elif sound_good == "no":
@@ -2193,15 +2471,22 @@ class PianoDecisionEngine:
                 if sound_good == "yes"
                 else (1 if sound_good == "yes_with_resolution" else 0)
             )
-            combined_score = (
-                round(makes_sense_score * sound_good_prob, 6)
-                if sound_good != "no"
-                else round(makes_sense_score * (1.0 - sound_good_prob) * 0.5, 6)
-            )
+            if too_repetitive:
+                combined_score = round(
+                    makes_sense_score * (1.0 - too_repetitive_score) * 0.5, 6
+                )
+            elif sound_good != "no":
+                combined_score = round(makes_sense_score * sound_good_prob, 6)
+            else:
+                combined_score = round(
+                    makes_sense_score * (1.0 - sound_good_prob) * 0.5, 6
+                )
 
             cand["sound_good"] = sound_good
             cand["sound_good_prob"] = sound_good_prob
             cand["makes_sense_score"] = makes_sense_score
+            cand["too_repetitive_score"] = too_repetitive_score
+            cand["too_repetitive"] = too_repetitive
             cand["combined_score"] = combined_score
             cand["verdict_rank"] = verdict_rank
             cand["passed"] = passed
@@ -2249,25 +2534,25 @@ class PianoDecisionEngine:
             DecisionQuestion(
                 key="rest_behavior",
                 qtype="choice",
-                instructions="How should held notes and the sustain pedal behave during this rest beat?",
+                instructions="Given what has been played so far in this composition, how should held notes and the sustain pedal behave during this rest beat?",
                 criteria=rest_behavior_criteria,
             ),
             DecisionQuestion(
                 key="is_song_done",
                 qtype="noul",
-                instructions="Is this musical composition done?",
+                instructions="Given what has been played so far in this composition, is this musical composition done?",
                 criteria=_DONE_CRITERIA,
             ),
             DecisionQuestion(
                 key="navigation_direction",
                 qtype="choice",
-                instructions="What should happen next in this musical composition?",
+                instructions="Given what has been played so far in this composition, what should happen next?",
                 criteria=_NAV_CRITERIA,
             ),
         ]
 
         answers = self._ask("Rest Beat & Next", questions)
-        rest_behavior = self._pick_choice(
+        rest_behavior = self._select_choice(
             answers, "rest_behavior", rest_behavior_criteria, "hold_ringing"
         )
         if rest_behavior == "damp_all":
@@ -2354,7 +2639,7 @@ class PianoDecisionEngine:
         self._planned_last_was_rest = True
         ans = answers.get("is_song_done")
         noul_val = float(ans.noul) if ans is not None and ans.noul is not None else 0.0
-        self._planned_navigation = self._pick_choice(
+        self._planned_navigation = self._select_choice(
             answers, "navigation_direction", _NAV_CRITERIA, "next_beat"
         )
         should_finish = noul_val >= 0.5
@@ -2532,11 +2817,23 @@ class PianoDecisionEngine:
 
             active_slots_for_hand = lh_active_slots if hand == "LH" else rh_active_slots
             if len(active_slots_for_hand) == 1 and s == 0:
-                pitch_instruction = f"What note should the {human_finger} play?"
-                dur_instruction = f"What duration should the {human_finger} hold?"
+                pitch_instruction = (
+                    f"Given what has been played so far in this composition, "
+                    f"what note should the {human_finger} play next?"
+                )
+                dur_instruction = (
+                    f"Given what has been played so far in this composition, "
+                    f"what duration should the {human_finger} hold?"
+                )
             else:
-                pitch_instruction = f"What note should the {human_finger} play on {slot_label}?"
-                dur_instruction = f"What duration should the {human_finger} hold on {slot_label}?"
+                pitch_instruction = (
+                    f"Given what has been played so far in this composition, "
+                    f"what note should the {human_finger} play on {slot_label}?"
+                )
+                dur_instruction = (
+                    f"Given what has been played so far in this composition, "
+                    f"what duration should the {human_finger} hold on {slot_label}?"
+                )
 
             questions.extend(
                 [
@@ -2561,13 +2858,13 @@ class PianoDecisionEngine:
                     DecisionQuestion(
                         key="lh_articulation",
                         qtype="choice",
-                        instructions="What articulation should the left hand use?",
+                        instructions="Given what has been played so far in this composition, what articulation should the left hand use?",
                         criteria=_ARTICULATION_CRITERIA,
                     ),
                     DecisionQuestion(
                         key="lh_dynamic",
                         qtype="choice",
-                        instructions="What dynamic should the left hand use?",
+                        instructions="Given what has been played so far in this composition, what dynamic should the left hand use?",
                         criteria=_DYNAMIC_CRITERIA,
                     ),
                 ]
@@ -2578,13 +2875,13 @@ class PianoDecisionEngine:
                     DecisionQuestion(
                         key="rh_articulation",
                         qtype="choice",
-                        instructions="What articulation should the right hand use?",
+                        instructions="Given what has been played so far in this composition, what articulation should the right hand use?",
                         criteria=_ARTICULATION_CRITERIA,
                     ),
                     DecisionQuestion(
                         key="rh_dynamic",
                         qtype="choice",
-                        instructions="What dynamic should the right hand use?",
+                        instructions="Given what has been played so far in this composition, what dynamic should the right hand use?",
                         criteria=_DYNAMIC_CRITERIA,
                     ),
                 ]
@@ -2595,13 +2892,13 @@ class PianoDecisionEngine:
                 DecisionQuestion(
                     key="is_song_done",
                     qtype="noul",
-                    instructions="Is this musical composition done?",
+                    instructions="Given what has been played so far in this composition, is this musical composition done?",
                     criteria=_DONE_CRITERIA,
                 ),
                 DecisionQuestion(
                     key="navigation_direction",
                     qtype="choice",
-                    instructions="What should happen next in this musical composition?",
+                    instructions="Given what has been played so far in this composition, what should happen next?",
                     criteria=_NAV_CRITERIA,
                 ),
             ]
@@ -2619,10 +2916,10 @@ class PianoDecisionEngine:
             if not active_flag:
                 continue
             h_low = hand.lower()
-            artic_by_hand[hand] = self._pick_choice(
+            artic_by_hand[hand] = self._select_choice(
                 answers, f"{h_low}_articulation", _ARTICULATION_CRITERIA, "legato"
             )
-            dyn_key = self._pick_choice(
+            dyn_key = self._select_choice(
                 answers,
                 f"{h_low}_dynamic",
                 _DYNAMIC_VELOCITY,
@@ -2645,7 +2942,7 @@ class PianoDecisionEngine:
             h_low = hand.lower()
             prefix = f"s{s}_{h_low}_f{finger}"
             pitch_criteria = self._pitch_criteria_for_hand(hand)
-            pitch_name = self._pick_choice(answers, f"{prefix}_pitch", pitch_criteria)
+            pitch_name = self._select_choice(answers, f"{prefix}_pitch", pitch_criteria)
             midi = note_name_to_midi(pitch_name)
             if midi in used_in_slot[s]:
                 midi = self._pick_harmonious_fallback(
@@ -2653,7 +2950,7 @@ class PianoDecisionEngine:
                 )
             used_in_slot[s].add(midi)
 
-            dur_key = self._pick_choice(
+            dur_key = self._select_choice(
                 answers, f"{prefix}_duration", _DURATION_BEATS, "quarter"
             )
             planned_by_slot[s].append(

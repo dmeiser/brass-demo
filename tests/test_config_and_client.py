@@ -22,6 +22,8 @@ from piano_demo.config import (
     DEFAULT_MAX_TENSION_BEATS,
     DEFAULT_PREBUFFER_EVENTS,
     DEFAULT_QUEUE_MAXSIZE,
+    DEFAULT_SAMPLING_TEMPERATURE,
+    DEFAULT_SAMPLING_TOP_P,
     DEFAULT_SUPERPOSITION_CANDIDATES,
     DEFAULT_SUPERPOSITION_MAX_RETRIES,
     AppConfig,
@@ -107,6 +109,8 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(cfg.superposition_candidates, DEFAULT_SUPERPOSITION_CANDIDATES)
         self.assertEqual(cfg.superposition_max_retries, DEFAULT_SUPERPOSITION_MAX_RETRIES)
         self.assertEqual(cfg.max_tension_beats, DEFAULT_MAX_TENSION_BEATS)
+        self.assertEqual(cfg.sampling_temperature, DEFAULT_SAMPLING_TEMPERATURE)
+        self.assertEqual(cfg.sampling_top_p, DEFAULT_SAMPLING_TOP_P)
         legacy_bpm_key = "default_" + "bpm"
         legacy_measures_key = "max_" + "measures"
         self.assertFalse(hasattr(cfg, legacy_bpm_key))
@@ -169,7 +173,53 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(example_data["superposition_candidates"], 3)
         self.assertEqual(example_data["superposition_max_retries"], 2)
         self.assertEqual(example_data["max_tension_beats"], 2)
+        self.assertEqual(example_data["sampling_temperature"], 0.0)
+        self.assertEqual(example_data["sampling_top_p"], 0.92)
         self.assertEqual(example_data["api_key"], "YOUR_OPENCODE_API_KEY")
+
+    def test_sampling_temperature_and_top_p_defaults_loading_and_clamping(self) -> None:
+        default_cfg = AppConfig()
+        self.assertEqual(default_cfg.sampling_temperature, 0.0)
+        self.assertEqual(default_cfg.sampling_top_p, 0.92)
+
+        clamped_low = AppConfig(sampling_temperature=-1.5, sampling_top_p=-0.2)
+        self.assertEqual(clamped_low.sampling_temperature, 0.0)
+        self.assertEqual(clamped_low.sampling_top_p, 0.1)
+
+        clamped_high = AppConfig(sampling_temperature=5.0, sampling_top_p=1.5)
+        self.assertEqual(clamped_high.sampling_temperature, 2.0)
+        self.assertEqual(clamped_high.sampling_top_p, 1.0)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            legacy_cfg_path = tmp / ".config.legacy"
+            legacy_cfg_path.write_text(
+                json.dumps({"model": "opencode/jev-1.13-free", "api_key": "k"}),
+                encoding="utf-8",
+            )
+            legacy_cfg = load_config(legacy_cfg_path)
+            self.assertEqual(legacy_cfg.sampling_temperature, 0.0)
+            self.assertEqual(legacy_cfg.sampling_top_p, 0.92)
+
+            custom_cfg_path = tmp / ".config.custom"
+            custom_cfg_path.write_text(
+                json.dumps(
+                    {
+                        "model": "opencode/jev-1.13-free",
+                        "api_key": "k",
+                        "sampling_temperature": 0.85,
+                        "sampling_top_p": 0.9,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            custom_cfg = load_config(custom_cfg_path)
+            self.assertAlmostEqual(custom_cfg.sampling_temperature, 0.85)
+            self.assertAlmostEqual(custom_cfg.sampling_top_p, 0.9)
+            self.assertAlmostEqual(custom_cfg.to_dict()["sampling_temperature"], 0.85)
+            self.assertAlmostEqual(custom_cfg.to_dict()["sampling_top_p"], 0.9)
+            self.assertIn("sampling_temperature=0.85", repr(custom_cfg))
+            self.assertIn("sampling_top_p=0.9", repr(custom_cfg))
 
     def test_composition_context_and_superposition_defaults_loading_and_clamping(self) -> None:
         default_cfg = AppConfig()
