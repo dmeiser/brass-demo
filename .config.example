@@ -7,6 +7,6 @@
   "audio_enabled": true,
   "default_bpm": 100,
   "max_measures": 16,
-  "prebuffer_events": 3,
-  "queue_maxsize": 8
+  "prebuffer_events": 8,
+  "queue_maxsize": 32
 }

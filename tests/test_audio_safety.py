@@ -49,18 +49,27 @@ def _goertzel_power(samples: tuple[int, ...], freq_hz: float, sample_rate: int) 
 class _StrictMockStream:
     """Mock PortAudio stream enforcing single-thread access and no double-close."""
 
-    def __init__(self, tracker: _StrictCallTracker, write_delay_sec: float = 0.002) -> None:
+    def __init__(
+        self,
+        tracker: _StrictCallTracker,
+        write_delay_sec: float = 0.002,
+        capture_pcm: bool = False,
+    ) -> None:
         self._tracker = tracker
         self._write_delay_sec = write_delay_sec
+        self._capture_pcm = capture_pcm
         self._stopped = False
         self._closed = False
         self.write_sizes: list[int] = []
+        self.written_frames: list[bytes] = []
 
     def write(self, data: bytes) -> None:
         self._tracker.record("stream.write")
         if self._closed:
             raise AssertionError("stream.write() called after stream.close()!")
         self.write_sizes.append(len(data))
+        if self._capture_pcm:
+            self.written_frames.append(data)
         self._tracker.first_write_event.set()
         if self._write_delay_sec > 0:
             time.sleep(self._write_delay_sec)
@@ -83,10 +92,17 @@ class _StrictMockStream:
 class _StrictMockPyAudio:
     """Mock PyAudio instance enforcing single-thread ownership and clean termination."""
 
-    def __init__(self, tracker: _StrictCallTracker, write_delay_sec: float = 0.002, fail_open: bool = False) -> None:
+    def __init__(
+        self,
+        tracker: _StrictCallTracker,
+        write_delay_sec: float = 0.002,
+        fail_open: bool = False,
+        capture_pcm: bool = False,
+    ) -> None:
         self._tracker = tracker
         self._write_delay_sec = write_delay_sec
         self._fail_open = fail_open
+        self._capture_pcm = capture_pcm
         self._terminated = False
         self.streams: list[_StrictMockStream] = []
         self._tracker.record("PyAudio.__init__")
@@ -97,7 +113,11 @@ class _StrictMockPyAudio:
             raise AssertionError("PyAudio.open() called after terminate()!")
         if self._fail_open:
             raise RuntimeError("Simulated PortAudio open failure")
-        stream = _StrictMockStream(self._tracker, write_delay_sec=self._write_delay_sec)
+        stream = _StrictMockStream(
+            self._tracker,
+            write_delay_sec=self._write_delay_sec,
+            capture_pcm=self._capture_pcm,
+        )
         self.streams.append(stream)
         return stream
 
@@ -140,12 +160,18 @@ def _make_fake_pyaudio_module(
     tracker: _StrictCallTracker,
     write_delay_sec: float = 0.002,
     fail_open: bool = False,
+    capture_pcm: bool = False,
 ) -> types.ModuleType:
     mod = types.ModuleType("pyaudio")
     mod.paInt16 = 8  # type: ignore[attr-defined]
 
     def _factory() -> _StrictMockPyAudio:
-        inst = _StrictMockPyAudio(tracker, write_delay_sec=write_delay_sec, fail_open=fail_open)
+        inst = _StrictMockPyAudio(
+            tracker,
+            write_delay_sec=write_delay_sec,
+            fail_open=fail_open,
+            capture_pcm=capture_pcm,
+        )
         tracker.instances.append(inst)
         return inst
 
@@ -272,6 +298,76 @@ class TestAudioThreadSafety(unittest.TestCase):
 
         tracker.assert_single_worker_thread(self)
         self.assertEqual(len(tracker.instances), 1)
+
+    def test_polyphonic_mixer_overlaps_16th_note_strikes_without_cutting_off_held_bass(self) -> None:
+        sr = 22050
+        tracker = _StrictCallTracker()
+        fake_pyaudio = _make_fake_pyaudio_module(
+            tracker,
+            write_delay_sec=0.008,
+            capture_pcm=True,
+        )
+
+        c2 = _make_note(36, duration_beats=2.0)   # C2 (~65.41 Hz), 1.0s at 120 BPM
+        e5 = _make_note(76, duration_beats=0.25)  # E5 (~659.25 Hz), 16th note (clamped >= 0.15s)
+
+        with mock.patch.dict(sys.modules, {"pyaudio": fake_pyaudio}):
+            synth = PianoAudioSynth(enabled=True, sample_rate=sr)
+            synth.play_notes([c2], bpm=120, pedals=PedalState(sustain=False, soft=False))
+
+            self.assertTrue(
+                tracker.first_write_event.wait(timeout=2.0),
+                "Audio worker never reached stream.write()",
+            )
+            time.sleep(0.04)
+
+            stream = tracker.instances[0].streams[0]
+            strike_frame_idx = len(stream.written_frames)
+            self.assertGreaterEqual(strike_frame_idx, 2)
+
+            synth.play_notes([e5], bpm=120, pedals=PedalState(sustain=False, soft=False))
+
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline and not stream._closed:
+                time.sleep(0.01)
+            self.assertTrue(stream._closed, "Stream did not finish and close naturally")
+
+            synth.close()
+
+        tracker.assert_single_worker_thread(self)
+        self.assertEqual(len(tracker.instances), 1)
+        self.assertEqual(len(tracker.instances[0].streams), 1)
+
+        f_c2 = midi_to_freq(36)
+        f_e5 = midi_to_freq(76)
+
+        # Pre-strike frames: only C2 should be sounding.
+        pre_pcm = b"".join(stream.written_frames[:strike_frame_idx])
+        pre_samples = struct.unpack(f"<{len(pre_pcm) // 2}h", pre_pcm)
+        p_pre_c2 = _goertzel_power(pre_samples, f_c2, sr)
+        p_pre_e5 = _goertzel_power(pre_samples, f_e5, sr)
+        self.assertGreater(p_pre_c2, 1e5)
+        self.assertGreater(p_pre_c2, p_pre_e5 * 20.0)
+
+        # Overlapping frames right after E5 strike: BOTH C2 and E5 must sound simultaneously!
+        overlap_frames = stream.written_frames[strike_frame_idx + 1 : strike_frame_idx + 6]
+        self.assertEqual(len(overlap_frames), 5)
+        ov_pcm = b"".join(overlap_frames)
+        ov_samples = struct.unpack(f"<{len(ov_pcm) // 2}h", ov_pcm)
+        p_ov_c2 = _goertzel_power(ov_samples, f_c2, sr)
+        p_ov_e5 = _goertzel_power(ov_samples, f_e5, sr)
+        self.assertGreater(p_ov_c2, 1e4)
+        self.assertGreater(p_ov_e5, 1e4)
+
+        # Post-E5 tail frames: C2 must continue ringing after the short 16th-note E5 decays.
+        tail_frames = stream.written_frames[strike_frame_idx + 10 : strike_frame_idx + 20]
+        self.assertGreaterEqual(len(tail_frames), 5)
+        tail_pcm = b"".join(tail_frames)
+        tail_samples = struct.unpack(f"<{len(tail_pcm) // 2}h", tail_pcm)
+        p_tail_c2 = _goertzel_power(tail_samples, f_c2, sr)
+        p_tail_e5 = _goertzel_power(tail_samples, f_e5, sr)
+        self.assertGreater(p_tail_c2, 1e4)
+        self.assertGreater(p_tail_c2, p_tail_e5 * 20.0)
 
 
 class TestStaggeredChordRollSynthesis(unittest.TestCase):

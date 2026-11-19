@@ -271,18 +271,32 @@ def format_clefs_text(rh_clef: str = "Treble", lh_clef: str = "Bass") -> str:
     return f"RH {rh} / LH {lh}"
 
 
+def format_position_text(
+    measure: int,
+    beat: float = 1.0,
+    subdivision_label: Optional[str] = None,
+) -> str:
+    """Format measure and 16th-note subdivision position (falling back to beat float)."""
+    sub = str(subdivision_label or "").strip()
+    if sub:
+        return f"M{int(measure)} · {sub}"
+    return f"M{int(measure)} · B{float(beat):.1f}"
+
+
 def format_queue_text(
     status: str = "idle",
     queued_events: int = 0,
     prebuffer_target: int = 3,
+    tick_beats: float = 0.25,
 ) -> str:
-    """Format playback queue depth or pre-buffer progress for the telemetry strip."""
+    """Format playback queue depth in 16th-note ticks + beats, or pre-buffer progress."""
     norm = (status or "idle").strip().lower()
     queued = max(0, int(queued_events))
     target = max(1, int(prebuffer_target))
     if norm == "buffering":
         return f"Buffer: {queued}/{target}"
-    return f"Queue: {queued} ready"
+    beats = queued * max(0.0, float(tick_beats))
+    return f"Queue: {queued}t ({beats:.1f}b)"
 
 
 def format_hands_technique_text(
@@ -387,6 +401,8 @@ class PianoUIController:
             status="idle",
             bpm=default_bpm,
             queued_events=0,
+            subdivision_index=0,
+            subdivision_label="1",
             lh_technique="idle",
             rh_technique="idle",
         )
@@ -488,6 +504,8 @@ class PianoUIController:
             rh_clef=str(getattr(self.snapshot, "rh_clef", "Treble") or "Treble"),
             measure=1,
             beat=1.0,
+            subdivision_index=0,
+            subdivision_label="1",
             queued_events=0,
             lh_technique="idle",
             rh_technique="idle",
@@ -534,6 +552,8 @@ class PianoUIController:
                     rh_clef=str(getattr(self.snapshot, "rh_clef", "Treble") or "Treble"),
                     measure=self.snapshot.measure,
                     beat=self.snapshot.beat,
+                    subdivision_index=int(getattr(self.snapshot, "subdivision_index", 0) or 0),
+                    subdivision_label=str(getattr(self.snapshot, "subdivision_label", "1") or "1"),
                     active_notes=list(self.snapshot.active_notes),
                     pedals=self.snapshot.pedals,
                     lh_free_fingers=self.snapshot.lh_free_fingers,
@@ -567,6 +587,8 @@ class PianoUIController:
                 pedals=PedalState(),
                 lh_free_fingers=5,
                 rh_free_fingers=5,
+                subdivision_index=0,
+                subdivision_label="1",
                 queued_events=0,
                 lh_technique="idle",
                 rh_technique="idle",
@@ -721,8 +743,8 @@ class PianoDemoWindow(Gtk.ApplicationWindow):
         meter_pill, self.meter_label = self._make_telemetry_pill("METER", "4/4")
         bpm_pill, self.bpm_label = self._make_telemetry_pill("TEMPO", f"{self.config.default_bpm} BPM")
         clef_pill, self.clef_label = self._make_telemetry_pill("CLEFS", "RH Treble / LH Bass")
-        measure_pill, self.measure_label = self._make_telemetry_pill("POS", "M1 · B1.0")
-        queue_pill, self.queue_label = self._make_telemetry_pill("QUEUE", "Queue: 0 ready")
+        measure_pill, self.measure_label = self._make_telemetry_pill("POS", "M1 · 1")
+        queue_pill, self.queue_label = self._make_telemetry_pill("QUEUE", "Queue: 0t (0.0b)")
         model_pill, self.model_label = self._make_telemetry_pill("MODEL", self.config.model)
 
         for pill in (
@@ -872,7 +894,10 @@ class PianoDemoWindow(Gtk.ApplicationWindow):
         self.meter_label.set_text(snapshot.time_signature or "4/4")
         self.bpm_label.set_text(f"{snapshot.bpm} BPM")
         self.clef_label.set_text(format_clefs_text(rh_clef, lh_clef))
-        self.measure_label.set_text(f"M{snapshot.measure} · B{snapshot.beat:.1f}")
+        sub_label = getattr(snapshot, "subdivision_label", None)
+        self.measure_label.set_text(
+            format_position_text(snapshot.measure, snapshot.beat, sub_label)
+        )
         self.queue_label.set_text(
             format_queue_text(norm_status, queued_events, prebuffer_target)
         )

@@ -312,13 +312,137 @@ def _draw_hand_finger_pill(
     return pill_x - 8.0
 
 
+SUBDIVISION_PIPS: Tuple[str, ...] = ("1", "e", "&", "a")
+
+
+def _draw_subdivision_grid_pill(
+    ctx: cairo.Context,
+    left_edge: float,
+    right_edge: float,
+    cy: float,
+    pill_h: float,
+    snapshot: PianoStateSnapshot,
+) -> None:
+    """Draw a compact 16th-note (1 e & a) subdivision indicator centered in available HUD space."""
+    avail_w = right_edge - left_edge
+    if avail_w <= 60.0:
+        return
+
+    status = str(getattr(snapshot, "status", "idle") or "idle").strip().lower()
+    is_playing = status == "playing"
+    try:
+        raw_idx = int(getattr(snapshot, "subdivision_index", 0) or 0)
+    except (TypeError, ValueError):
+        raw_idx = 0
+    sub_idx = max(0, min(3, raw_idx))
+
+    cell_w = max(14.0, min(18.0, pill_h * 0.68))
+    cell_h = max(13.0, pill_h - 6.0)
+    cell_gap = 3.0
+    cells_total_w = len(SUBDIVISION_PIPS) * cell_w + (len(SUBDIVISION_PIPS) - 1) * cell_gap
+
+    prefix_text = "16TH"
+    prefix_font = max(7.5, min(9.2, pill_h * 0.36))
+    pip_font = max(8.5, min(10.5, pill_h * 0.43))
+
+    ctx.save()
+    ctx.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+    ctx.set_font_size(prefix_font)
+    prefix_ext = ctx.text_extents(prefix_text)
+    ctx.restore()
+
+    full_pill_w = 8.0 + prefix_ext.width + 6.0 + cells_total_w + 8.0
+    compact_pill_w = 7.0 + cells_total_w + 7.0
+    if avail_w >= full_pill_w + 4.0:
+        show_prefix = True
+        pill_w = full_pill_w
+    elif avail_w >= compact_pill_w + 2.0:
+        show_prefix = False
+        pill_w = compact_pill_w
+    else:
+        return
+
+    pill_x = left_edge + (avail_w - pill_w) / 2.0
+    pill_y = cy - pill_h / 2.0
+
+    # Outer capsule
+    _rounded_rect(ctx, pill_x, pill_y, pill_w, pill_h, 5.5)
+    if is_playing:
+        ctx.set_source_rgb(0.05, 0.12, 0.17)
+        ctx.fill_preserve()
+        ctx.set_source_rgba(0.133, 0.827, 0.933, 0.65)
+        ctx.set_line_width(1.1)
+        ctx.stroke()
+    else:
+        ctx.set_source_rgb(0.09, 0.11, 0.16)
+        ctx.fill_preserve()
+        ctx.set_source_rgb(0.21, 0.25, 0.33)
+        ctx.set_line_width(1.0)
+        ctx.stroke()
+
+    cursor_x = pill_x + (8.0 if show_prefix else 7.0)
+    if show_prefix:
+        _draw_centered_text(
+            ctx,
+            prefix_text,
+            cursor_x + prefix_ext.width / 2.0,
+            cy,
+            prefix_font,
+            (0.40, 0.88, 0.96) if is_playing else (0.52, 0.58, 0.68),
+            bold=True,
+        )
+        cursor_x += prefix_ext.width + 6.0
+
+    cell_y = cy - cell_h / 2.0
+    for idx, sym in enumerate(SUBDIVISION_PIPS):
+        is_active = is_playing and idx == sub_idx
+        _rounded_rect(ctx, cursor_x, cell_y, cell_w, cell_h, 3.2)
+        if is_active:
+            grad = cairo.LinearGradient(0.0, cell_y, 0.0, cell_y + cell_h)
+            if idx == 0:
+                # Warm gold highlight for downbeat '1'
+                grad.add_color_stop_rgb(0.0, 0.984, 0.780, 0.180)
+                grad.add_color_stop_rgb(1.0, 0.851, 0.530, 0.035)
+                border_rgb = (1.0, 0.918, 0.600)
+                txt_rgb = (0.05, 0.07, 0.11)
+            else:
+                # Bright cyan highlight for 'e', '&', 'a'
+                grad.add_color_stop_rgb(0.0, 0.090, 0.780, 0.900)
+                grad.add_color_stop_rgb(1.0, 0.025, 0.480, 0.620)
+                border_rgb = (0.620, 0.960, 1.0)
+                txt_rgb = (1.0, 1.0, 1.0)
+            ctx.set_source(grad)
+            ctx.fill_preserve()
+            ctx.set_source_rgb(*border_rgb)
+            ctx.set_line_width(1.1)
+            ctx.stroke()
+        else:
+            ctx.set_source_rgb(0.11, 0.14, 0.20)
+            ctx.fill_preserve()
+            ctx.set_source_rgb(0.22, 0.27, 0.36)
+            ctx.set_line_width(0.85)
+            ctx.stroke()
+            txt_rgb = (0.46, 0.52, 0.62)
+
+        _draw_centered_text(
+            ctx,
+            sym,
+            cursor_x + cell_w / 2.0,
+            cy,
+            pip_font,
+            txt_rgb,
+            bold=is_active,
+        )
+        cursor_x += cell_w + cell_gap
+
+
 def _draw_top_hud(
     ctx: cairo.Context,
     width: float,
     header_h: float,
     snapshot: PianoStateSnapshot,
 ) -> None:
-    """Render hand color legend, 10 individual finger indicators, techniques, and pedals."""
+    """Render hand color legend, 16th-note grid indicator, 10 finger badges, techniques, and pedals."""
     cy = header_h * 0.52
     font_sz = max(9.0, min(11.5, header_h * 0.30))
 
@@ -433,7 +557,7 @@ def _draw_top_hud(
         border_rgb=RH_BORDER,
         bg_rgb=(0.20, 0.11, 0.06),
     )
-    _draw_hand_finger_pill(
+    pills_left_edge = _draw_hand_finger_pill(
         ctx=ctx,
         right_x=right_x,
         min_left_x=min_left_x,
@@ -447,6 +571,16 @@ def _draw_top_hud(
         dark_rgb=LH_DARK,
         border_rgb=LH_BORDER,
         bg_rgb=(0.07, 0.13, 0.25),
+    )
+
+    # Center 16th-note (1 e & a) subdivision indicator cleanly between legend and LH pill
+    _draw_subdivision_grid_pill(
+        ctx=ctx,
+        left_edge=min_left_x,
+        right_edge=pills_left_edge,
+        cy=cy,
+        pill_h=pill_h,
+        snapshot=snapshot,
     )
 
 

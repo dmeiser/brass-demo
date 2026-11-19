@@ -36,7 +36,7 @@ To keep the model practical and intuitive, we bake in the physical realities of 
 ## Running the App & Tests
 
 ### Graphical Piano UI (GTK4)
-Launch the interactive 88-key piano desktop application with Start/Stop controls, live **10-finger (`LH 5–1`, `RH 1–5`) and per-hand technique indicators** (`Block Chord`, `Roll`, `Indep. Fingers`, `Melody`, `Hold`/`Rest`), clef, pedal, and queue-depth telemetry, single-threaded PortAudio synthesis with staggered rolled-chord audio, a threaded producer-consumer playback queue (driven by a persistent keep-alive HTTP/TLS client), and the live `opencode/jev-1.13-free` decision trace:
+Launch the interactive 88-key piano desktop application with Start/Stop controls, a live **16th-note resolution grid (`1, e, &, a`)** (`0.25` beats per tick), **beat-batched rhythm patterns** (`quarter_on_1`, `two_eighths`, `dotted_eighth_sixteenth`, `eighth_two_sixteenths`, `two_sixteenths_eighth`, `four_sixteenths`, `syncopated_offbeat`) deciding all 4 sixteenth slots of each beat in `<= 2` System One calls, live **10-finger (`LH 5–1`, `RH 1–5`) and per-hand technique indicators** (`Block Chord`, `Roll`, `Indep. Fingers`, `Melody`, `Hold`/`Rest`), clef, pedal, and queue-depth telemetry, a **continuous polyphonic audio voice mixer** with single-threaded PortAudio synthesis and staggered rolled-chord audio, a threaded producer-consumer playback queue (driven by a persistent keep-alive HTTP/TLS client), and the live `opencode/jev-1.13-free` decision trace:
 
 ```bash
 python3 main.py
@@ -45,15 +45,15 @@ python3 main.py
 ```
 
 ### Headless Verification & Preview Rendering
-Run a quick terminal-only decision loop or render a sample 88-key keyboard state to PNG without opening a GTK window:
+Run a quick terminal-only decision loop (e.g. 8 sixteenth-note ticks = 2 full beats) or render a sample 88-key keyboard state to PNG without opening a GTK window:
 
 ```bash
-python3 main.py --headless-steps 3
+python3 main.py --headless-steps 8
 python3 main.py --render-preview /tmp/piano_preview.png
 ```
 
 ### Configuration
-Runtime settings live in `.config` (gitignored, `0600` permissions; see [`.config.example`](./.config.example) for the schema). By default, `.config` is bootstrapped from `~/.local/share/opencode/auth.json` (`bootstrap_config_from_opencode()`) targeting `opencode/jev-1.13-free` via OpenCode System One (`https://opencode.ai/inference/systemone/v1`). Optional lookahead queue settings `prebuffer_events` (default `3`, min `1`) and `queue_maxsize` (default `8`, min `prebuffer_events`) control how many events the decision producer pre-buffers before playback begins and the maximum lookahead queue depth. Pass `--config <path>` to `main.py` to use an alternate config file.
+Runtime settings live in `.config` (gitignored, `0600` permissions; see [`.config.example`](./.config.example) for the schema). By default, `.config` is bootstrapped from `~/.local/share/opencode/auth.json` (`bootstrap_config_from_opencode()`) targeting `opencode/jev-1.13-free` via OpenCode System One (`https://opencode.ai/inference/systemone/v1`). Optional lookahead queue settings `prebuffer_events` (default `8` ticks / 2 beats, min `1`) and `queue_maxsize` (default `32` ticks / 8 beats, min `prebuffer_events`) control how many 16th-note events the decision producer pre-buffers before playback begins and the maximum lookahead queue depth. Pass `--config <path>` to `main.py` to use an alternate config file.
 
 ### Running Tests
 ```bash

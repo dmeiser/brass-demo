@@ -93,6 +93,20 @@ def midi_to_freq(midi: int) -> float:
     return 440.0 * (2.0 ** ((midi - 69) / 12.0))
 
 
+_SUBDIVISION_SUFFIXES = ("", "e", "&", "a")
+
+
+def format_beat_subdivision(beat: float) -> tuple[int, str]:
+    """Convert a 1-based beat position into `(subdivision_index, formatted_label)`.
+
+    Examples: `1.0 -> (0, "1")`, `1.25 -> (1, "1e")`, `1.5 -> (2, "1&")`, `1.75 -> (3, "1a")`.
+    """
+    total_sixteenths = max(0, int(round(float(beat) * 4.0)))
+    beat_num = total_sixteenths // 4
+    sub_idx = total_sixteenths % 4
+    return sub_idx, f"{beat_num}{_SUBDIVISION_SUFFIXES[sub_idx]}"
+
+
 @dataclass
 class ActiveNote:
     """A single currently sounding or finger-held piano note."""
@@ -141,6 +155,8 @@ class PianoStateSnapshot:
     bpm: int = 100
     measure: int = 1
     beat: float = 1.0
+    subdivision_index: int = 0
+    subdivision_label: str = "1"
     active_notes: list[ActiveNote] = field(default_factory=list)
     pedals: PedalState = field(default_factory=PedalState)
     lh_free_fingers: int = 5
@@ -172,6 +188,8 @@ class ScheduledEvent:
     pickup_measure: bool = False
     measure: int = 1
     beat: float = 1.0
+    subdivision_index: int = 0
+    subdivision_label: str = "1"
     next_measure: int = 1
     next_beat: float = 1.0
     is_rest: bool = False

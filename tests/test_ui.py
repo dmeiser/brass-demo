@@ -41,6 +41,7 @@ from piano_demo.ui import (
     compute_button_states,
     format_clefs_text,
     format_hands_technique_text,
+    format_position_text,
     format_probabilities,
     format_queue_text,
     match_flowchart_stage,
@@ -176,6 +177,9 @@ class TestPianoCanvasRendering(unittest.TestCase):
     def test_main_render_preview_png(self) -> None:
         snap = build_sample_preview_snapshot()
         self.assertEqual(snap.status, "playing")
+        self.assertEqual(snap.beat, 1.5)
+        self.assertEqual(getattr(snap, "subdivision_index", None), 2)
+        self.assertEqual(getattr(snap, "subdivision_label", None), "1&")
         self.assertGreaterEqual(len(snap.active_notes), 6)
         self.assertEqual(getattr(snap, "lh_technique", None), "chord_roll")
         self.assertEqual(getattr(snap, "rh_technique", None), "independent_fingers")
@@ -233,6 +237,24 @@ class TestPianoCanvasRendering(unittest.TestCase):
         self.assertNotEqual(bytes(surf_a.get_data()), bytes(surf_b.get_data()))
         self.assertGreater(len(set(bytes(surf_narrow.get_data()))), 10)
 
+    def test_subdivision_hud_renders_distinctly_across_indices(self) -> None:
+        snap_0 = build_sample_preview_snapshot()
+        setattr(snap_0, "subdivision_index", 0)
+        setattr(snap_0, "subdivision_label", "1")
+
+        snap_2 = build_sample_preview_snapshot()
+        setattr(snap_2, "subdivision_index", 2)
+        setattr(snap_2, "subdivision_label", "1&")
+
+        for width in (1100, 1280, 1400):
+            surf_0 = render_piano_to_surface(snap_0, width=width, height=280)
+            surf_2 = render_piano_to_surface(snap_2, width=width, height=280)
+            self.assertNotEqual(
+                bytes(surf_0.get_data()),
+                bytes(surf_2.get_data()),
+                f"HUD subdivision pip 0 vs 2 must differ visually at width={width}",
+            )
+
     def test_reexec_helper_and_missing_dep_check(self) -> None:
         self.assertTrue(main_mod._is_gui_dep_missing(ModuleNotFoundError("No module named 'gi'", name="gi")))
         self.assertTrue(main_mod._is_gui_dep_missing(ModuleNotFoundError("No module named 'cairo'", name="cairo")))
@@ -274,8 +296,13 @@ class TestPianoUIController(unittest.TestCase):
         self.assertEqual(status_display_text("playing"), "Playing")
         self.assertEqual(format_clefs_text("Treble", "Bass"), "RH Treble / LH Bass")
         self.assertEqual(format_clefs_text("Bass", "Treble"), "RH Bass / LH Treble")
-        self.assertEqual(format_queue_text("buffering", 2, 3), "Buffer: 2/3")
-        self.assertEqual(format_queue_text("playing", 3, 3), "Queue: 3 ready")
+        self.assertEqual(format_position_text(1, 1.5, "1&"), "M1 · 1&")
+        self.assertEqual(format_position_text(2, 3.0, "3a"), "M2 · 3a")
+        self.assertEqual(format_position_text(1, 2.5, None), "M1 · B2.5")
+        self.assertEqual(format_position_text(1, 2.5, ""), "M1 · B2.5")
+        self.assertEqual(format_queue_text("buffering", 4, 8), "Buffer: 4/8")
+        self.assertEqual(format_queue_text("playing", 8, 8), "Queue: 8t (2.0b)")
+        self.assertEqual(format_queue_text("idle", 0, 8), "Queue: 0t (0.0b)")
         self.assertEqual(
             format_hands_technique_text("chord_roll", "independent_fingers"),
             "LH: Roll · RH: Indep. Fingers",
@@ -595,7 +622,8 @@ class TestLiveGtkWidgets(unittest.TestCase):
         self.assertTrue(win.start_button.get_sensitive())
         self.assertFalse(win.stop_button.get_sensitive())
         self.assertEqual(win.clef_label.get_text(), "RH Treble / LH Bass")
-        self.assertEqual(win.queue_label.get_text(), "Queue: 0 ready")
+        self.assertEqual(win.measure_label.get_text(), "M1 · 1")
+        self.assertEqual(win.queue_label.get_text(), "Queue: 0t (0.0b)")
 
         win.start_button.emit("clicked")
         self.assertEqual(engine.start_calls, 1)
@@ -636,10 +664,10 @@ class TestLiveGtkWidgets(unittest.TestCase):
             bpm=120,
             lh_clef="Bass",
             rh_clef="Treble",
-            queued_events=3,
-            prebuffer_target=3,
+            queued_events=8,
+            prebuffer_target=8,
             measure=2,
-            beat=1.0,
+            beat=1.5,
             active_notes=[
                 ActiveNote(
                     midi=62,
@@ -654,6 +682,8 @@ class TestLiveGtkWidgets(unittest.TestCase):
             ],
             current_stage="Strike & Polyphony",
         )
+        setattr(playing_snap, "subdivision_index", 2)
+        setattr(playing_snap, "subdivision_label", "1&")
         setattr(playing_snap, "lh_technique", "chord_roll")
         setattr(playing_snap, "rh_technique", "independent_fingers")
         win.controller.on_engine_state(playing_snap)
@@ -679,7 +709,8 @@ class TestLiveGtkWidgets(unittest.TestCase):
         self.assertEqual(win.key_label.get_text(), "D major")
         self.assertEqual(win.bpm_label.get_text(), "120 BPM")
         self.assertEqual(win.clef_label.get_text(), "RH Treble / LH Bass")
-        self.assertEqual(win.queue_label.get_text(), "Queue: 3 ready")
+        self.assertEqual(win.measure_label.get_text(), "M2 · 1&")
+        self.assertEqual(win.queue_label.get_text(), "Queue: 8t (2.0b)")
         self.assertEqual(win.technique_label.get_text(), "LH: Roll · RH: Indep. Fingers")
         self.assertIsNotNone(win.decision_feed_box.get_first_child())
 
@@ -843,6 +874,8 @@ class TestHeadlessCliOutput(unittest.TestCase):
                         )
                     ],
                 )
+                setattr(final, "subdivision_index", 2)
+                setattr(final, "subdivision_label", "1&")
                 setattr(final, "lh_technique", "chord_roll")
                 setattr(final, "rh_technique", "independent_fingers")
                 self._on_state(final)
@@ -862,9 +895,23 @@ class TestHeadlessCliOutput(unittest.TestCase):
         out = buf.getvalue()
         self.assertEqual(out.count("[Buffering 1/3"), 1)
         self.assertEqual(out.count("[Buffering 2/3"), 1)
+        self.assertIn("[State M1 1& |", out)
         self.assertIn("Clefs=RH:Treble/LH:Bass", out)
         self.assertIn("Queue=3", out)
         self.assertIn("LH=chord_roll RH=independent_fingers", out)
+
+    def test_headless_steps_help_mentions_16th_note_ticks(self) -> None:
+        import io
+        from contextlib import redirect_stdout
+
+        help_buf = io.StringIO()
+        with redirect_stdout(help_buf):
+            with self.assertRaises(SystemExit) as ctx:
+                main_mod.parse_args(["--help"])
+        self.assertEqual(ctx.exception.code, 0)
+        help_text = " ".join(help_buf.getvalue().split())
+        self.assertIn("16th-note ticks", help_text)
+        self.assertIn("8 ticks = 2 full beats", help_text)
 
 
 if __name__ == "__main__":

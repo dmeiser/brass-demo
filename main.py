@@ -153,7 +153,9 @@ def build_sample_preview_snapshot() -> PianoStateSnapshot:
         time_signature="4/4",
         bpm=100,
         measure=2,
-        beat=2.5,
+        beat=1.5,
+        subdivision_index=2,
+        subdivision_label="1&",
         active_notes=notes,
         pedals=PedalState(sustain=True, soft=False),
         lh_free_fingers=2,
@@ -215,13 +217,15 @@ def run_headless(config_path: Optional[str], max_steps: int) -> int:
             last_buffer_progress = None
             lh_tech = str(getattr(snap, "lh_technique", "idle") or "idle")
             rh_tech = str(getattr(snap, "rh_technique", "idle") or "idle")
+            sub_label = str(getattr(snap, "subdivision_label", "") or "").strip()
+            pos_str = f"M{snap.measure} {sub_label}" if sub_label else f"M{snap.measure} B{snap.beat:.1f}"
             chord = ", ".join(
                 f"{n.note_name}({n.hand}:f{n.finger})"
                 + ("*" if n.sustained_by_pedal else "")
                 for n in snap.active_notes
             ) or "(rest)"
             print(
-                f"[State M{snap.measure} B{snap.beat:.1f} | {snap.key_signature} "
+                f"[State {pos_str} | {snap.key_signature} "
                 f"{snap.time_signature} @ {snap.bpm} BPM | "
                 f"Clefs=RH:{rh_clef}/LH:{lh_clef} | Queue={queued} | "
                 f"LH={lh_tech} RH={rh_tech} | "
@@ -258,7 +262,7 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
         "--headless-steps",
         type=int,
         default=None,
-        help="Run PianoDecisionEngine.run_sync(max_steps=N) in terminal without GUI.",
+        help="Run PianoDecisionEngine.run_sync(max_steps=N) in terminal without GUI (N 16th-note ticks; e.g. 8 ticks = 2 full beats).",
     )
     parser.add_argument(
         "--render-preview",

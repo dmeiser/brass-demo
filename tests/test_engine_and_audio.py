@@ -26,6 +26,7 @@ from piano_demo.models import (
     PedalState,
     PianoStateSnapshot,
     ScheduledEvent,
+    format_beat_subdivision,
     is_black_key,
     midi_to_freq,
     midi_to_note_name,
@@ -117,6 +118,8 @@ class TestModels(unittest.TestCase):
         self.assertEqual(snap.prebuffer_target, 3)
         self.assertEqual(snap.lh_technique, "idle")
         self.assertEqual(snap.rh_technique, "idle")
+        self.assertEqual(snap.subdivision_index, 0)
+        self.assertEqual(snap.subdivision_label, "1")
 
         note = ActiveNote(60, "C4", "RH", 1, 1.0, 1.0, 80, "legato")
         self.assertEqual(note.onset_offset_sec, 0.0)
@@ -127,6 +130,17 @@ class TestModels(unittest.TestCase):
         self.assertEqual(ev.lh_technique, "idle")
         self.assertEqual(ev.rh_technique, "idle")
         self.assertEqual(ev.roll_frames, [])
+        self.assertEqual(ev.subdivision_index, 0)
+        self.assertEqual(ev.subdivision_label, "1")
+
+    def test_format_beat_subdivision(self) -> None:
+        self.assertEqual(format_beat_subdivision(1.0), (0, "1"))
+        self.assertEqual(format_beat_subdivision(1.25), (1, "1e"))
+        self.assertEqual(format_beat_subdivision(1.5), (2, "1&"))
+        self.assertEqual(format_beat_subdivision(1.75), (3, "1a"))
+        self.assertEqual(format_beat_subdivision(2.0), (0, "2"))
+        self.assertEqual(format_beat_subdivision(4.75), (3, "4a"))
+        self.assertEqual(format_beat_subdivision(1.9999), (0, "2"))
 
 
 class TestAudioSynth(unittest.TestCase):
@@ -186,7 +200,7 @@ class TestDecisionEngine(unittest.TestCase):
         self,
         max_measures: int = 8,
         prebuffer_events: int = 2,
-        queue_maxsize: int = 6,
+        queue_maxsize: int = 12,
     ) -> AppConfig:
         # High BPM keeps cooperative timed sleeps quick in unit tests.
         return AppConfig(
@@ -197,13 +211,36 @@ class TestDecisionEngine(unittest.TestCase):
             queue_maxsize=queue_maxsize,
         )
 
+    @staticmethod
+    def _grid_answers(
+        lh_pattern: str = "hold_or_rest",
+        rh_pattern: str = "hold_or_rest",
+        lh_fingers: str = "f5",
+        rh_fingers: str = "f3",
+        lh_action: str = "chord_block",
+        rh_action: str = "chord_block",
+        sustain: str = "up",
+        soft: str = "up",
+    ) -> dict[str, DecisionAnswer]:
+        return {
+            "lh_rhythm_pattern": _choice("lh_rhythm_pattern", lh_pattern),
+            "rh_rhythm_pattern": _choice("rh_rhythm_pattern", rh_pattern),
+            "lh_fingers": _choice("lh_fingers", lh_fingers),
+            "rh_fingers": _choice("rh_fingers", rh_fingers),
+            "lh_action": _choice("lh_action", lh_action),
+            "rh_action": _choice("rh_action", rh_action),
+            "sustain_pedal": _choice("sustain_pedal", sustain),
+            "soft_pedal": _choice("soft_pedal", soft),
+        }
+
     def test_full_lifecycle_setup_pickup_batched_calls_rest_and_done(self) -> None:
-        # Scripted sequence (<=2 HTTP calls per event!):
+        # Scripted 16th-note beat-batched sequence (<=2 HTTP calls per 4-tick beat!):
         # Setup: G major, 4/4, 124 BPM, RH Treble, LH Bass, pickup_anacrusis, opening_dynamic=mf
-        # Event 1 (M0 B4.0): LH hold_or_rest, RH single_note f1 (C4 quarter -> advances to M1 B1.0)
-        # Event 2 (M1 B1.0): LH single_note f5 (C3 eighth), RH single_note f3 (E4 eighth), sustain+soft down
-        # Event 3 (M1 B1.5): both hold_or_rest -> Rest eighth, damp_all -> is_song_done = 0.95
-        event_idx = {"n": 0}
+        # Beat 1 (M0 B4.0 -> 4, 4e, 4&, 4a): RH quarter_on_1 f1 (C4 quarter -> holds all 4 ticks -> M1 B1.0)
+        # Beat 2 (M1 B1.0 -> 1, 1e, 1&, 1a): LH quarter_on_1 f5 (C3 dotted_eighth=0.75b),
+        #         RH two_eighths f3_f4 chord_roll -> s0 RH f3 (E4 eighth=0.5b), s2 (1&) RH f4 (G4 eighth=0.5b), sustain+soft down
+        # Beat 3 (M1 B2.0 -> 2, 2e, 2&, 2a): both hold_or_rest -> Rest Beat damp_all -> is_song_done = 0.95
+        beat_idx = {"n": 0}
         setup_keys_seen: set[str] = set()
 
         def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
@@ -220,54 +257,49 @@ class TestDecisionEngine(unittest.TestCase):
                     "pickup_measure": _choice("pickup_measure", "pickup_anacrusis"),
                     "opening_dynamic": _choice("opening_dynamic", "mf"),
                 }
-            if "lh_action" in keys:
-                self.assertEqual(
-                    keys,
-                    {
-                        "lh_action",
-                        "rh_action",
-                        "lh_fingers",
-                        "rh_fingers",
-                        "sustain_pedal",
-                        "soft_pedal",
-                    },
-                )
+            if "lh_rhythm_pattern" in keys:
+                expected_keys = {
+                    "lh_rhythm_pattern",
+                    "rh_rhythm_pattern",
+                    "lh_fingers",
+                    "rh_fingers",
+                    "lh_action",
+                    "rh_action",
+                    "sustain_pedal",
+                    "soft_pedal",
+                }
+                self.assertEqual(keys, expected_keys)
                 self.assertIn("lh_fingers_state", state)
                 self.assertIn("rh_fingers_state", state)
-                self.assertIn("last_lh_action", state)
-                self.assertIn("last_rh_action", state)
-                event_idx["n"] += 1
-                if event_idx["n"] == 1:
-                    return {
-                        "lh_fingers": _choice("lh_fingers", "hold_or_rest"),
-                        "rh_fingers": _choice("rh_fingers", "f1"),
-                        "lh_action": _choice("lh_action", "chord_block"),
-                        "rh_action": _choice("rh_action", "chord_block"),
-                        "sustain_pedal": _choice("sustain_pedal", "up"),
-                        "soft_pedal": _choice("soft_pedal", "up"),
-                    }
-                if event_idx["n"] == 2:
-                    return {
-                        "lh_fingers": _choice("lh_fingers", "f5"),
-                        "rh_fingers": _choice("rh_fingers", "f3"),
-                        "lh_action": _choice("lh_action", "chord_block"),
-                        "rh_action": _choice("rh_action", "chord_block"),
-                        "sustain_pedal": _choice("sustain_pedal", "down"),
-                        "soft_pedal": _choice("soft_pedal", "down"),
-                    }
-                return {
-                    "lh_fingers": _choice("lh_fingers", "hold_or_rest"),
-                    "rh_fingers": _choice("rh_fingers", "hold_or_rest"),
-                    "lh_action": _choice("lh_action", "chord_block"),
-                    "rh_action": _choice("rh_action", "chord_block"),
-                    "sustain_pedal": _choice("sustain_pedal", "down"),
-                    "soft_pedal": _choice("soft_pedal", "up"),
-                }
-            if "rest_duration" in keys:
+                self.assertIn("subdivision_index", state)
+                self.assertIn("subdivision_label", state)
+                # Primary grip questions must not dilute probabilities with hold_or_rest when free fingers exist.
+                for fkey in ("lh_fingers", "rh_fingers"):
+                    fq = next(q for q in questions if q.key == fkey)
+                    self.assertNotIn("hold_or_rest", fq.criteria)
+                beat_idx["n"] += 1
+                if beat_idx["n"] == 1:
+                    return self._grid_answers(
+                        rh_pattern="quarter_on_1",
+                        rh_fingers="f1",
+                        sustain="up",
+                        soft="up",
+                    )
+                if beat_idx["n"] == 2:
+                    return self._grid_answers(
+                        lh_pattern="quarter_on_1",
+                        lh_fingers="f5",
+                        rh_pattern="two_eighths",
+                        rh_fingers="f2_f4",
+                        rh_action="chord_roll",
+                        sustain="down",
+                        soft="down",
+                    )
+                return self._grid_answers(sustain="down", soft="up")
+            if "rest_behavior" in keys:
                 self.assertIn("is_song_done", keys)
                 self.assertIn("navigation_direction", keys)
                 return {
-                    "rest_duration": _choice("rest_duration", "eighth"),
                     "rest_behavior": _choice("rest_behavior", "damp_all"),
                     "is_song_done": _noul("is_song_done", 0.95),
                     "navigation_direction": _choice("navigation_direction", "cadence_approach"),
@@ -278,22 +310,24 @@ class TestDecisionEngine(unittest.TestCase):
                 self.assertIsInstance(done_q.criteria, dict)
                 self.assertIn("true", done_q.criteria)
                 self.assertIn("false", done_q.criteria)
-                if event_idx["n"] == 1:
+                if beat_idx["n"] == 1:
                     return {
-                        "rh_f1_pitch": _choice("rh_f1_pitch", "C4"),
-                        "rh_f1_duration": _choice("rh_f1_duration", "quarter"),
+                        "s0_rh_f1_pitch": _choice("s0_rh_f1_pitch", "C4"),
+                        "s0_rh_f1_duration": _choice("s0_rh_f1_duration", "quarter"),
                         "rh_articulation": _choice("rh_articulation", "legato"),
                         "rh_dynamic": _choice("rh_dynamic", "mf"),
                         "is_song_done": _noul("is_song_done", 0.1),
                         "navigation_direction": _choice("navigation_direction", "next_beat"),
                     }
                 return {
-                    "lh_f5_pitch": _choice("lh_f5_pitch", "C3"),
-                    "lh_f5_duration": _choice("lh_f5_duration", "eighth"),
+                    "s0_lh_f5_pitch": _choice("s0_lh_f5_pitch", "C3"),
+                    "s0_lh_f5_duration": _choice("s0_lh_f5_duration", "dotted_eighth"),
                     "lh_articulation": _choice("lh_articulation", "tenuto"),
                     "lh_dynamic": _choice("lh_dynamic", "f"),
-                    "rh_f3_pitch": _choice("rh_f3_pitch", "E4"),
-                    "rh_f3_duration": _choice("rh_f3_duration", "eighth"),
+                    "s0_rh_f2_pitch": _choice("s0_rh_f2_pitch", "E4"),
+                    "s0_rh_f2_duration": _choice("s0_rh_f2_duration", "eighth"),
+                    "s2_rh_f4_pitch": _choice("s2_rh_f4_pitch", "G4"),
+                    "s2_rh_f4_duration": _choice("s2_rh_f4_duration", "eighth"),
                     "rh_articulation": _choice("rh_articulation", "legato"),
                     "rh_dynamic": _choice("rh_dynamic", "mf"),
                     "is_song_done": _noul("is_song_done", 0.1),
@@ -311,6 +345,16 @@ class TestDecisionEngine(unittest.TestCase):
             on_decision=decisions.append,
         )
 
+        captured_events: list[ScheduledEvent] = []
+        orig_enqueue = engine._enqueue_event
+
+        def spy_enqueue(ev: ScheduledEvent) -> None:
+            if not ev.is_ending:
+                captured_events.append(ev)
+            orig_enqueue(ev)
+
+        engine._enqueue_event = spy_enqueue  # type: ignore[method-assign]
+
         final_snap = engine.run_sync()
 
         self.assertEqual(
@@ -326,8 +370,14 @@ class TestDecisionEngine(unittest.TestCase):
                 "opening_dynamic",
             },
         )
-        # 1 setup call + 2 calls per event * 3 events = 7 total HTTP calls!
+        # 1 setup call + 2 calls per beat * 3 beats = 7 total HTTP calls for 12 sixteenth ticks!
         self.assertEqual(len(client.calls), 7)
+        self.assertEqual(len(captured_events), 12)
+        self.assertTrue(all(ev.step_beats == 0.25 for ev in captured_events))
+        self.assertEqual(
+            [ev.subdivision_label for ev in captured_events[:8]],
+            ["4", "4e", "4&", "4a", "1", "1e", "1&", "1a"],
+        )
 
         self.assertEqual(final_snap.status, "done")
         self.assertEqual(final_snap.key_signature, "G major")
@@ -342,30 +392,36 @@ class TestDecisionEngine(unittest.TestCase):
         self.assertEqual(final_snap.queued_events, 0)
 
         playing_snaps = [s for s in snapshots if s.status == "playing" and s.active_notes]
-        # Verify Event 1 started on pickup measure 0, beat 4.0!
+        # Verify Beat 1 started on pickup measure 0, beat 4.0 ("4")!
         self.assertEqual(playing_snaps[0].measure, 0)
         self.assertAlmostEqual(playing_snaps[0].beat, 4.0, places=2)
+        self.assertEqual(playing_snaps[0].subdivision_index, 0)
+        self.assertEqual(playing_snaps[0].subdivision_label, "4")
         self.assertEqual(playing_snaps[0].lh_technique, "rest")
         self.assertEqual(playing_snaps[0].rh_technique, "single_note")
+        # Beat 2 s2 (1&): LH C3 still finger-held (dotted_eighth = 0.75b), RH E4 pedal-sustained, RH G4 struck!
         self.assertTrue(
             any(
-                len(s.active_notes) == 1
-                and s.active_notes[0].note_name == "C4"
-                and s.active_notes[0].finger == 1
-                for s in playing_snaps
-            )
-        )
-        self.assertTrue(
-            any(
-                len(s.active_notes) == 2
-                and {(n.hand, n.finger, n.note_name) for n in s.active_notes}
-                == {("LH", 5, "C3"), ("RH", 3, "E4")}
+                s.measure == 1
+                and s.subdivision_label == "1&"
+                and {
+                    (n.hand, n.finger, n.note_name)
+                    for n in s.active_notes
+                    if not n.sustained_by_pedal
+                }
+                == {("LH", 5, "C3"), ("RH", 4, "G4")}
+                and {
+                    (n.hand, n.finger, n.note_name)
+                    for n in s.active_notes
+                    if n.sustained_by_pedal
+                }
+                == {("RH", 2, "E4")}
                 and s.pedals.sustain
                 and s.pedals.soft
                 for s in playing_snaps
             )
         )
-        # Verify Rest damped pedal-sustained notes cleanly.
+        # Verify Rest beat damped pedal-sustained notes cleanly.
         rest_snaps = [
             s
             for s in snapshots
@@ -374,11 +430,11 @@ class TestDecisionEngine(unittest.TestCase):
         self.assertTrue(rest_snaps)
 
     def test_beat_1_never_allows_both_hands_rest_and_no_consecutive_rests(self) -> None:
-        # Event 1 (beat 1): both choose hold_or_rest -> engine reconciles so one hand plays!
-        # Event 2 (after note): both choose hold_or_rest -> full rest allowed!
-        # Event 3 (right after full rest): both choose hold_or_rest -> engine reconciles so one hand plays!
-        event_idx = {"n": 0}
-        rest_events_played: list[bool] = []
+        # Beat 1: both choose hold_or_rest -> engine reconciles so RH plays two_eighths!
+        # Beat 2 (after active beat): both choose hold_or_rest -> full rest beat allowed!
+        # Beat 3 (right after full rest beat): both choose hold_or_rest -> engine reconciles so RH plays!
+        beat_idx = {"n": 0}
+        rest_beats_played: list[bool] = []
 
         def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
             keys = {q.key for q in questions}
@@ -393,44 +449,41 @@ class TestDecisionEngine(unittest.TestCase):
                     "pickup_measure": _choice("pickup_measure", "beat_1"),
                     "opening_dynamic": _choice("opening_dynamic", "mp"),
                 }
-            if "lh_action" in keys:
-                event_idx["n"] += 1
+            if "lh_rhythm_pattern" in keys:
+                beat_idx["n"] += 1
+                ans = self._grid_answers(lh_fingers="f5", rh_fingers="f3")
+                ans["lh_rhythm_pattern"] = DecisionAnswer(
+                    key="lh_rhythm_pattern",
+                    qtype="choice",
+                    choice="hold_or_rest",
+                    probabilities={"hold_or_rest": 0.6, "two_eighths": 0.2},
+                    confidence=0.6,
+                )
+                ans["rh_rhythm_pattern"] = DecisionAnswer(
+                    key="rh_rhythm_pattern",
+                    qtype="choice",
+                    choice="hold_or_rest",
+                    probabilities={"hold_or_rest": 0.55, "two_eighths": 0.35},
+                    confidence=0.55,
+                )
+                return ans
+            if "rest_behavior" in keys:
+                rest_beats_played.append(True)
                 return {
-                    "lh_fingers": DecisionAnswer(
-                        key="lh_fingers",
-                        qtype="choice",
-                        choice="hold_or_rest",
-                        probabilities={"hold_or_rest": 0.6, "f5": 0.2},
-                        confidence=0.6,
-                    ),
-                    "rh_fingers": DecisionAnswer(
-                        key="rh_fingers",
-                        qtype="choice",
-                        choice="hold_or_rest",
-                        probabilities={"hold_or_rest": 0.55, "f3": 0.35},
-                        confidence=0.55,
-                    ),
-                    "lh_action": _choice("lh_action", "chord_block"),
-                    "rh_action": _choice("rh_action", "chord_block"),
-                    "sustain_pedal": _choice("sustain_pedal", "up"),
-                    "soft_pedal": _choice("soft_pedal", "up"),
-                }
-            if "rest_duration" in keys:
-                rest_events_played.append(True)
-                return {
-                    "rest_duration": _choice("rest_duration", "eighth"),
                     "rest_behavior": _choice("rest_behavior", "hold_ringing"),
                     "is_song_done": _noul("is_song_done", 0.1),
                     "navigation_direction": _choice("navigation_direction", "next_beat"),
                 }
             if "is_song_done" in keys:
-                rest_events_played.append(False)
+                rest_beats_played.append(False)
                 return {
-                    "rh_f3_pitch": _choice("rh_f3_pitch", "E4"),
-                    "rh_f3_duration": _choice("rh_f3_duration", "eighth"),
+                    "s0_rh_f3_pitch": _choice("s0_rh_f3_pitch", "E4"),
+                    "s0_rh_f3_duration": _choice("s0_rh_f3_duration", "eighth"),
+                    "s2_rh_f3_pitch": _choice("s2_rh_f3_pitch", "G4"),
+                    "s2_rh_f3_duration": _choice("s2_rh_f3_duration", "eighth"),
                     "rh_articulation": _choice("rh_articulation", "legato"),
                     "rh_dynamic": _choice("rh_dynamic", "mp"),
-                    "is_song_done": _noul("is_song_done", 0.95 if event_idx["n"] >= 3 else 0.1),
+                    "is_song_done": _noul("is_song_done", 0.95 if beat_idx["n"] >= 3 else 0.1),
                     "navigation_direction": _choice("navigation_direction", "next_beat"),
                 }
             raise AssertionError(f"Unexpected batch: {keys}")
@@ -442,7 +495,7 @@ class TestDecisionEngine(unittest.TestCase):
         final_snap = engine.run_sync()
         self.assertEqual(final_snap.status, "done")
         # Beat 1 played (False), Beat 2 rested (True), Beat 3 forced to play (False)
-        self.assertEqual(rest_events_played, [False, True, False])
+        self.assertEqual(rest_beats_played, [False, True, False])
 
     def test_clef_pitch_selection_treble_lh_and_bass_rh(self) -> None:
         pitch_criteria_seen: dict[str, dict] = {}
@@ -460,26 +513,24 @@ class TestDecisionEngine(unittest.TestCase):
                     "pickup_measure": _choice("pickup_measure", "beat_1"),
                     "opening_dynamic": _choice("opening_dynamic", "f"),
                 }
-            if "lh_action" in keys:
-                return {
-                    "lh_fingers": _choice("lh_fingers", "f3"),
-                    "rh_fingers": _choice("rh_fingers", "f2"),
-                    "lh_action": _choice("lh_action", "chord_block"),
-                    "rh_action": _choice("rh_action", "chord_block"),
-                    "sustain_pedal": _choice("sustain_pedal", "up"),
-                    "soft_pedal": _choice("soft_pedal", "up"),
-                }
-            if "lh_f3_pitch" in keys:
+            if "lh_rhythm_pattern" in keys:
+                return self._grid_answers(
+                    lh_pattern="quarter_on_1",
+                    rh_pattern="quarter_on_1",
+                    lh_fingers="f3",
+                    rh_fingers="f2",
+                )
+            if "s0_lh_f3_pitch" in keys:
                 for q in questions:
                     if q.key.endswith("_pitch"):
                         pitch_criteria_seen[q.key] = dict(q.criteria)
                 return {
-                    "lh_f3_pitch": _choice("lh_f3_pitch", "G5"),
-                    "lh_f3_duration": _choice("lh_f3_duration", "eighth"),
+                    "s0_lh_f3_pitch": _choice("s0_lh_f3_pitch", "G5"),
+                    "s0_lh_f3_duration": _choice("s0_lh_f3_duration", "eighth"),
                     "lh_articulation": _choice("lh_articulation", "legato"),
                     "lh_dynamic": _choice("lh_dynamic", "f"),
-                    "rh_f2_pitch": _choice("rh_f2_pitch", "G2"),
-                    "rh_f2_duration": _choice("rh_f2_duration", "eighth"),
+                    "s0_rh_f2_pitch": _choice("s0_rh_f2_pitch", "G2"),
+                    "s0_rh_f2_duration": _choice("s0_rh_f2_duration", "eighth"),
                     "rh_articulation": _choice("rh_articulation", "legato"),
                     "rh_dynamic": _choice("rh_dynamic", "mf"),
                     "is_song_done": _noul("is_song_done", 0.95),
@@ -502,14 +553,14 @@ class TestDecisionEngine(unittest.TestCase):
         self.assertFalse(final_snap.pickup_measure)
 
         # LH in Treble clef -> C4..C6
-        self.assertIn("G5", pitch_criteria_seen["lh_f3_pitch"])
-        self.assertIn("C6", pitch_criteria_seen["lh_f3_pitch"])
-        self.assertNotIn("C2", pitch_criteria_seen["lh_f3_pitch"])
+        self.assertIn("G5", pitch_criteria_seen["s0_lh_f3_pitch"])
+        self.assertIn("C6", pitch_criteria_seen["s0_lh_f3_pitch"])
+        self.assertNotIn("C2", pitch_criteria_seen["s0_lh_f3_pitch"])
 
         # RH in Bass clef -> C2..C4
-        self.assertIn("C2", pitch_criteria_seen["rh_f2_pitch"])
-        self.assertIn("G2", pitch_criteria_seen["rh_f2_pitch"])
-        self.assertNotIn("C6", pitch_criteria_seen["rh_f2_pitch"])
+        self.assertIn("C2", pitch_criteria_seen["s0_rh_f2_pitch"])
+        self.assertIn("G2", pitch_criteria_seen["s0_rh_f2_pitch"])
+        self.assertNotIn("C6", pitch_criteria_seen["s0_rh_f2_pitch"])
 
         playing = [s for s in snapshots if s.status == "playing" and len(s.active_notes) == 2]
         self.assertTrue(playing)
@@ -532,22 +583,15 @@ class TestDecisionEngine(unittest.TestCase):
                     "pickup_measure": _choice("pickup_measure", "beat_1"),
                     "opening_dynamic": _choice("opening_dynamic", "mp"),
                 }
-            if "lh_action" in keys:
+            if "lh_rhythm_pattern" in keys:
                 # LH chord_block f5_f1 spanning C2..C4 = 24 semitones (>12)!
+                return self._grid_answers(lh_pattern="quarter_on_1", lh_fingers="f5_f1")
+            if "s0_lh_f5_pitch" in keys:
                 return {
-                    "lh_fingers": _choice("lh_fingers", "f5_f1"),
-                    "rh_fingers": _choice("rh_fingers", "hold_or_rest"),
-                    "lh_action": _choice("lh_action", "chord_block"),
-                    "rh_action": _choice("rh_action", "chord_block"),
-                    "sustain_pedal": _choice("sustain_pedal", "up"),
-                    "soft_pedal": _choice("soft_pedal", "up"),
-                }
-            if "lh_f5_pitch" in keys:
-                return {
-                    "lh_f5_pitch": _choice("lh_f5_pitch", "C2"),
-                    "lh_f5_duration": _choice("lh_f5_duration", "eighth"),
-                    "lh_f1_pitch": _choice("lh_f1_pitch", "C4"),
-                    "lh_f1_duration": _choice("lh_f1_duration", "eighth"),
+                    "s0_lh_f5_pitch": _choice("s0_lh_f5_pitch", "C2"),
+                    "s0_lh_f5_duration": _choice("s0_lh_f5_duration", "eighth"),
+                    "s0_lh_f1_pitch": _choice("s0_lh_f1_pitch", "C4"),
+                    "s0_lh_f1_duration": _choice("s0_lh_f1_duration", "eighth"),
                     "lh_articulation": _choice("lh_articulation", "legato"),
                     "lh_dynamic": _choice("lh_dynamic", "f"),
                     "is_song_done": _noul("is_song_done", 0.95),
@@ -575,11 +619,14 @@ class TestDecisionEngine(unittest.TestCase):
         # Borrowed innermost note C4 moved from LH to RH!
         self.assertEqual(by_name["C4"].hand, "RH")
 
-    def test_polyphonic_overlapping_durations_and_pedal_sustain(self) -> None:
-        # Event 1: LH f5 plays C3 (half = 2.0 beats), RH f2 plays E4 (eighth = 0.5 beats), sustain up.
-        # After Event 1 step (0.5 beats), E4 lifts (rh_free_fingers == 5) while C3 stays held (remaining=1.5, lh_free_fingers=4)!
-        # Event 2: RH f3 plays G4 (eighth = 0.5 beats), sustain down.
-        event_idx = {"n": 0}
+    def test_polyphonic_overlapping_durations_and_dotted_eighth(self) -> None:
+        # Beat 1: LH quarter_on_1 f5 plays C3 (half = 2.0b);
+        #         RH dotted_eighth_sixteenth f2_f3 (chord_roll) -> s0 f2 plays E4 (dotted_eighth = 0.75b = 3 ticks),
+        #         s3 (1a) f3 plays G4 (sixteenth = 0.25b), sustain up.
+        # On 1 (0.0b), 1e (0.25b), 1& (0.50b): both C3 and E4 are held!
+        # After 1& (0.75b elapsed), E4 lifts on 1a while C3 stays held (remaining=1.25b) and G4 strikes!
+        # Beat 2: LH f5 still holding C3 (1.0b), RH plays A4 with sustain=down.
+        beat_idx = {"n": 0}
 
         def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
             keys = {q.key for q in questions}
@@ -594,60 +641,57 @@ class TestDecisionEngine(unittest.TestCase):
                     "pickup_measure": _choice("pickup_measure", "beat_1"),
                     "opening_dynamic": _choice("opening_dynamic", "mp"),
                 }
-            if "lh_action" in keys:
-                event_idx["n"] += 1
-                if event_idx["n"] == 1:
-                    return {
-                        "lh_fingers": _choice("lh_fingers", "f5"),
-                        "rh_fingers": _choice("rh_fingers", "f2"),
-                        "lh_action": _choice("lh_action", "chord_block"),
-                        "rh_action": _choice("rh_action", "chord_block"),
-                        "sustain_pedal": _choice("sustain_pedal", "up"),
-                        "soft_pedal": _choice("soft_pedal", "up"),
-                    }
-                # On event 2, LH f5 is holding C3 (1.5b) and f4..f1 are free!
+            if "lh_rhythm_pattern" in keys:
+                beat_idx["n"] += 1
+                if beat_idx["n"] == 1:
+                    return self._grid_answers(
+                        lh_pattern="quarter_on_1",
+                        lh_fingers="f5",
+                        rh_pattern="dotted_eighth_sixteenth",
+                        rh_fingers="f1_f3",
+                        rh_action="chord_roll",
+                        sustain="up",
+                    )
+                # On beat 2 (after 1.0 beat), LH f5 is holding C3 (1.0b) and f4..f1 are free!
                 self.assertEqual(state["lh_free_fingers"], 4)
                 self.assertEqual(state["rh_free_fingers"], 5)
                 self.assertEqual(
                     state["lh_fingers_state"],
                     {
-                        "f5": "holding C3 (1.5b)",
+                        "f5": "holding C3 (1.0b)",
                         "f4": "free",
                         "f3": "free",
                         "f2": "free",
                         "f1": "free",
                     },
                 )
-                self.assertEqual(state["last_lh_action"], "single_note")
-                self.assertEqual(state["last_rh_action"], "single_note")
                 lh_f_q = next(q for q in questions if q.key == "lh_fingers")
                 self.assertNotIn("f5", lh_f_q.criteria)
                 self.assertNotIn("f5_f3_f1", lh_f_q.criteria)
-                return {
-                    "lh_fingers": _choice("lh_fingers", "hold_or_rest"),
-                    "rh_fingers": _choice("rh_fingers", "f3"),
-                    "lh_action": _choice("lh_action", "chord_block"),
-                    "rh_action": _choice("rh_action", "chord_block"),
-                    "sustain_pedal": _choice("sustain_pedal", "down"),
-                    "soft_pedal": _choice("soft_pedal", "up"),
-                }
+                return self._grid_answers(
+                    rh_pattern="quarter_on_1",
+                    rh_fingers="f4",
+                    sustain="down",
+                )
             if "is_song_done" in keys:
-                if event_idx["n"] == 1:
+                if beat_idx["n"] == 1:
                     return {
-                        "lh_f5_pitch": _choice("lh_f5_pitch", "C3"),
-                        "lh_f5_duration": _choice("lh_f5_duration", "half"),
+                        "s0_lh_f5_pitch": _choice("s0_lh_f5_pitch", "C3"),
+                        "s0_lh_f5_duration": _choice("s0_lh_f5_duration", "half"),
                         "lh_articulation": _choice("lh_articulation", "tenuto"),
                         "lh_dynamic": _choice("lh_dynamic", "mf"),
-                        "rh_f2_pitch": _choice("rh_f2_pitch", "E4"),
-                        "rh_f2_duration": _choice("rh_f2_duration", "eighth"),
+                        "s0_rh_f1_pitch": _choice("s0_rh_f1_pitch", "E4"),
+                        "s0_rh_f1_duration": _choice("s0_rh_f1_duration", "dotted_eighth"),
+                        "s3_rh_f3_pitch": _choice("s3_rh_f3_pitch", "G4"),
+                        "s3_rh_f3_duration": _choice("s3_rh_f3_duration", "sixteenth"),
                         "rh_articulation": _choice("rh_articulation", "legato"),
                         "rh_dynamic": _choice("rh_dynamic", "mf"),
                         "is_song_done": _noul("is_song_done", 0.1),
                         "navigation_direction": _choice("navigation_direction", "next_beat"),
                     }
                 return {
-                    "rh_f3_pitch": _choice("rh_f3_pitch", "G4"),
-                    "rh_f3_duration": _choice("rh_f3_duration", "eighth"),
+                    "s0_rh_f4_pitch": _choice("s0_rh_f4_pitch", "A4"),
+                    "s0_rh_f4_duration": _choice("s0_rh_f4_duration", "sixteenth"),
                     "rh_articulation": _choice("rh_articulation", "legato"),
                     "rh_dynamic": _choice("rh_dynamic", "mf"),
                     "is_song_done": _noul("is_song_done", 0.95),
@@ -664,33 +708,165 @@ class TestDecisionEngine(unittest.TestCase):
         final_snap = engine.run_sync()
         self.assertEqual(final_snap.status, "done")
 
-        poly_release_snaps = [
+        # Verify E4 (dotted_eighth = 0.75b) is sounding at 1, 1e, 1&, and releases right before 1a!
+        e4_playing_labels = [
+            s.subdivision_label
+            for s in snapshots
+            if s.status == "playing"
+            and s.current_stage == "Playing"
+            and any(n.note_name == "E4" and not n.sustained_by_pedal for n in s.active_notes)
+        ]
+        self.assertEqual(e4_playing_labels, ["1", "1e", "1&"])
+
+        # At 1a strike, E4 has lifted and G4 strikes alongside held C3!
+        strike_1a = [
             s
             for s in snapshots
-            if s.current_stage == "Polyphonic Release"
-            and len(s.active_notes) == 1
-            and s.active_notes[0].note_name == "C3"
+            if s.status == "playing"
+            and s.current_stage == "Playing"
+            and s.subdivision_label == "1a"
         ]
-        self.assertTrue(poly_release_snaps)
-        self.assertAlmostEqual(poly_release_snaps[0].active_notes[0].remaining_beats, 1.5, places=3)
-        self.assertEqual(poly_release_snaps[0].lh_free_fingers, 4)
-        self.assertEqual(poly_release_snaps[0].rh_free_fingers, 5)
-        self.assertEqual(poly_release_snaps[0].lh_technique, "holding")
+        self.assertTrue(strike_1a)
+        self.assertEqual(
+            {(n.hand, n.note_name) for n in strike_1a[0].active_notes},
+            {("LH", "C3"), ("RH", "G4")},
+        )
 
+        # Beat 2 s0 (A4 sixteenth with sustain down) becomes sustained_by_pedal after 0.25b!
         pedal_sustained_snaps = [
             s
             for s in snapshots
             if s.current_stage == "Polyphonic Release"
-            and any(n.note_name == "G4" and n.sustained_by_pedal for n in s.active_notes)
+            and any(n.note_name == "A4" and n.sustained_by_pedal for n in s.active_notes)
         ]
         self.assertTrue(pedal_sustained_snaps)
         self.assertEqual(pedal_sustained_snaps[0].rh_free_fingers, 5)
 
+    def test_rhythm_patterns_four_sixteenths_syncopation_and_finger_conflict(self) -> None:
+        # Beat 1 (4 ticks in 2 HTTP calls):
+        # - LH quarter_on_1 f5_f1 (C2, C3, half=2.0b) holds across Beat 1 AND Beat 2!
+        # - RH four_sixteenths f1_f2_f3_f5 chord_roll -> walks f1 (s0: C4 half=2.0b!), f2 (s1: D4 16th),
+        #   f3 (s2: E4 16th), f5 (s3: G4 16th) across 1, 1e, 1&, 1a!
+        # Beat 2 (4 ticks in 2 HTTP calls):
+        # - LH holds C2/C3; RH syncopated_offbeat (2e, 2a) requests f2 (free!) / and let's test f1 conflict:
+        #   Actually RH f1 (C4 half) is still held on Beat 2, so lh_fingers/rh_fingers excludes f1,
+        #   OR if Beat 1 s2 held f2 (E4 dotted_eighth=0.75b) while Beat 2 s1 strikes f2 (or f3):
+        #   Let's have Beat 1 s2 play f3 (E4 quarter=1.0b -> still held on Beat 2 s0 & s1!),
+        #   and Beat 2 syncopated_offbeat f2_f3 (chord_roll) requests f3 on Beat 2 s3? Wait: on Beat 2 start,
+        #   f3 is held so rh_fingers picks f2, and on s1 (2e) & s3 (2a) plays E4/F4!
+        #   Also verify four_sixteenths, syncopated_offbeat, step_beats == 0.25, and <= 2 calls per beat!
+        beat_idx = {"n": 0}
+
+        def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
+            keys = {q.key for q in questions}
+            if "key_signature" in keys:
+                return {
+                    "key_signature": _choice("key_signature", "C major"),
+                    "time_signature": _choice("time_signature", "4/4"),
+                    "tempo_bpm": _choice("tempo_bpm", "124"),
+                    "musical_style": _choice("musical_style", "minimalist_pulse"),
+                    "rh_clef": _choice("rh_clef", "Treble"),
+                    "lh_clef": _choice("lh_clef", "Bass"),
+                    "pickup_measure": _choice("pickup_measure", "beat_1"),
+                    "opening_dynamic": _choice("opening_dynamic", "mp"),
+                }
+            if "lh_rhythm_pattern" in keys:
+                beat_idx["n"] += 1
+                if beat_idx["n"] == 1:
+                    return self._grid_answers(
+                        lh_pattern="quarter_on_1",
+                        lh_fingers="f5_f1",
+                        rh_pattern="four_sixteenths",
+                        rh_fingers="f1_f2_f3_f5",
+                        rh_action="chord_roll",
+                        sustain="up",
+                    )
+                return self._grid_answers(
+                    lh_pattern="hold_or_rest",
+                    rh_pattern="syncopated_offbeat",
+                    rh_fingers="f2_f4",
+                    rh_action="chord_roll",
+                    sustain="up",
+                )
+            if "is_song_done" in keys:
+                if beat_idx["n"] == 1:
+                    return {
+                        "s0_lh_f5_pitch": _choice("s0_lh_f5_pitch", "C2"),
+                        "s0_lh_f5_duration": _choice("s0_lh_f5_duration", "half"),
+                        "s0_lh_f1_pitch": _choice("s0_lh_f1_pitch", "C3"),
+                        "s0_lh_f1_duration": _choice("s0_lh_f1_duration", "half"),
+                        "lh_articulation": _choice("lh_articulation", "tenuto"),
+                        "lh_dynamic": _choice("lh_dynamic", "mf"),
+                        "s0_rh_f1_pitch": _choice("s0_rh_f1_pitch", "C4"),
+                        "s0_rh_f1_duration": _choice("s0_rh_f1_duration", "half"),
+                        "s1_rh_f2_pitch": _choice("s1_rh_f2_pitch", "D4"),
+                        "s1_rh_f2_duration": _choice("s1_rh_f2_duration", "sixteenth"),
+                        "s2_rh_f3_pitch": _choice("s2_rh_f3_pitch", "E4"),
+                        "s2_rh_f3_duration": _choice("s2_rh_f3_duration", "sixteenth"),
+                        "s3_rh_f5_pitch": _choice("s3_rh_f5_pitch", "G4"),
+                        "s3_rh_f5_duration": _choice("s3_rh_f5_duration", "sixteenth"),
+                        "rh_articulation": _choice("rh_articulation", "legato"),
+                        "rh_dynamic": _choice("rh_dynamic", "mf"),
+                        "is_song_done": _noul("is_song_done", 0.1),
+                        "navigation_direction": _choice("navigation_direction", "next_beat"),
+                    }
+                return {
+                    "s1_rh_f2_pitch": _choice("s1_rh_f2_pitch", "F4"),
+                    "s1_rh_f2_duration": _choice("s1_rh_f2_duration", "eighth"),
+                    "s3_rh_f4_pitch": _choice("s3_rh_f4_pitch", "A4"),
+                    "s3_rh_f4_duration": _choice("s3_rh_f4_duration", "sixteenth"),
+                    "rh_articulation": _choice("rh_articulation", "accent"),
+                    "rh_dynamic": _choice("rh_dynamic", "f"),
+                    "is_song_done": _noul("is_song_done", 0.95),
+                    "navigation_direction": _choice("navigation_direction", "next_beat"),
+                }
+            raise AssertionError(f"Unexpected batch: {keys}")
+
+        client = FakeDecisionClient(resolver)
+        engine = PianoDecisionEngine(
+            client=client,
+            config=self._fast_config(),
+        )
+        captured_events: list[ScheduledEvent] = []
+        orig_enqueue = engine._enqueue_event
+
+        def spy_enqueue(ev: ScheduledEvent) -> None:
+            if not ev.is_ending:
+                captured_events.append(ev)
+            orig_enqueue(ev)
+
+        engine._enqueue_event = spy_enqueue  # type: ignore[method-assign]
+
+        final_snap = engine.run_sync()
+        self.assertEqual(final_snap.status, "done")
+        # 1 setup + 2 calls * 2 beats = 5 total calls for 8 sixteenth ticks!
+        self.assertEqual(len(client.calls), 5)
+        self.assertEqual(len(captured_events), 8)
+        self.assertTrue(all(ev.step_beats == 0.25 for ev in captured_events))
+        self.assertEqual([ev.subdivision_index for ev in captured_events], [0, 1, 2, 3, 0, 1, 2, 3])
+        self.assertEqual(
+            [ev.subdivision_label for ev in captured_events],
+            ["1", "1e", "1&", "1a", "2", "2e", "2&", "2a"],
+        )
+
+        # Beat 1 four_sixteenths arpeggio walked RH f1->f2->f3->f5 while LH held C2/C3!
+        self.assertEqual([n.note_name for n in captured_events[1].newly_struck], ["D4"])
+        self.assertEqual([n.note_name for n in captured_events[2].newly_struck], ["E4"])
+        self.assertEqual([n.note_name for n in captured_events[3].newly_struck], ["G4"])
+        # Beat 2 syncopated_offbeat: 2 (s0) & 2& (s2) are silent for new strikes; 2e (s1) & 2a (s3) strike F4 & A4!
+        self.assertEqual(captured_events[4].newly_struck, [])
+        self.assertEqual([n.note_name for n in captured_events[5].newly_struck], ["F4"])
+        self.assertEqual(captured_events[6].newly_struck, [])
+        self.assertEqual([n.note_name for n in captured_events[7].newly_struck], ["A4"])
+        # Held notes C2, C3, C4 stayed ringing through Beat 2!
+        on_2a = {(n.hand, n.note_name) for n in captured_events[7].active_notes_on_strike}
+        self.assertEqual(on_2a, {("LH", "C2"), ("LH", "C3"), ("RH", "C4"), ("RH", "A4")})
+
     def test_producer_consumer_prebuffer_and_gapless_queued_playback(self) -> None:
-        # Prebuffer 3 events; inject a 0.28s delay on Event #4's HTTP decision.
-        # Verify buffering completes with 3 pre-decided events, Event 1..3 play in tempo
-        # without waiting for Event #4's slow decision, and queued_events populates!
-        event_idx = {"n": 0}
+        # Prebuffer 4 events (1 full beat = 4 sixteenth ticks); inject a 0.28s delay on Beat 2's HTTP decision.
+        # Verify buffering completes with 4 pre-decided events, Events 1..4 play in tempo (~0.121s each)
+        # without waiting for Beat 2's slow decision, and queued_events populates!
+        beat_idx = {"n": 0}
         strike_times: list[float] = []
 
         def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
@@ -706,27 +882,39 @@ class TestDecisionEngine(unittest.TestCase):
                     "pickup_measure": _choice("pickup_measure", "beat_1"),
                     "opening_dynamic": _choice("opening_dynamic", "mp"),
                 }
-            if "lh_action" in keys:
-                event_idx["n"] += 1
-                if event_idx["n"] <= 3:
-                    time.sleep(0.03)
-                elif event_idx["n"] == 4:
-                    time.sleep(0.28)
-                return {
-                    "lh_fingers": _choice("lh_fingers", "hold_or_rest"),
-                    "rh_fingers": _choice("rh_fingers", "f2"),
-                    "lh_action": _choice("lh_action", "chord_block"),
-                    "rh_action": _choice("rh_action", "chord_block"),
-                    "sustain_pedal": _choice("sustain_pedal", "up"),
-                    "soft_pedal": _choice("soft_pedal", "up"),
-                }
+            if "lh_rhythm_pattern" in keys:
+                beat_idx["n"] += 1
+                if beat_idx["n"] == 1:
+                    time.sleep(0.02)
+                    return self._grid_answers(
+                        rh_pattern="four_sixteenths",
+                        rh_fingers="f1_f2_f3_f5",
+                        rh_action="chord_roll",
+                    )
+                time.sleep(0.28)
+                return self._grid_answers(rh_pattern="quarter_on_1", rh_fingers="f2")
             if "is_song_done" in keys:
+                if beat_idx["n"] == 1:
+                    return {
+                        "s0_rh_f1_pitch": _choice("s0_rh_f1_pitch", "C4"),
+                        "s0_rh_f1_duration": _choice("s0_rh_f1_duration", "sixteenth"),
+                        "s1_rh_f2_pitch": _choice("s1_rh_f2_pitch", "D4"),
+                        "s1_rh_f2_duration": _choice("s1_rh_f2_duration", "sixteenth"),
+                        "s2_rh_f3_pitch": _choice("s2_rh_f3_pitch", "E4"),
+                        "s2_rh_f3_duration": _choice("s2_rh_f3_duration", "sixteenth"),
+                        "s3_rh_f5_pitch": _choice("s3_rh_f5_pitch", "F4"),
+                        "s3_rh_f5_duration": _choice("s3_rh_f5_duration", "sixteenth"),
+                        "rh_articulation": _choice("rh_articulation", "staccato"),
+                        "rh_dynamic": _choice("rh_dynamic", "mp"),
+                        "is_song_done": _noul("is_song_done", 0.1),
+                        "navigation_direction": _choice("navigation_direction", "next_beat"),
+                    }
                 return {
-                    "rh_f2_pitch": _choice("rh_f2_pitch", "C4"),
-                    "rh_f2_duration": _choice("rh_f2_duration", "sixteenth"),
+                    "s0_rh_f2_pitch": _choice("s0_rh_f2_pitch", "G4"),
+                    "s0_rh_f2_duration": _choice("s0_rh_f2_duration", "sixteenth"),
                     "rh_articulation": _choice("rh_articulation", "staccato"),
                     "rh_dynamic": _choice("rh_dynamic", "mp"),
-                    "is_song_done": _noul("is_song_done", 0.95 if event_idx["n"] >= 4 else 0.1),
+                    "is_song_done": _noul("is_song_done", 0.95),
                     "navigation_direction": _choice("navigation_direction", "next_beat"),
                 }
             raise AssertionError(f"Unexpected batch: {keys}")
@@ -742,31 +930,31 @@ class TestDecisionEngine(unittest.TestCase):
             default_bpm=124,
             max_measures=8,
             audio_enabled=False,
-            prebuffer_events=3,
-            queue_maxsize=8,
+            prebuffer_events=4,
+            queue_maxsize=12,
         )
         engine = PianoDecisionEngine(
             client=FakeDecisionClient(resolver),
             config=cfg,
             on_state=on_state,
         )
-        final_snap = engine.run_sync()
+        final_snap = engine.run_sync(max_steps=5)
 
         self.assertEqual(final_snap.status, "done")
-        self.assertEqual(len(strike_times), 4)
+        self.assertEqual(len(strike_times), 5)
 
         buffering_snaps = [s for s in snapshots if s.status == "buffering"]
         self.assertTrue(buffering_snaps)
-        self.assertTrue(any(s.prebuffer_target == 3 for s in buffering_snaps))
+        self.assertTrue(any(s.prebuffer_target == 4 for s in buffering_snaps))
 
-        # When Event 1 strikes, Events 2 and 3 are already queued ahead (>= 2)!
+        # When Event 1 strikes, Events 2..4 are already queued ahead (>= 3)!
         playing_strikes = [
             s for s in snapshots if s.status == "playing" and s.current_stage == "Playing"
         ]
-        self.assertGreaterEqual(playing_strikes[0].queued_events, 2)
+        self.assertGreaterEqual(playing_strikes[0].queued_events, 3)
 
-        # Consecutive pre-buffered events 1 -> 2 -> 3 play cleanly in ~0.121s each (total < 0.35s),
-        # completely unaffected by Event 4's 0.28s HTTP delay!
+        # Pre-buffered events 1 -> 2 -> 3 play cleanly in ~0.121s each (total < 0.35s),
+        # completely unaffected by Beat 2's 0.28s HTTP delay!
         gap_1_to_3 = strike_times[2] - strike_times[0]
         self.assertLess(gap_1_to_3, 0.35)
 
@@ -779,26 +967,23 @@ class TestDecisionEngine(unittest.TestCase):
                 return {
                     "key_signature": _choice("key_signature", "C major"),
                     "time_signature": _choice("time_signature", "4/4"),
-                    "tempo_bpm": _choice("tempo_bpm", "72"),  # Whole note = 3.33 seconds
+                    "tempo_bpm": _choice("tempo_bpm", "72"),  # 16th = 0.208s
                     "musical_style": _choice("musical_style", "classical_lyrical"),
                     "rh_clef": _choice("rh_clef", "Treble"),
                     "lh_clef": _choice("lh_clef", "Bass"),
                     "pickup_measure": _choice("pickup_measure", "beat_1"),
                     "opening_dynamic": _choice("opening_dynamic", "mp"),
                 }
-            if "lh_action" in keys:
-                return {
-                    "lh_fingers": _choice("lh_fingers", "hold_or_rest"),
-                    "rh_fingers": _choice("rh_fingers", "f2"),
-                    "lh_action": _choice("lh_action", "chord_block"),
-                    "rh_action": _choice("rh_action", "chord_block"),
-                    "sustain_pedal": _choice("sustain_pedal", "down"),
-                    "soft_pedal": _choice("soft_pedal", "up"),
-                }
+            if "lh_rhythm_pattern" in keys:
+                return self._grid_answers(
+                    rh_pattern="quarter_on_1",
+                    rh_fingers="f2",
+                    sustain="down",
+                )
             if "is_song_done" in keys:
                 return {
-                    "rh_f2_pitch": _choice("rh_f2_pitch", "C4"),
-                    "rh_f2_duration": _choice("rh_f2_duration", "whole"),
+                    "s0_rh_f2_pitch": _choice("s0_rh_f2_pitch", "C4"),
+                    "s0_rh_f2_duration": _choice("s0_rh_f2_duration", "whole"),
                     "rh_articulation": _choice("rh_articulation", "legato"),
                     "rh_dynamic": _choice("rh_dynamic", "mf"),
                     "is_song_done": _noul("is_song_done", 0.0),
@@ -822,7 +1007,7 @@ class TestDecisionEngine(unittest.TestCase):
                 max_measures=16,
                 audio_enabled=False,
                 prebuffer_events=2,
-                queue_maxsize=6,
+                queue_maxsize=8,
             ),
             on_state=on_state,
         )
@@ -877,30 +1062,27 @@ class TestDecisionEngine(unittest.TestCase):
                     "pickup_measure": _choice("pickup_measure", "beat_1"),
                     "opening_dynamic": _choice("opening_dynamic", "mf"),
                 }
-            if "lh_action" in keys:
-                # LH 2-finger chord f5_f1 + RH single finger f3
-                return {
-                    "lh_fingers": _choice("lh_fingers", "f5_f1"),
-                    "rh_fingers": _choice("rh_fingers", "f3"),
-                    "lh_action": _choice("lh_action", "chord_block"),
-                    "rh_action": _choice("rh_action", "chord_block"),
-                    "sustain_pedal": _choice("sustain_pedal", "up"),
-                    "soft_pedal": _choice("soft_pedal", "up"),
-                }
-            if "lh_f5_pitch" in keys:
+            if "lh_rhythm_pattern" in keys:
+                return self._grid_answers(
+                    lh_pattern="quarter_on_1",
+                    rh_pattern="quarter_on_1",
+                    lh_fingers="f5_f1",
+                    rh_fingers="f3",
+                )
+            if "s0_lh_f5_pitch" in keys:
                 for q in questions:
                     if q.key.endswith("_pitch"):
                         pitch_instructions[q.key] = q.instructions
                 # Force duplicate C2 for both LH fingers to verify harmonious +7 (G2) fallback.
                 return {
-                    "lh_f5_pitch": _choice("lh_f5_pitch", "C2"),
-                    "lh_f5_duration": _choice("lh_f5_duration", "eighth"),
-                    "lh_f1_pitch": _choice("lh_f1_pitch", "C2"),
-                    "lh_f1_duration": _choice("lh_f1_duration", "eighth"),
+                    "s0_lh_f5_pitch": _choice("s0_lh_f5_pitch", "C2"),
+                    "s0_lh_f5_duration": _choice("s0_lh_f5_duration", "eighth"),
+                    "s0_lh_f1_pitch": _choice("s0_lh_f1_pitch", "C2"),
+                    "s0_lh_f1_duration": _choice("s0_lh_f1_duration", "eighth"),
                     "lh_articulation": _choice("lh_articulation", "legato"),
                     "lh_dynamic": _choice("lh_dynamic", "mf"),
-                    "rh_f3_pitch": _choice("rh_f3_pitch", "E4"),
-                    "rh_f3_duration": _choice("rh_f3_duration", "eighth"),
+                    "s0_rh_f3_pitch": _choice("s0_rh_f3_pitch", "E4"),
+                    "s0_rh_f3_duration": _choice("s0_rh_f3_duration", "eighth"),
                     "rh_articulation": _choice("rh_articulation", "legato"),
                     "rh_dynamic": _choice("rh_dynamic", "f"),
                     "is_song_done": _noul("is_song_done", 0.95),
@@ -917,14 +1099,14 @@ class TestDecisionEngine(unittest.TestCase):
         )
         final_snap = engine.run_sync(max_steps=1)
         self.assertEqual(final_snap.status, "done")
-        # 1 setup + 2 calls for the 3-note event!
+        # 1 setup + 2 calls for the beat!
         self.assertEqual(len(client.calls), 3)
 
-        self.assertIn("lowest bass root", pitch_instructions["lh_f5_pitch"])
-        self.assertIn("upper bass/tenor", pitch_instructions["lh_f1_pitch"])
-        self.assertIn("top melody line", pitch_instructions["rh_f3_pitch"])
+        self.assertIn("lowest bass root", pitch_instructions["s0_lh_f5_pitch"])
+        self.assertIn("upper bass/tenor", pitch_instructions["s0_lh_f1_pitch"])
+        self.assertIn("top melody line", pitch_instructions["s0_rh_f3_pitch"])
         self.assertNotEqual(
-            pitch_instructions["lh_f5_pitch"], pitch_instructions["lh_f1_pitch"]
+            pitch_instructions["s0_lh_f5_pitch"], pitch_instructions["s0_lh_f1_pitch"]
         )
 
         playing_snaps = [s for s in snapshots if s.status == "playing" and len(s.active_notes) == 3]
@@ -949,31 +1131,30 @@ class TestDecisionEngine(unittest.TestCase):
                     "pickup_measure": _choice("pickup_measure", "beat_1"),
                     "opening_dynamic": _choice("opening_dynamic", "mf"),
                 }
-            if "lh_action" in keys:
-                return {
-                    "lh_action": _choice("lh_action", "chord_block"),
-                    "rh_action": _choice("rh_action", "chord_block"),
-                    "lh_fingers": _choice("lh_fingers", "f5_f3_f1"),
-                    "rh_fingers": _choice("rh_fingers", "f1_f3_f5"),
-                    "sustain_pedal": _choice("sustain_pedal", "down"),
-                    "soft_pedal": _choice("soft_pedal", "up"),
-                }
+            if "lh_rhythm_pattern" in keys:
+                return self._grid_answers(
+                    lh_pattern="quarter_on_1",
+                    rh_pattern="quarter_on_1",
+                    lh_fingers="f5_f3_f1",
+                    rh_fingers="f1_f3_f5",
+                    sustain="down",
+                )
             if "is_song_done" in keys:
                 return {
-                    "lh_f5_pitch": _choice("lh_f5_pitch", "C2"),
-                    "lh_f5_duration": _choice("lh_f5_duration", "quarter"),
-                    "lh_f3_pitch": _choice("lh_f3_pitch", "G2"),
-                    "lh_f3_duration": _choice("lh_f3_duration", "quarter"),
-                    "lh_f1_pitch": _choice("lh_f1_pitch", "C3"),
-                    "lh_f1_duration": _choice("lh_f1_duration", "quarter"),
+                    "s0_lh_f5_pitch": _choice("s0_lh_f5_pitch", "C2"),
+                    "s0_lh_f5_duration": _choice("s0_lh_f5_duration", "quarter"),
+                    "s0_lh_f3_pitch": _choice("s0_lh_f3_pitch", "G2"),
+                    "s0_lh_f3_duration": _choice("s0_lh_f3_duration", "quarter"),
+                    "s0_lh_f1_pitch": _choice("s0_lh_f1_pitch", "C3"),
+                    "s0_lh_f1_duration": _choice("s0_lh_f1_duration", "quarter"),
                     "lh_articulation": _choice("lh_articulation", "tenuto"),
                     "lh_dynamic": _choice("lh_dynamic", "mf"),
-                    "rh_f1_pitch": _choice("rh_f1_pitch", "E4"),
-                    "rh_f1_duration": _choice("rh_f1_duration", "quarter"),
-                    "rh_f3_pitch": _choice("rh_f3_pitch", "G4"),
-                    "rh_f3_duration": _choice("rh_f3_duration", "quarter"),
-                    "rh_f5_pitch": _choice("rh_f5_pitch", "C5"),
-                    "rh_f5_duration": _choice("rh_f5_duration", "quarter"),
+                    "s0_rh_f1_pitch": _choice("s0_rh_f1_pitch", "E4"),
+                    "s0_rh_f1_duration": _choice("s0_rh_f1_duration", "quarter"),
+                    "s0_rh_f3_pitch": _choice("s0_rh_f3_pitch", "G4"),
+                    "s0_rh_f3_duration": _choice("s0_rh_f3_duration", "quarter"),
+                    "s0_rh_f5_pitch": _choice("s0_rh_f5_pitch", "C5"),
+                    "s0_rh_f5_duration": _choice("s0_rh_f5_duration", "quarter"),
                     "rh_articulation": _choice("rh_articulation", "legato"),
                     "rh_dynamic": _choice("rh_dynamic", "f"),
                     "is_song_done": _noul("is_song_done", 0.95),
@@ -1024,38 +1205,39 @@ class TestDecisionEngine(unittest.TestCase):
                 return {
                     "key_signature": _choice("key_signature", "Eb major"),
                     "time_signature": _choice("time_signature", "4/4"),
-                    "tempo_bpm": _choice("tempo_bpm", "96"),  # quarter = 0.625s (> 0.09s roll)
+                    "tempo_bpm": _choice("tempo_bpm", "96"),  # 16th = 0.15625s, cap_max = 0.117s (> 0.07s roll)
                     "musical_style": _choice("musical_style", "romantic_expressive"),
                     "rh_clef": _choice("rh_clef", "Treble"),
                     "lh_clef": _choice("lh_clef", "Bass"),
                     "pickup_measure": _choice("pickup_measure", "beat_1"),
                     "opening_dynamic": _choice("opening_dynamic", "mp"),
                 }
-            if "lh_action" in keys:
-                return {
-                    "lh_action": _choice("lh_action", "chord_roll"),
-                    "rh_action": _choice("rh_action", "chord_roll"),
-                    "lh_fingers": _choice("lh_fingers", "f5_f3_f1"),
-                    "rh_fingers": _choice("rh_fingers", "f1_f3_f5"),
-                    "sustain_pedal": _choice("sustain_pedal", "down"),
-                    "soft_pedal": _choice("soft_pedal", "up"),
-                }
+            if "lh_rhythm_pattern" in keys:
+                return self._grid_answers(
+                    lh_pattern="quarter_on_1",
+                    rh_pattern="quarter_on_1",
+                    lh_fingers="f5_f3_f1",
+                    rh_fingers="f1_f3_f5",
+                    lh_action="chord_roll",
+                    rh_action="chord_roll",
+                    sustain="down",
+                )
             if "is_song_done" in keys:
                 return {
-                    "lh_f5_pitch": _choice("lh_f5_pitch", "C2"),
-                    "lh_f5_duration": _choice("lh_f5_duration", "quarter"),
-                    "lh_f3_pitch": _choice("lh_f3_pitch", "G2"),
-                    "lh_f3_duration": _choice("lh_f3_duration", "quarter"),
-                    "lh_f1_pitch": _choice("lh_f1_pitch", "C3"),
-                    "lh_f1_duration": _choice("lh_f1_duration", "quarter"),
+                    "s0_lh_f5_pitch": _choice("s0_lh_f5_pitch", "C2"),
+                    "s0_lh_f5_duration": _choice("s0_lh_f5_duration", "quarter"),
+                    "s0_lh_f3_pitch": _choice("s0_lh_f3_pitch", "G2"),
+                    "s0_lh_f3_duration": _choice("s0_lh_f3_duration", "quarter"),
+                    "s0_lh_f1_pitch": _choice("s0_lh_f1_pitch", "C3"),
+                    "s0_lh_f1_duration": _choice("s0_lh_f1_duration", "quarter"),
                     "lh_articulation": _choice("lh_articulation", "legato"),
                     "lh_dynamic": _choice("lh_dynamic", "mf"),
-                    "rh_f1_pitch": _choice("rh_f1_pitch", "Eb4"),
-                    "rh_f1_duration": _choice("rh_f1_duration", "quarter"),
-                    "rh_f3_pitch": _choice("rh_f3_pitch", "G4"),
-                    "rh_f3_duration": _choice("rh_f3_duration", "quarter"),
-                    "rh_f5_pitch": _choice("rh_f5_pitch", "C5"),
-                    "rh_f5_duration": _choice("rh_f5_duration", "quarter"),
+                    "s0_rh_f1_pitch": _choice("s0_rh_f1_pitch", "Eb4"),
+                    "s0_rh_f1_duration": _choice("s0_rh_f1_duration", "quarter"),
+                    "s0_rh_f3_pitch": _choice("s0_rh_f3_pitch", "G4"),
+                    "s0_rh_f3_duration": _choice("s0_rh_f3_duration", "quarter"),
+                    "s0_rh_f5_pitch": _choice("s0_rh_f5_pitch", "C5"),
+                    "s0_rh_f5_duration": _choice("s0_rh_f5_duration", "quarter"),
                     "rh_articulation": _choice("rh_articulation", "legato"),
                     "rh_dynamic": _choice("rh_dynamic", "f"),
                     "is_song_done": _noul("is_song_done", 0.95),
@@ -1095,6 +1277,7 @@ class TestDecisionEngine(unittest.TestCase):
 
         self.assertEqual(len(captured_events), 1)
         ev = captured_events[0]
+        self.assertEqual(ev.step_beats, 0.25)
         self.assertEqual(ev.lh_technique, "chord_roll")
         self.assertEqual(ev.rh_technique, "chord_roll")
         lh_offsets = [
@@ -1105,8 +1288,8 @@ class TestDecisionEngine(unittest.TestCase):
             n.onset_offset_sec
             for n in sorted((n for n in ev.newly_struck if n.hand == "RH"), key=lambda x: x.midi)
         ]
-        self.assertEqual(lh_offsets, [0.0, 0.045, 0.09])
-        self.assertEqual(rh_offsets, [0.0, 0.045, 0.09])
+        self.assertEqual(lh_offsets, [0.0, 0.035, 0.07])
+        self.assertEqual(rh_offsets, [0.0, 0.035, 0.07])
         self.assertEqual(len(ev.roll_frames), 3)
         self.assertEqual([len(notes) for _t, notes in ev.roll_frames], [2, 4, 6])
 
@@ -1119,10 +1302,11 @@ class TestDecisionEngine(unittest.TestCase):
         self.assertEqual(playing_frames[-1].rh_technique, "chord_roll")
 
     def test_independent_fingers_anchor_holds_across_beats(self) -> None:
-        # Beat 1: LH independent_fingers f5_f3_f1 -> f5=C2 (half=2.0b), f3=G2 (eighth=0.5b), f1=C3 (eighth=0.5b).
-        # Beat 2 (after 0.5b): LH f5 is STILL holding C2 (1.5b), while f3 and f1 are FREE!
-        #         LH f3_f1 strikes A2 (eighth), C3 (eighth) while f5 remains held!
-        event_idx = {"n": 0}
+        # Beat 1: LH two_eighths (0, 2) independent_fingers f5_f3_f1 ->
+        #         s0 anchor f5=C2 (half=2.0b), s2 moving f3_f1=G2/C3 (eighth=0.5b).
+        # Beat 2 s0 (after 1.0b): LH f5 is STILL holding C2 (1.0b), while f3 and f1 are FREE!
+        #         LH f3_f1 strikes A2, C3 while f5 remains held!
+        beat_idx = {"n": 0}
         beat2_lh_state: dict[str, str] = {}
         beat2_lh_finger_options: list[str] = []
 
@@ -1139,55 +1323,52 @@ class TestDecisionEngine(unittest.TestCase):
                     "pickup_measure": _choice("pickup_measure", "beat_1"),
                     "opening_dynamic": _choice("opening_dynamic", "mp"),
                 }
-            if "lh_action" in keys:
-                event_idx["n"] += 1
-                if event_idx["n"] == 1:
-                    return {
-                        "lh_fingers": _choice("lh_fingers", "f5_f3_f1"),
-                        "rh_fingers": _choice("rh_fingers", "f3"),
-                        "lh_action": _choice("lh_action", "independent_fingers"),
-                        "rh_action": _choice("rh_action", "chord_block"),
-                        "sustain_pedal": _choice("sustain_pedal", "up"),
-                        "soft_pedal": _choice("soft_pedal", "up"),
-                    }
+            if "lh_rhythm_pattern" in keys:
+                beat_idx["n"] += 1
+                if beat_idx["n"] == 1:
+                    return self._grid_answers(
+                        lh_pattern="two_eighths",
+                        rh_pattern="quarter_on_1",
+                        lh_fingers="f5_f3_f1",
+                        rh_fingers="f3",
+                        lh_action="independent_fingers",
+                    )
                 beat2_lh_state.update(state["lh_fingers_state"])
                 lh_f_q = next(q for q in questions if q.key == "lh_fingers")
                 beat2_lh_finger_options.extend(lh_f_q.criteria.keys())
-                return {
-                    "lh_fingers": _choice("lh_fingers", "f3_f1"),
-                    "rh_fingers": _choice("rh_fingers", "f4"),
-                    "lh_action": _choice("lh_action", "chord_block"),
-                    "rh_action": _choice("rh_action", "chord_block"),
-                    "sustain_pedal": _choice("sustain_pedal", "up"),
-                    "soft_pedal": _choice("soft_pedal", "up"),
-                }
+                return self._grid_answers(
+                    lh_pattern="quarter_on_1",
+                    rh_pattern="quarter_on_1",
+                    lh_fingers="f3_f1",
+                    rh_fingers="f4",
+                )
             if "is_song_done" in keys:
-                if event_idx["n"] == 1:
+                if beat_idx["n"] == 1:
                     return {
-                        "lh_f5_pitch": _choice("lh_f5_pitch", "C2"),
-                        "lh_f5_duration": _choice("lh_f5_duration", "half"),
-                        "lh_f3_pitch": _choice("lh_f3_pitch", "G2"),
-                        "lh_f3_duration": _choice("lh_f3_duration", "eighth"),
-                        "lh_f1_pitch": _choice("lh_f1_pitch", "C3"),
-                        "lh_f1_duration": _choice("lh_f1_duration", "eighth"),
+                        "s0_lh_f5_pitch": _choice("s0_lh_f5_pitch", "C2"),
+                        "s0_lh_f5_duration": _choice("s0_lh_f5_duration", "half"),
+                        "s2_lh_f3_pitch": _choice("s2_lh_f3_pitch", "G2"),
+                        "s2_lh_f3_duration": _choice("s2_lh_f3_duration", "eighth"),
+                        "s2_lh_f1_pitch": _choice("s2_lh_f1_pitch", "C3"),
+                        "s2_lh_f1_duration": _choice("s2_lh_f1_duration", "eighth"),
                         "lh_articulation": _choice("lh_articulation", "legato"),
                         "lh_dynamic": _choice("lh_dynamic", "mf"),
-                        "rh_f3_pitch": _choice("rh_f3_pitch", "E4"),
-                        "rh_f3_duration": _choice("rh_f3_duration", "eighth"),
+                        "s0_rh_f3_pitch": _choice("s0_rh_f3_pitch", "E4"),
+                        "s0_rh_f3_duration": _choice("s0_rh_f3_duration", "eighth"),
                         "rh_articulation": _choice("rh_articulation", "legato"),
                         "rh_dynamic": _choice("rh_dynamic", "mf"),
                         "is_song_done": _noul("is_song_done", 0.1),
                         "navigation_direction": _choice("navigation_direction", "next_beat"),
                     }
                 return {
-                    "lh_f3_pitch": _choice("lh_f3_pitch", "A2"),
-                    "lh_f3_duration": _choice("lh_f3_duration", "eighth"),
-                    "lh_f1_pitch": _choice("lh_f1_pitch", "C3"),
-                    "lh_f1_duration": _choice("lh_f1_duration", "eighth"),
+                    "s0_lh_f3_pitch": _choice("s0_lh_f3_pitch", "A2"),
+                    "s0_lh_f3_duration": _choice("s0_lh_f3_duration", "eighth"),
+                    "s0_lh_f1_pitch": _choice("s0_lh_f1_pitch", "C3"),
+                    "s0_lh_f1_duration": _choice("s0_lh_f1_duration", "eighth"),
                     "lh_articulation": _choice("lh_articulation", "legato"),
                     "lh_dynamic": _choice("lh_dynamic", "mf"),
-                    "rh_f4_pitch": _choice("rh_f4_pitch", "F4"),
-                    "rh_f4_duration": _choice("rh_f4_duration", "eighth"),
+                    "s0_rh_f4_pitch": _choice("s0_rh_f4_pitch", "F4"),
+                    "s0_rh_f4_duration": _choice("s0_rh_f4_duration", "eighth"),
                     "rh_articulation": _choice("rh_articulation", "legato"),
                     "rh_dynamic": _choice("rh_dynamic", "mf"),
                     "is_song_done": _noul("is_song_done", 0.95),
@@ -1207,7 +1388,7 @@ class TestDecisionEngine(unittest.TestCase):
         self.assertEqual(
             beat2_lh_state,
             {
-                "f5": "holding C2 (1.5b)",
+                "f5": "holding C2 (1.0b)",
                 "f4": "free",
                 "f3": "free",
                 "f2": "free",
@@ -1238,13 +1419,9 @@ class TestDecisionEngine(unittest.TestCase):
         )
 
     def test_single_note_varied_fingering_and_action_reconciliation(self) -> None:
-        # Verify lh_action/rh_action ONLY expose the 3 multi-finger execution styles
-        # (never single_note or hold_or_rest fighting lh_fingers/rh_fingers!).
-        # Beat 1: rh_fingers="f1_f3_f5" plays all 3 fingers even when rh_action="chord_block".
-        # Beat 2: rh_fingers="f1" -> plays f1 (single_note).
-        # Beat 3: rh_fingers="f1" with close "f3" prob -> varies away from thumb to "f3"!
-        # Beat 4: rh_fingers="f1" -> plays f1; Beat 5: consecutive f1 -> varies away from f1!
-        event_idx = {"n": 0}
+        # Verify lh_action/rh_action ONLY expose the 3 multi-finger execution styles,
+        # lh_fingers/rh_fingers exclude hold_or_rest, and consecutive f1 varies to f3!
+        beat_idx = {"n": 0}
         rh_fingers_played: list[list[int]] = []
 
         def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
@@ -1260,100 +1437,86 @@ class TestDecisionEngine(unittest.TestCase):
                     "pickup_measure": _choice("pickup_measure", "beat_1"),
                     "opening_dynamic": _choice("opening_dynamic", "mp"),
                 }
-            if "lh_action" in keys:
+            if "lh_rhythm_pattern" in keys:
                 for qkey in ("lh_action", "rh_action"):
                     q = next(item for item in questions if item.key == qkey)
                     self.assertEqual(
                         set(q.criteria.keys()),
                         {"chord_block", "chord_roll", "independent_fingers"},
                     )
-                event_idx["n"] += 1
-                if event_idx["n"] == 1:
-                    return {
-                        "lh_fingers": _choice("lh_fingers", "hold_or_rest"),
-                        "rh_fingers": _choice("rh_fingers", "f1_f3_f5"),
-                        "lh_action": _choice("lh_action", "chord_block"),
-                        "rh_action": _choice("rh_action", "chord_block"),
-                        "sustain_pedal": _choice("sustain_pedal", "up"),
-                        "soft_pedal": _choice("soft_pedal", "up"),
-                    }
-                if event_idx["n"] == 2:
-                    return {
-                        "lh_fingers": _choice("lh_fingers", "hold_or_rest"),
-                        "rh_fingers": _choice("rh_fingers", "f1"),
-                        "lh_action": _choice("lh_action", "chord_block"),
-                        "rh_action": _choice("rh_action", "chord_block"),
-                        "sustain_pedal": _choice("sustain_pedal", "up"),
-                        "soft_pedal": _choice("soft_pedal", "up"),
-                    }
-                if event_idx["n"] == 3:
-                    return {
-                        "lh_fingers": _choice("lh_fingers", "hold_or_rest"),
-                        "rh_fingers": DecisionAnswer(
-                            key="rh_fingers",
-                            qtype="choice",
-                            choice="f1",
-                            probabilities={"f1": 0.42, "f3": 0.34, "f2": 0.15},
-                            confidence=0.42,
-                        ),
-                        "lh_action": _choice("lh_action", "chord_block"),
-                        "rh_action": _choice("rh_action", "chord_block"),
-                        "sustain_pedal": _choice("sustain_pedal", "up"),
-                        "soft_pedal": _choice("soft_pedal", "up"),
-                    }
-                return {
-                    "lh_fingers": _choice("lh_fingers", "hold_or_rest"),
-                    "rh_fingers": _choice("rh_fingers", "f4"),
-                    "lh_action": _choice("lh_action", "chord_block"),
-                    "rh_action": _choice("rh_action", "chord_block"),
-                    "sustain_pedal": _choice("sustain_pedal", "up"),
-                    "soft_pedal": _choice("soft_pedal", "up"),
-                }
+                for fkey in ("lh_fingers", "rh_fingers"):
+                    fq = next(item for item in questions if item.key == fkey)
+                    self.assertNotIn("hold_or_rest", fq.criteria)
+                beat_idx["n"] += 1
+                if beat_idx["n"] == 1:
+                    return self._grid_answers(
+                        rh_pattern="quarter_on_1",
+                        rh_fingers="f1_f3_f5",
+                    )
+                if beat_idx["n"] == 2:
+                    return self._grid_answers(
+                        rh_pattern="quarter_on_1",
+                        rh_fingers="f1",
+                    )
+                if beat_idx["n"] == 3:
+                    ans = self._grid_answers(rh_pattern="quarter_on_1")
+                    ans["rh_fingers"] = DecisionAnswer(
+                        key="rh_fingers",
+                        qtype="choice",
+                        choice="f1",
+                        probabilities={"f1": 0.42, "f3": 0.34, "f2": 0.15},
+                        confidence=0.42,
+                    )
+                    return ans
+                return self._grid_answers(
+                    rh_pattern="quarter_on_1",
+                    rh_fingers="f4",
+                )
             if "is_song_done" in keys:
-                if event_idx["n"] == 1:
-                    self.assertIn("rh_f1_pitch", keys)
-                    self.assertIn("rh_f3_pitch", keys)
-                    self.assertIn("rh_f5_pitch", keys)
+                if beat_idx["n"] == 1:
+                    self.assertIn("s0_rh_f1_pitch", keys)
+                    self.assertIn("s0_rh_f3_pitch", keys)
+                    self.assertIn("s0_rh_f5_pitch", keys)
                     rh_fingers_played.append([1, 3, 5])
                     return {
-                        "rh_f1_pitch": _choice("rh_f1_pitch", "C4"),
-                        "rh_f1_duration": _choice("rh_f1_duration", "eighth"),
-                        "rh_f3_pitch": _choice("rh_f3_pitch", "E4"),
-                        "rh_f3_duration": _choice("rh_f3_duration", "eighth"),
-                        "rh_f5_pitch": _choice("rh_f5_pitch", "G4"),
-                        "rh_f5_duration": _choice("rh_f5_duration", "eighth"),
+                        "s0_rh_f1_pitch": _choice("s0_rh_f1_pitch", "C4"),
+                        "s0_rh_f1_duration": _choice("s0_rh_f1_duration", "eighth"),
+                        "s0_rh_f3_pitch": _choice("s0_rh_f3_pitch", "E4"),
+                        "s0_rh_f3_duration": _choice("s0_rh_f3_duration", "eighth"),
+                        "s0_rh_f5_pitch": _choice("s0_rh_f5_pitch", "G4"),
+                        "s0_rh_f5_duration": _choice("s0_rh_f5_duration", "eighth"),
                         "rh_articulation": _choice("rh_articulation", "legato"),
                         "rh_dynamic": _choice("rh_dynamic", "mp"),
                         "is_song_done": _noul("is_song_done", 0.1),
                         "navigation_direction": _choice("navigation_direction", "next_beat"),
                     }
-                if event_idx["n"] == 2:
-                    self.assertIn("rh_f1_pitch", keys)
+                if beat_idx["n"] == 2:
+                    self.assertIn("s0_rh_f1_pitch", keys)
                     rh_fingers_played.append([1])
                     return {
-                        "rh_f1_pitch": _choice("rh_f1_pitch", "D4"),
-                        "rh_f1_duration": _choice("rh_f1_duration", "eighth"),
+                        "s0_rh_f1_pitch": _choice("s0_rh_f1_pitch", "D4"),
+                        "s0_rh_f1_duration": _choice("s0_rh_f1_duration", "eighth"),
                         "rh_articulation": _choice("rh_articulation", "legato"),
                         "rh_dynamic": _choice("rh_dynamic", "mp"),
                         "is_song_done": _noul("is_song_done", 0.1),
                         "navigation_direction": _choice("navigation_direction", "next_beat"),
                     }
-                if event_idx["n"] == 3:
-                    self.assertIn("rh_f3_pitch", keys)
+                if beat_idx["n"] == 3:
+                    self.assertIn("s0_rh_f3_pitch", keys)
                     rh_fingers_played.append([3])
                     return {
-                        "rh_f3_pitch": _choice("rh_f3_pitch", "E4"),
-                        "rh_f3_duration": _choice("rh_f3_duration", "eighth"),
+                        "s0_rh_f3_pitch": _choice("s0_rh_f3_pitch", "E4"),
+                        "s0_rh_f3_duration": _choice("s0_rh_f3_duration", "eighth"),
                         "rh_articulation": _choice("rh_articulation", "legato"),
                         "rh_dynamic": _choice("rh_dynamic", "mp"),
                         "is_song_done": _noul("is_song_done", 0.1),
                         "navigation_direction": _choice("navigation_direction", "next_beat"),
                     }
-                self.assertIn("rh_f4_pitch", keys)
+                self.assertIn("s0_rh_f4_pitch", keys)
                 rh_fingers_played.append([4])
                 return {
-                    "rh_f4_pitch": _choice("rh_f4_pitch", "F4"),
-                    "rh_f4_duration": _choice("rh_f4_duration", "eighth"),
+                    "s0_rh_f4_pitch": _choice("s0_rh_f4_pitch", "F4"),
+                    "s0_rh_f4_duration": _choice("s0_rh_f4_duration", "eighth"),
                     "rh_articulation": _choice("rh_articulation", "legato"),
                     "rh_dynamic": _choice("rh_dynamic", "mp"),
                     "is_song_done": _noul("is_song_done", 0.95),
@@ -1385,29 +1548,28 @@ class TestDecisionEngine(unittest.TestCase):
                     "pickup_measure": _choice("pickup_measure", "beat_1"),
                     "opening_dynamic": _choice("opening_dynamic", "mp"),
                 }
-            if "lh_action" in keys:
-                return {
-                    "lh_fingers": _choice("lh_fingers", "f5_f3_f1"),
-                    "rh_fingers": _choice("rh_fingers", "f2_f4"),
-                    "lh_action": _choice("lh_action", "independent_fingers"),
-                    "rh_action": _choice("rh_action", "chord_block"),
-                    "sustain_pedal": _choice("sustain_pedal", "up"),
-                    "soft_pedal": _choice("soft_pedal", "up"),
-                }
+            if "lh_rhythm_pattern" in keys:
+                return self._grid_answers(
+                    lh_pattern="quarter_on_1",
+                    rh_pattern="quarter_on_1",
+                    lh_fingers="f5_f3_f1",
+                    rh_fingers="f2_f4",
+                    lh_action="independent_fingers",
+                )
             if "is_song_done" in keys:
                 return {
-                    "lh_f5_pitch": _choice("lh_f5_pitch", "C3"),
-                    "lh_f5_duration": _choice("lh_f5_duration", "half"),
-                    "lh_f3_pitch": _choice("lh_f3_pitch", "C2"),
-                    "lh_f3_duration": _choice("lh_f3_duration", "eighth"),
-                    "lh_f1_pitch": _choice("lh_f1_pitch", "G2"),
-                    "lh_f1_duration": _choice("lh_f1_duration", "eighth"),
+                    "s0_lh_f5_pitch": _choice("s0_lh_f5_pitch", "C3"),
+                    "s0_lh_f5_duration": _choice("s0_lh_f5_duration", "half"),
+                    "s0_lh_f3_pitch": _choice("s0_lh_f3_pitch", "C2"),
+                    "s0_lh_f3_duration": _choice("s0_lh_f3_duration", "eighth"),
+                    "s0_lh_f1_pitch": _choice("s0_lh_f1_pitch", "G2"),
+                    "s0_lh_f1_duration": _choice("s0_lh_f1_duration", "eighth"),
                     "lh_articulation": _choice("lh_articulation", "legato"),
                     "lh_dynamic": _choice("lh_dynamic", "mf"),
-                    "rh_f2_pitch": _choice("rh_f2_pitch", "B4"),
-                    "rh_f2_duration": _choice("rh_f2_duration", "quarter"),
-                    "rh_f4_pitch": _choice("rh_f4_pitch", "Ab4"),
-                    "rh_f4_duration": _choice("rh_f4_duration", "eighth"),
+                    "s0_rh_f2_pitch": _choice("s0_rh_f2_pitch", "B4"),
+                    "s0_rh_f2_duration": _choice("s0_rh_f2_duration", "quarter"),
+                    "s0_rh_f4_pitch": _choice("s0_rh_f4_pitch", "Ab4"),
+                    "s0_rh_f4_duration": _choice("s0_rh_f4_duration", "eighth"),
                     "rh_articulation": _choice("rh_articulation", "legato"),
                     "rh_dynamic": _choice("rh_dynamic", "mf"),
                     "is_song_done": _noul("is_song_done", 0.95),

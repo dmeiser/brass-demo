@@ -87,8 +87,8 @@ class TestConfig(unittest.TestCase):
 
     def test_prebuffer_and_queue_maxsize_defaults_loading_and_clamping(self) -> None:
         default_cfg = AppConfig()
-        self.assertEqual(default_cfg.prebuffer_events, 3)
-        self.assertEqual(default_cfg.queue_maxsize, 8)
+        self.assertEqual(default_cfg.prebuffer_events, 8)
+        self.assertEqual(default_cfg.queue_maxsize, 32)
 
         clamped_cfg = AppConfig(prebuffer_events=0, queue_maxsize=2)
         self.assertEqual(clamped_cfg.prebuffer_events, 1)
@@ -106,8 +106,8 @@ class TestConfig(unittest.TestCase):
                 encoding="utf-8",
             )
             legacy_cfg = load_config(legacy_cfg_path)
-            self.assertEqual(legacy_cfg.prebuffer_events, 3)
-            self.assertEqual(legacy_cfg.queue_maxsize, 8)
+            self.assertEqual(legacy_cfg.prebuffer_events, 8)
+            self.assertEqual(legacy_cfg.queue_maxsize, 32)
 
             custom_cfg_path = tmp / ".config.custom"
             custom_cfg_path.write_text(
@@ -130,8 +130,8 @@ class TestConfig(unittest.TestCase):
     def test_config_example_has_queue_fields_and_placeholder_key(self) -> None:
         repo_root = Path(__file__).resolve().parent.parent
         example_data = json.loads((repo_root / ".config.example").read_text(encoding="utf-8"))
-        self.assertEqual(example_data["prebuffer_events"], 3)
-        self.assertEqual(example_data["queue_maxsize"], 8)
+        self.assertEqual(example_data["prebuffer_events"], 8)
+        self.assertEqual(example_data["queue_maxsize"], 32)
         self.assertEqual(example_data["api_key"], "YOUR_OPENCODE_API_KEY")
 
     def test_load_config_normalizes_typo_model(self) -> None:
