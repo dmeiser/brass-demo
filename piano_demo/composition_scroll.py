@@ -181,15 +181,15 @@ def _midi_to_lane_y(
     v2_top: float,
     v2_bot: float,
 ) -> float:
-    """Map MIDI pitch to vertical center inside the V1 (C4..C6) or V2 (C2..C4) lane."""
+    """Map MIDI pitch to vertical center inside the V1 (G3..G6) or V2 (G1..G4) lane."""
     if _normalize_voice(voice) == "V2":
-        # Lower lane: C2 (36) near bottom, C4 (60) near top
-        lo_midi, hi_midi = 34.0, 62.0
+        # Lower lane: G1 (31) near bottom, G4 (67) near top
+        lo_midi, hi_midi = 30.0, 68.0
         clamped = max(lo_midi, min(hi_midi, float(midi)))
         norm = (clamped - lo_midi) / (hi_midi - lo_midi)
         return v2_bot - norm * (v2_bot - v2_top)
-    # Upper lane: C4 (60) near bottom, C6 (84) near top
-    lo_midi, hi_midi = 58.0, 86.0
+    # Upper lane: G3 (55) near bottom, G6 (91) near top
+    lo_midi, hi_midi = 54.0, 92.0
     clamped = max(lo_midi, min(hi_midi, float(midi)))
     norm = (clamped - lo_midi) / (hi_midi - lo_midi)
     return v1_bot - norm * (v1_bot - v1_top)

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
+from itertools import combinations
 import json
 import queue
 import random
@@ -18,7 +19,7 @@ from piano_demo.abc_notation import (
     render_abc_score,
 )
 from piano_demo.audio import PianoAudioSynth
-from piano_demo.config import AppConfig
+from piano_demo.config import DEFAULT_COMPOSITION_PRINCIPLES, AppConfig
 from piano_demo.decision_client import (
     DecisionAnswer,
     DecisionModelError,
@@ -94,6 +95,19 @@ _BEAT_16TH_MASK_CRITERIA: dict[str, str] = {
     "x.xx": "Strikes on 1, &, a",
     ".xxx": "Strikes on e, &, a",
     "xxxx": "Strikes on 1, e, &, a",
+}
+
+_ACTIVE_16TH_MASKS: tuple[str, ...] = tuple(
+    mask for mask in _BEAT_16TH_MASKS if mask != "...."
+)
+
+_ACTIVE_16TH_MASK_CRITERIA: dict[str, str] = {
+    mask: _BEAT_16TH_MASK_CRITERIA[mask] for mask in _ACTIVE_16TH_MASKS
+}
+
+_HAS_ONSETS_CRITERIA: dict[str, str] = {
+    "true": "Yes",
+    "false": "No",
 }
 
 _DYNAMIC_VELOCITY: dict[str, int] = {
@@ -176,6 +190,11 @@ _DYNAMIC_CRITERIA: dict[str, str] = {
 }
 
 _BASS_PITCH_CRITERIA: dict[str, str] = {
+    "G1": "Note G1",
+    "Ab1": "Note Ab1",
+    "A1": "Note A1",
+    "Bb1": "Note Bb1",
+    "B1": "Note B1",
     "C2": "Note C2",
     "C#2": "Note C#2",
     "D2": "Note D2",
@@ -201,9 +220,21 @@ _BASS_PITCH_CRITERIA: dict[str, str] = {
     "Bb3": "Note Bb3",
     "B3": "Note B3",
     "C4": "Note C4",
+    "C#4": "Note C#4",
+    "D4": "Note D4",
+    "Eb4": "Note Eb4",
+    "E4": "Note E4",
+    "F4": "Note F4",
+    "F#4": "Note F#4",
+    "G4": "Note G4",
 }
 
 _TREBLE_PITCH_CRITERIA: dict[str, str] = {
+    "G3": "Note G3",
+    "Ab3": "Note Ab3",
+    "A3": "Note A3",
+    "Bb3": "Note Bb3",
+    "B3": "Note B3",
     "C4": "Note C4",
     "C#4": "Note C#4",
     "D4": "Note D4",
@@ -229,6 +260,13 @@ _TREBLE_PITCH_CRITERIA: dict[str, str] = {
     "Bb5": "Note Bb5",
     "B5": "Note B5",
     "C6": "Note C6",
+    "C#6": "Note C#6",
+    "D6": "Note D6",
+    "Eb6": "Note Eb6",
+    "E6": "Note E6",
+    "F6": "Note F6",
+    "F#6": "Note F#6",
+    "G6": "Note G6",
 }
 
 _DONE_CRITERIA: dict[str, str] = {
@@ -429,6 +467,15 @@ class PianoDecisionEngine:
         self._speculative_prefetch = bool(
             getattr(self._config, "speculative_prefetch", True)
         )
+        raw_principles = getattr(
+            self._config, "composition_principles", DEFAULT_COMPOSITION_PRINCIPLES
+        )
+        cleaned_principles = (
+            str(raw_principles).strip() if raw_principles is not None else ""
+        )
+        self._composition_principles = (
+            cleaned_principles if cleaned_principles else DEFAULT_COMPOSITION_PRINCIPLES
+        )
         self._rng = random.Random()
         self._rng_lock = threading.Lock()
 
@@ -464,6 +511,8 @@ class PianoDecisionEngine:
         self._planned_composition_history: list[dict[str, Any]] = []
         self._planned_abc_ticks: list[dict[str, Any]] = []
         self._planned_scroll_notes: list[ScrollNote] = []
+        self._planned_opening_motif_abc: str = ""
+        self._planned_measures_composed: int = 0
         self._planned_tick_index = 0
         self._planned_superposition_score: float = 0.0
         self._planned_unresolved_tension_beats: int = 0
@@ -664,6 +713,8 @@ class PianoDecisionEngine:
         self._planned_pedals = PedalState(sustain=False, soft=False)
         self._planned_recent_notes = []
         self._planned_composition_history = []
+        self._planned_opening_motif_abc = ""
+        self._planned_measures_composed = 0
         self._planned_tick_index = 0
         with self._live_lock:
             self._planned_abc_ticks = []
@@ -902,6 +953,33 @@ class PianoDecisionEngine:
             "musical_style": self._planned_musical_style,
         }
 
+    def _units_per_measure(self) -> int:
+        return max(
+            1, int(round(_TIME_SIG_BEATS.get(self._planned_time_signature, 4.0) * 4))
+        )
+
+    def _render_opening_motif_abc(self, motif_ticks: list[dict[str, Any]]) -> str:
+        if not motif_ticks:
+            return ""
+        motif_res = render_abc_score(
+            self._abc_header_dict(),
+            [dict(t) for t in motif_ticks],
+            max_beats=max(8, (len(motif_ticks) + 3) // 4 + 2),
+            max_chars=4096,
+        )
+        return str(motif_res.get("abc") or "").strip()
+
+    def _compute_opening_motif_abc(self, ticks: list[dict[str, Any]]) -> str:
+        motif_limit = 2 * self._units_per_measure()
+        if (
+            self._planned_opening_motif_abc
+            and len(self._planned_abc_ticks) >= motif_limit
+        ):
+            return self._planned_opening_motif_abc
+        if not ticks:
+            return self._planned_opening_motif_abc
+        return self._render_opening_motif_abc(ticks[:motif_limit])
+
     def _render_full_abc_locked(self) -> str:
         ticks = [dict(t) for t in self._planned_abc_ticks]
         header = self._abc_header_dict()
@@ -1008,8 +1086,21 @@ class PianoDecisionEngine:
         abc_score = str(comp_ctx.get("abc") or "").strip()
         timeline = str(comp_ctx.get("timeline") or "").strip()
         comp_played_so_far = abc_score or timeline or "Start of composition (no notes played yet)."
+        measure = self._planned_measure
+        measure_in_phrase = 0 if measure <= 0 else ((measure - 1) % 4) + 1
+        total_measures_composed = max(
+            self._planned_measures_composed,
+            len(
+                {
+                    t.get("measure")
+                    for t in self._planned_abc_ticks
+                    if t.get("measure") is not None
+                }
+            ),
+        )
         ctx: dict[str, Any] = {
             "composition_played_so_far": comp_played_so_far,
+            "composition_principles": self._composition_principles,
             "key_signature": self._planned_key_signature,
             "time_signature": self._planned_time_signature,
             "bpm": self._planned_bpm,
@@ -1018,7 +1109,9 @@ class PianoDecisionEngine:
             "v2_clef": self._planned_v2_clef,
             "opening_dynamic": self._planned_opening_dynamic,
             "pickup_measure": self._planned_pickup_measure,
-            "measure": self._planned_measure,
+            "measure": measure,
+            "measure_in_phrase": measure_in_phrase,
+            "total_measures_composed": total_measures_composed,
             "beat": round(self._planned_beat, 2),
             "subdivision_index": sub_idx,
             "subdivision_label": sub_label,
@@ -1045,6 +1138,8 @@ class PianoDecisionEngine:
             "unresolved_tension_beats": self._planned_unresolved_tension_beats,
             "composition_so_far": comp_ctx,
         }
+        if self._planned_opening_motif_abc:
+            ctx["opening_motif_abc"] = self._planned_opening_motif_abc
         if self._planned_unresolved_tension_beats > 0:
             ctx["tension_origin"] = self._planned_tension_origin
         return ctx
@@ -1227,6 +1322,28 @@ class PianoDecisionEngine:
             if r <= acc:
                 return opt
         return scaled[-1][0]
+
+    def _select_noul_bool(self, ans: DecisionAnswer | None) -> tuple[bool, float]:
+        """Select a boolean from a noul answer, respecting sampling_temperature."""
+        if ans is None or ans.refusal or ans.noul is None:
+            return False, 0.0
+        prob = max(0.0, min(1.0, float(ans.noul)))
+        if self._sampling_temperature <= 0.0:
+            return prob >= 0.5, prob
+        if prob <= 0.0:
+            return False, 0.0
+        if prob >= 1.0:
+            return True, 1.0
+        inv_temp = 1.0 / max(1e-6, self._sampling_temperature)
+        w_true = prob ** inv_temp
+        w_false = (1.0 - prob) ** inv_temp
+        total_w = w_true + w_false
+        if total_w <= 0.0:
+            return prob >= 0.5, prob
+        p_draw = w_true / total_w
+        with self._rng_lock:
+            r = self._rng.random()
+        return r < p_draw, prob
 
     def _sleep_until(self, end_time: float) -> None:
         # Sleep in <=20ms slices on _stop_event so Stop aborts nearly instantaneously.
@@ -1422,8 +1539,8 @@ class PianoDecisionEngine:
                     qtype="choice",
                     instructions="What clef should Voice 1 (V:1) use?",
                     criteria={
-                        "Treble": "Treble clef (C4-C6)",
-                        "Bass": "Bass clef (C2-C4)",
+                        "Treble": "Treble clef (G3-G6)",
+                        "Bass": "Bass clef (G1-G4)",
                     },
                 ),
                 DecisionQuestion(
@@ -1431,8 +1548,8 @@ class PianoDecisionEngine:
                     qtype="choice",
                     instructions="What clef should Voice 2 (V:2) use?",
                     criteria={
-                        "Bass": "Bass clef (C2-C4)",
-                        "Treble": "Treble clef (C4-C6)",
+                        "Bass": "Bass clef (G1-G4)",
+                        "Treble": "Treble clef (G3-G6)",
                     },
                 ),
                 DecisionQuestion(
@@ -1501,22 +1618,68 @@ class PianoDecisionEngine:
         }
 
     @staticmethod
-    def _build_v1_rhythm_and_pedal_questions(
+    def _build_active_beat_skeleton_criteria(beat_nums: list[int]) -> dict[str, str]:
+        """Build all 2^N - 1 non-empty beat subsets in ascending beat order."""
+        ordered = sorted(dict.fromkeys(int(b) for b in beat_nums))
+        if not ordered:
+            return {}
+        criteria: dict[str, str] = {}
+        total_beats = len(ordered)
+        for size in range(1, total_beats + 1):
+            for subset in combinations(ordered, size):
+                key = ",".join(str(b) for b in subset)
+                if size == total_beats and total_beats > 1:
+                    label = f"All beats ({', '.join(str(b) for b in subset)})"
+                elif size == 1:
+                    label = f"Beat {subset[0]} only"
+                elif size == 2:
+                    label = f"Beats {subset[0]} and {subset[1]}"
+                else:
+                    prefix = ", ".join(str(b) for b in subset[:-1])
+                    label = f"Beats {prefix}, and {subset[-1]}"
+                criteria[key] = label
+        return criteria
+
+    @staticmethod
+    def _valid_active_masks_for_beat(
+        beat_num: int,
+        slot_by_bs: dict[tuple[int, int], int],
+    ) -> dict[str, str]:
+        """Return active 15-pattern masks having >=1 onset at a valid (beat_num, s) slot."""
+        return {
+            mask: label
+            for mask, label in _ACTIVE_16TH_MASK_CRITERIA.items()
+            if any(mask[s] == "x" and (beat_num, s) in slot_by_bs for s in range(4))
+        }
+
+    @classmethod
+    def _build_v1_rhythm_stage1_questions(
+        cls,
         measure: int,
         beat_nums: list[int],
     ) -> list[DecisionQuestion]:
-        """Build Step 1 V1 Rhythm & Pedals questions (16 masks per beat + Ped. + una corda)."""
-        questions: list[DecisionQuestion] = []
-        for b in beat_nums:
+        """Build Step 1 Stage 1 V1 Rhythm & Pedals questions (has_onsets + beat_skeleton + Ped. + una corda)."""
+        questions: list[DecisionQuestion] = [
+            DecisionQuestion(
+                key="v1_has_onsets",
+                qtype="noul",
+                instructions=(
+                    f"Given what has been played so far in this composition, "
+                    f"should Voice 1 (V:1) play new note(s) in measure {measure}?"
+                ),
+                criteria=dict(_HAS_ONSETS_CRITERIA),
+            ),
+        ]
+        if len(beat_nums) > 1:
             questions.append(
                 DecisionQuestion(
-                    key=f"v1_b{b}_mask",
+                    key="v1_beat_skeleton",
                     qtype="choice",
                     instructions=(
-                        f"Given what has been played so far in this composition, "
-                        f"what 16th-note onset pattern should Voice 1 (V:1) play on beat {b} of measure {measure}?"
+                        f"If Voice 1 (V:1) plays in measure {measure}, "
+                        f"on which beat(s) should Voice 1 (V:1) have onsets?"
                     ),
-                    criteria=dict(_BEAT_16TH_MASK_CRITERIA),
+                    criteria=cls._build_active_beat_skeleton_criteria(beat_nums),
                 )
             )
         questions.extend(
@@ -1541,23 +1704,65 @@ class PianoDecisionEngine:
         )
         return questions
 
-    @staticmethod
-    def _build_v2_rhythm_questions(
+    @classmethod
+    def _build_v2_rhythm_stage1_questions(
+        cls,
         measure: int,
         beat_nums: list[int],
     ) -> list[DecisionQuestion]:
-        """Build Step 3 V2 Rhythm questions seeing V1's completed bar."""
-        return [
+        """Build Step 3 Stage 3A V2 Rhythm questions seeing V1's completed bar."""
+        questions: list[DecisionQuestion] = [
             DecisionQuestion(
-                key=f"v2_b{b}_mask",
-                qtype="choice",
+                key="v2_has_onsets",
+                qtype="noul",
                 instructions=(
                     f"Given Voice 1 (V:1) in measure {measure} and what has been played so far in this composition, "
-                    f"what 16th-note onset pattern should Voice 2 (V:2) play on beat {b} of measure {measure}?"
+                    f"should Voice 2 (V:2) play new note(s) in measure {measure}?"
                 ),
-                criteria=dict(_BEAT_16TH_MASK_CRITERIA),
+                criteria=dict(_HAS_ONSETS_CRITERIA),
+            ),
+        ]
+        if len(beat_nums) > 1:
+            questions.append(
+                DecisionQuestion(
+                    key="v2_beat_skeleton",
+                    qtype="choice",
+                    instructions=(
+                        f"Given Voice 1 (V:1) in measure {measure}, if Voice 2 (V:2) plays, "
+                        f"on which beat(s) should Voice 2 (V:2) have onsets?"
+                    ),
+                    criteria=cls._build_active_beat_skeleton_criteria(beat_nums),
+                )
             )
-            for b in beat_nums
+        return questions
+
+    @classmethod
+    def _build_voice_beat_mask_questions(
+        cls,
+        voice: str,
+        measure: int,
+        active_beats: list[int],
+        slot_by_bs: dict[tuple[int, int], int],
+    ) -> list[DecisionQuestion]:
+        """Build active-only 16th-note mask questions for a voice's chosen active beats."""
+        v_low = voice.lower()
+        voice_label = _VOICE_LABELS.get(voice, voice)
+        if voice == "V2":
+            prefix = (
+                f"Given Voice 1 (V:1) in measure {measure} and what has been played so far in this composition, "
+            )
+        else:
+            prefix = "Given what has been played so far in this composition, "
+        return [
+            DecisionQuestion(
+                key=f"{v_low}_b{b}_mask",
+                qtype="choice",
+                instructions=(
+                    f"{prefix}what 16th-note onset pattern should {voice_label} play on beat {b} of measure {measure}?"
+                ),
+                criteria=cls._valid_active_masks_for_beat(b, slot_by_bs),
+            )
+            for b in active_beats
         ]
 
     def _consume_speculative_measure_prefetch(
@@ -2816,8 +3021,24 @@ class PianoDecisionEngine:
             )
         )
 
+        next_measure_in_phrase = (
+            0 if next_measure <= 0 else ((next_measure - 1) % 4) + 1
+        )
+        projected_total_measures = max(
+            self._planned_measures_composed + 1,
+            len(
+                {
+                    t.get("measure")
+                    for t in sim_abc_ticks
+                    if t.get("measure") is not None
+                }
+            ),
+        )
+        projected_opening_motif_abc = self._compute_opening_motif_abc(sim_abc_ticks)
+
         projected_state: dict[str, Any] = {
             "composition_played_so_far": abc_score,
+            "composition_principles": self._composition_principles,
             "key_signature": self._planned_key_signature,
             "time_signature": self._planned_time_signature,
             "bpm": self._planned_bpm,
@@ -2827,6 +3048,8 @@ class PianoDecisionEngine:
             "opening_dynamic": self._planned_opening_dynamic,
             "pickup_measure": self._planned_pickup_measure,
             "measure": next_measure,
+            "measure_in_phrase": next_measure_in_phrase,
+            "total_measures_composed": projected_total_measures,
             "beat": round(next_beat, 2),
             "subdivision_index": next_sub_idx,
             "subdivision_label": next_sub_label,
@@ -2854,6 +3077,8 @@ class PianoDecisionEngine:
             "composition_so_far": comp_ctx,
             "current_measure_decisions": [],
         }
+        if projected_opening_motif_abc:
+            projected_state["opening_motif_abc"] = projected_opening_motif_abc
         if self._planned_unresolved_tension_beats > 0:
             projected_state["tension_origin"] = self._planned_tension_origin
 
@@ -2964,7 +3189,7 @@ class PianoDecisionEngine:
         with self._executor_lock:
             executor = self._executor
         if allow_speculative_prefetch and not will_hit_max_steps and executor is not None:
-            spec_questions = self._build_v1_rhythm_and_pedal_questions(
+            spec_questions = self._build_v1_rhythm_stage1_questions(
                 spec_meta_c1["measure"], spec_meta_c1["beat_nums"]
             )
             spec_cancel = threading.Event()
@@ -3253,9 +3478,18 @@ class PianoDecisionEngine:
 
         self._planned_tick_index = base_tick_index + len(cand["sim_ticks"])
         with self._live_lock:
+            prev_total_ticks = len(self._planned_abc_ticks)
             self._planned_abc_ticks.extend(new_abc_ticks)
             self._planned_scroll_notes.extend(new_scroll_notes)
             self._live_abc_score = self._render_full_abc_locked()
+            self._planned_measures_composed += 1
+            motif_limit = 2 * self._units_per_measure()
+            if self._planned_abc_ticks and (
+                not self._planned_opening_motif_abc or prev_total_ticks < motif_limit
+            ):
+                self._planned_opening_motif_abc = self._render_opening_motif_abc(
+                    self._planned_abc_ticks[:motif_limit]
+                )
 
         for event in tick_events:
             self._enqueue_event(event)
@@ -3325,8 +3559,14 @@ class PianoDecisionEngine:
             slot_by_bs[(beat_num, sub_idx)] = t
 
         beat_nums = list(dict.fromkeys(info[0] for info in slot_info))
-        v1_grid_questions = self._build_v1_rhythm_and_pedal_questions(measure, beat_nums)
-        v2_rhythm_questions = self._build_v2_rhythm_questions(measure, beat_nums)
+        v1_stage1_questions = self._build_v1_rhythm_stage1_questions(measure, beat_nums)
+        v2_stage1_questions = self._build_v2_rhythm_stage1_questions(measure, beat_nums)
+        skeleton_criteria = (
+            self._build_active_beat_skeleton_criteria(beat_nums)
+            if len(beat_nums) > 1
+            else {}
+        )
+        default_skeleton = str(beat_nums[0])
 
         rejected_attempts: list[dict[str, Any]] = []
         best_attempt_bundle: dict[str, Any] | None = None
@@ -3341,59 +3581,114 @@ class PianoDecisionEngine:
         def _expand_onsets(masks: dict[int, str]) -> list[int]:
             onsets: list[int] = []
             for b in beat_nums:
-                mask = masks[b]
+                mask = masks.get(b)
+                if not mask:
+                    continue
                 for s in range(4):
                     if mask[s] == "x" and (b, s) in slot_by_bs:
                         onsets.append(slot_by_bs[(b, s)])
             return sorted(onsets)
 
+        def _extract_skeleton(
+            stage1_answers: dict[str, DecisionAnswer], key: str
+        ) -> tuple[str, list[int]]:
+            if len(beat_nums) <= 1:
+                return default_skeleton, [beat_nums[0]]
+            skel_str = self._select_choice(
+                stage1_answers, key, skeleton_criteria, default_skeleton
+            )
+            beats = [int(part) for part in skel_str.split(",") if part]
+            return skel_str, beats or [beat_nums[0]]
+
+        def _ask_voice_beat_masks(
+            voice: str,
+            stage_name: str,
+            active_beats: list[int],
+            measure_decisions: list[dict[str, Any]],
+            v1_abc: str | None = None,
+            v1_events: list[dict[str, Any]] | None = None,
+        ) -> dict[int, str]:
+            v_low = voice.lower()
+            mask_qs = self._build_voice_beat_mask_questions(
+                voice=voice,
+                measure=measure,
+                active_beats=active_beats,
+                slot_by_bs=slot_by_bs,
+            )
+            mask_answers = self._ask(
+                stage_name,
+                mask_qs,
+                state_override=self._make_measure_state(
+                    measure_decisions,
+                    rejected_attempts,
+                    v1_abc=v1_abc,
+                    v1_events=v1_events,
+                ),
+            )
+            masks: dict[int, str] = {}
+            for b in active_beats:
+                valid_masks = self._valid_active_masks_for_beat(b, slot_by_bs)
+                default_mask = "x..." if "x..." in valid_masks else next(iter(valid_masks))
+                chosen_mask = self._select_choice(
+                    mask_answers, f"{v_low}_b{b}_mask", valid_masks, default_mask
+                )
+                masks[b] = chosen_mask
+                measure_decisions.append(
+                    {
+                        "decision": f"{v_low}_b{b}_mask",
+                        "voice": voice,
+                        "beat": b,
+                        "answer": chosen_mask,
+                    }
+                )
+            return masks
+
         for attempt in range(self._superposition_max_retries + 1):
             self._check_stopped()
             measure_decisions: list[dict[str, Any]] = []
 
-            # Step 1: V1 Rhythm & Pedals (0ms when satisfied from _spec_measure_future)
-            v1_grid_answers: dict[str, DecisionAnswer] | None = None
+            # Step 1A: V1 Rhythm & Pedals Stage 1 (0ms when satisfied from _spec_measure_future)
+            v1_stage1_answers: dict[str, DecisionAnswer] | None = None
             if attempt == 0:
-                v1_grid_answers = self._consume_speculative_measure_prefetch(
+                v1_stage1_answers = self._consume_speculative_measure_prefetch(
                     measure=measure,
                     start_beat=start_beat,
                     ticks_in_bar=ticks_in_bar,
-                    v1_grid_questions=v1_grid_questions,
+                    v1_grid_questions=v1_stage1_questions,
                 )
             else:
                 self._cancel_speculative_prefetch()
 
-            if v1_grid_answers is None:
-                v1_grid_answers = self._ask(
+            if v1_stage1_answers is None:
+                v1_stage1_answers = self._ask(
                     "V1 Rhythm & Pedals",
-                    v1_grid_questions,
+                    v1_stage1_questions,
                     state_override=self._make_measure_state(
                         measure_decisions, rejected_attempts
                     ),
                 )
 
-            v1_masks: dict[int, str] = {}
-            for b in beat_nums:
-                v1_masks[b] = self._select_choice(
-                    v1_grid_answers, f"v1_b{b}_mask", _BEAT_16TH_MASK_CRITERIA, "...."
-                )
+            v1_plays, v1_onset_prob = self._select_noul_bool(
+                v1_stage1_answers.get("v1_has_onsets")
+            )
+            v1_skel_str, v1_active_beats = _extract_skeleton(
+                v1_stage1_answers, "v1_beat_skeleton"
+            )
             sustain_choice = self._select_choice(
-                v1_grid_answers, "sustain_pedal", _SUSTAIN_PEDAL_CRITERIA, "up"
+                v1_stage1_answers, "sustain_pedal", _SUSTAIN_PEDAL_CRITERIA, "up"
             )
             soft_choice = self._select_choice(
-                v1_grid_answers, "soft_pedal", _SOFT_PEDAL_CRITERIA, "up"
+                v1_stage1_answers, "soft_pedal", _SOFT_PEDAL_CRITERIA, "up"
             )
-            v1_onsets = _expand_onsets(v1_masks)
 
-            for b in beat_nums:
-                measure_decisions.append(
-                    {
-                        "decision": f"v1_b{b}_mask",
-                        "voice": "V1",
-                        "beat": b,
-                        "answer": v1_masks[b],
-                    }
-                )
+            measure_decisions.append(
+                {
+                    "decision": "v1_has_onsets",
+                    "voice": "V1",
+                    "answer": "yes" if v1_plays else "no",
+                    "probability": round(v1_onset_prob, 4),
+                }
+            )
             measure_decisions.append(
                 {"decision": "sustain_pedal", "answer": sustain_choice}
             )
@@ -3401,7 +3696,28 @@ class PianoDecisionEngine:
                 {"decision": "soft_pedal", "answer": soft_choice}
             )
 
-            # Step 2: V1 Notes
+            # Step 1B: V1 Rhythm active beat subdivisions (only if v1_has_onsets is True)
+            if v1_plays:
+                if len(beat_nums) > 1:
+                    measure_decisions.append(
+                        {
+                            "decision": "v1_beat_skeleton",
+                            "voice": "V1",
+                            "answer": v1_skel_str,
+                        }
+                    )
+                v1_masks = _ask_voice_beat_masks(
+                    voice="V1",
+                    stage_name="V1 Rhythm",
+                    active_beats=v1_active_beats,
+                    measure_decisions=measure_decisions,
+                )
+                v1_onsets = _expand_onsets(v1_masks)
+            else:
+                v1_masks = {}
+                v1_onsets = []
+
+            # Step 2: V1 Notes (skipped cleanly when v1_onsets is empty)
             v1_plan = self._plan_voice_measure(
                 voice="V1",
                 measure=measure,
@@ -3423,10 +3739,10 @@ class PianoDecisionEngine:
                 )
             )
 
-            # Step 3: V2 Rhythm (SEEING current_measure_v1_abc & current_measure_v1_events)
-            v2_rhythm_answers = self._ask(
+            # Step 3A: V2 Rhythm Stage 1 (SEEING current_measure_v1_abc & current_measure_v1_events)
+            v2_stage1_answers = self._ask(
                 "V2 Rhythm",
-                v2_rhythm_questions,
+                v2_stage1_questions,
                 state_override=self._make_measure_state(
                     measure_decisions,
                     rejected_attempts,
@@ -3434,57 +3750,48 @@ class PianoDecisionEngine:
                     v1_events=current_measure_v1_events,
                 ),
             )
-            v2_masks: dict[int, str] = {}
-            for b in beat_nums:
-                v2_masks[b] = self._select_choice(
-                    v2_rhythm_answers, f"v2_b{b}_mask", _BEAT_16TH_MASK_CRITERIA, "...."
-                )
-            v2_onsets = _expand_onsets(v2_masks)
+            v2_plays, v2_onset_prob = self._select_noul_bool(
+                v2_stage1_answers.get("v2_has_onsets")
+            )
+            v2_skel_str, v2_active_beats = _extract_skeleton(
+                v2_stage1_answers, "v2_beat_skeleton"
+            )
+            measure_decisions.append(
+                {
+                    "decision": "v2_has_onsets",
+                    "voice": "V2",
+                    "answer": "yes" if v2_plays else "no",
+                    "probability": round(v2_onset_prob, 4),
+                }
+            )
 
             # First-Sound Guard: Measure 1 (or pickup M0) must start with sound
-            if not self._planned_abc_ticks and not v1_onsets and not v2_onsets:
-                first_beat = beat_nums[0]
-                valid_non_rest = [
-                    m
-                    for m in _BEAT_16TH_MASKS
-                    if m != "...."
-                    and any(
-                        m[s] == "x" and (first_beat, s) in slot_by_bs
-                        for s in range(4)
-                    )
-                ]
-                if not valid_non_rest:
-                    valid_non_rest = ["x..."]
-
-                def _non_rest_info(
-                    ans: DecisionAnswer | None,
-                ) -> tuple[float, str]:
-                    probs = ans.probabilities if ans is not None else {}
-                    total_non_rest = sum(float(probs.get(m, 0.0)) for m in valid_non_rest)
-                    best_m = max(
-                        valid_non_rest,
-                        key=lambda m: (float(probs.get(m, 0.0)), 1 if m == "x..." else 0),
-                    )
-                    return total_non_rest, best_m
-
-                v1_nr_prob, v1_best_mask = _non_rest_info(
-                    v1_grid_answers.get(f"v1_b{first_beat}_mask")
-                )
-                v2_nr_prob, v2_best_mask = _non_rest_info(
-                    v2_rhythm_answers.get(f"v2_b{first_beat}_mask")
-                )
-                if v1_nr_prob >= v2_nr_prob:
-                    v1_masks[first_beat] = v1_best_mask
-                    v1_onsets = _expand_onsets(v1_masks)
+            if not self._planned_abc_ticks and not v1_plays and not v2_plays:
+                if v1_onset_prob >= v2_onset_prob:
+                    v1_plays = True
                     measure_decisions.append(
                         {
-                            "decision": f"v1_b{first_beat}_mask_guard",
+                            "decision": "v1_has_onsets_guard",
                             "voice": "V1",
-                            "beat": first_beat,
-                            "answer": v1_best_mask,
+                            "answer": v1_skel_str,
                             "reason": "first_sound_guard",
                         }
                     )
+                    if len(beat_nums) > 1:
+                        measure_decisions.append(
+                            {
+                                "decision": "v1_beat_skeleton",
+                                "voice": "V1",
+                                "answer": v1_skel_str,
+                            }
+                        )
+                    v1_masks = _ask_voice_beat_masks(
+                        voice="V1",
+                        stage_name="V1 Rhythm",
+                        active_beats=v1_active_beats,
+                        measure_decisions=measure_decisions,
+                    )
+                    v1_onsets = _expand_onsets(v1_masks)
                     v1_plan = self._plan_voice_measure(
                         voice="V1",
                         measure=measure,
@@ -3506,27 +3813,38 @@ class PianoDecisionEngine:
                         )
                     )
                 else:
-                    v2_masks[first_beat] = v2_best_mask
-                    v2_onsets = _expand_onsets(v2_masks)
+                    v2_plays = True
                     measure_decisions.append(
                         {
-                            "decision": f"v2_b{first_beat}_mask_guard",
+                            "decision": "v2_has_onsets_guard",
                             "voice": "V2",
-                            "beat": first_beat,
-                            "answer": v2_best_mask,
+                            "answer": v2_skel_str,
                             "reason": "first_sound_guard",
                         }
                     )
 
-            for b in beat_nums:
-                measure_decisions.append(
-                    {
-                        "decision": f"v2_b{b}_mask",
-                        "voice": "V2",
-                        "beat": b,
-                        "answer": v2_masks[b],
-                    }
+            # Step 3B: V2 Rhythm active beat subdivisions (SEEING current_measure_v1_abc & current_measure_v1_events)
+            if v2_plays:
+                if len(beat_nums) > 1:
+                    measure_decisions.append(
+                        {
+                            "decision": "v2_beat_skeleton",
+                            "voice": "V2",
+                            "answer": v2_skel_str,
+                        }
+                    )
+                v2_masks = _ask_voice_beat_masks(
+                    voice="V2",
+                    stage_name="V2 Rhythm",
+                    active_beats=v2_active_beats,
+                    measure_decisions=measure_decisions,
+                    v1_abc=current_measure_v1_abc,
+                    v1_events=current_measure_v1_events,
                 )
+                v2_onsets = _expand_onsets(v2_masks)
+            else:
+                v2_masks = {}
+                v2_onsets = []
 
             # Silent/Held Measure Fast Path: skip V2 Notes & Super-Positioning completely
             if not v1_onsets and not v2_onsets:

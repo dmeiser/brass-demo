@@ -23,6 +23,22 @@ DEFAULT_MAX_TENSION_BEATS = 2
 DEFAULT_SAMPLING_TEMPERATURE = 0.0
 DEFAULT_SAMPLING_TOP_P = 0.92
 DEFAULT_SPECULATIVE_PREFETCH = True
+DEFAULT_COMPOSITION_PRINCIPLES = (
+    "Form & Phrase Arc: Multi-measure phrases (e.g., 4- or 8-bar arcs) with exposition, "
+    "variation, contrasting sections or modulations, climax, return, and cadential closure.\n"
+    "Motif & Development: Establish a recognizable melodic/rhythmic motif early and develop "
+    "it through sequence, variation, fragmentation, inversion, and contrast rather than "
+    "wandering randomly or looping verbatim.\n"
+    "Harmony & Voice-Leading: Purposeful chord progressions and cadences (tonic, predominant, "
+    "dominant, secondary dominants, smooth bass inversions, resolving dissonance by step).\n"
+    "Two-Voice Independence (V:1 & V:2): Complementary voices using contrary or oblique motion, "
+    "interlocking rhythms (one voice sustaining while the other moves), and clear harmonic alignment.\n"
+    "Rhythmic & Durational Balance: Combine sustained notes (quarter, dotted quarter, half, "
+    "dotted half, whole) with active subdivisions (eighth, dotted eighth, sixteenth) and "
+    "intentional rests so phrases breathe.\n"
+    "Expression & Register: Shape musical arcs with register contrast across the keyboard, "
+    "dynamics (pp-ff), articulation (legato, staccato, tenuto, accent), and pedal markings (Ped., una corda)."
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG_PATH = REPO_ROOT / ".config"
@@ -79,6 +95,13 @@ def _normalize_provider(provider: str | None) -> str:
     return cleaned
 
 
+def _normalize_composition_principles(value: Any) -> str:
+    if value is None:
+        return DEFAULT_COMPOSITION_PRINCIPLES
+    cleaned = str(value).strip()
+    return cleaned if cleaned else DEFAULT_COMPOSITION_PRINCIPLES
+
+
 @dataclass
 class AppConfig:
     """Application configuration for the Piano Demo."""
@@ -101,6 +124,7 @@ class AppConfig:
     sampling_temperature: float = DEFAULT_SAMPLING_TEMPERATURE
     sampling_top_p: float = DEFAULT_SAMPLING_TOP_P
     speculative_prefetch: bool = DEFAULT_SPECULATIVE_PREFETCH
+    composition_principles: str = DEFAULT_COMPOSITION_PRINCIPLES
 
     def __post_init__(self) -> None:
         self.provider = _normalize_provider(self.provider)
@@ -127,6 +151,9 @@ class AppConfig:
         self.sampling_temperature = max(0.0, min(2.0, float(self.sampling_temperature)))
         self.sampling_top_p = max(0.1, min(1.0, float(self.sampling_top_p)))
         self.speculative_prefetch = bool(self.speculative_prefetch)
+        self.composition_principles = _normalize_composition_principles(
+            self.composition_principles
+        )
 
     def to_dict(self, include_api_key: bool = True) -> dict[str, Any]:
         """Serialize configuration to a JSON-compatible dictionary."""
@@ -152,11 +179,17 @@ class AppConfig:
             "sampling_temperature": self.sampling_temperature,
             "sampling_top_p": self.sampling_top_p,
             "speculative_prefetch": self.speculative_prefetch,
+            "composition_principles": self.composition_principles,
         }
 
     def __repr__(self) -> str:
         redacted = "<set>" if self.api_key else "<empty>"
         redacted_fallback = "<set>" if self.fallback_api_key else "<empty>"
+        principles_tag = (
+            "<default>"
+            if self.composition_principles == DEFAULT_COMPOSITION_PRINCIPLES
+            else f"<custom:{len(self.composition_principles)}ch>"
+        )
         return (
             f"AppConfig(provider={self.provider!r}, model={self.model!r}, "
             f"api_model={self.api_model!r}, api_base_url={self.api_base_url!r}, "
@@ -172,7 +205,8 @@ class AppConfig:
             f"max_tension_beats={self.max_tension_beats!r}, "
             f"sampling_temperature={self.sampling_temperature!r}, "
             f"sampling_top_p={self.sampling_top_p!r}, "
-            f"speculative_prefetch={self.speculative_prefetch!r})"
+            f"speculative_prefetch={self.speculative_prefetch!r}, "
+            f"composition_principles={principles_tag!r})"
         )
 
 
@@ -244,6 +278,9 @@ def load_config(config_path: Path | str | None = None) -> AppConfig:
         if raw_speculative_prefetch is None
         else bool(raw_speculative_prefetch)
     )
+    composition_principles = _normalize_composition_principles(
+        data.get("composition_principles")
+    )
 
     return AppConfig(
         provider=provider,
@@ -264,6 +301,7 @@ def load_config(config_path: Path | str | None = None) -> AppConfig:
         sampling_temperature=sampling_temperature,
         sampling_top_p=sampling_top_p,
         speculative_prefetch=speculative_prefetch,
+        composition_principles=composition_principles,
     )
 
 
@@ -331,6 +369,7 @@ def bootstrap_config_from_opencode(
         sampling_temperature=DEFAULT_SAMPLING_TEMPERATURE,
         sampling_top_p=DEFAULT_SAMPLING_TOP_P,
         speculative_prefetch=DEFAULT_SPECULATIVE_PREFETCH,
+        composition_principles=DEFAULT_COMPOSITION_PRINCIPLES,
     )
 
     target_path.parent.mkdir(parents=True, exist_ok=True)

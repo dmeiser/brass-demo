@@ -10,18 +10,19 @@ The studio composes music purely in the **musical domain**—generating polyphon
 
 After a 4-layer setup phase (`key_signature` → `musical_style` → `[time_signature, tempo_bpm]` → `[v1_clef, v2_clef, pickup_measure, opening_dynamic]`), each measure is composed sequentially so the harmony/bass voice reacts directly to the melody:
 
-1. **`V:1` Rhythm & Pedals (Call 1)** — Chooses beat-level onset patterns (`v1_b{b}_mask`) across all **16 complete 16th-note beat masks** (`"...."` through `"xxxx"`) plus measure pedal markings (`sustain_pedal` `Ped.` and `soft_pedal` `una corda`). Runs in 0 ms when satisfied from the speculative Measure `M+1` prefetch.
+1. **`V:1` Rhythm & Pedals (Two-Stage Coherent Bar Rhythm)** — Stage 1A asks `v1_has_onsets` (`noul`) plus an active Bar Beat Skeleton (`v1_beat_skeleton`, selecting which beat(s) carry onsets) and measure pedal markings (`sustain_pedal` `Ped.` and `soft_pedal` `una corda`). When active, Stage 1B chooses `v1_b{b}_mask` for those active beats from the **15 active 16th-note patterns** (never `"...."`). Runs in 0 ms when satisfied from the speculative Measure `M+1` prefetch.
 2. **`V:1` Notes** — Plans all active `V:1` onsets via onset mode selection (`single_note`, `chord`, `free_voicing`), a sequential pitch/chord-root walk across the bar, and a single batched call for chord qualities, inversions, phrasing (`chord_block` / `chord_roll`), durations, articulation, and dynamics. Renders `V:1`'s completed bar into ABC (`current_measure_v1_abc`) and structured onset events (`current_measure_v1_events`).
-3. **`V:2` Rhythm** — Chooses `v2_b{b}_mask` for each beat while seeing `V:1`'s completed measure (`current_measure_v1_abc` & `current_measure_v1_events`), with a Measure-1 First-Sound Guard ensuring opening measures always produce sound.
+3. **`V:2` Rhythm (Two-Stage Coherent Bar Rhythm)** — While seeing `V:1`'s completed measure (`current_measure_v1_abc` & `current_measure_v1_events`), Stage 3A selects `v2_has_onsets` (`noul`) and `v2_beat_skeleton`, with an opening First-Sound Guard ensuring the start of the piece produces sound, followed by Stage 3B choosing active 15-pattern beat masks (`v2_b{b}_mask`).
 4. **`V:2` Notes** — Plans `V:2` notes while seeing `V:1`'s completed bar for harmonic and rhythmic coordination.
-5. **Combined Two-Voice Measure Super-Positioning + Speculative `M+1` Prefetch** — Simulates `1..K` candidate two-voice measure continuations into combined ABC 2.1 snippets (`V:1` + `V:2`) and evaluates `sound_good` (`Yes` / `Yes, with resolution` / `No`), `makes_sense`, `too_repetitive`, and `is_song_done` in parallel with speculatively prefetching Measure `M+1` `V:1` Rhythm & Pedals. Rejected measures discard cleanly and retry (up to `superposition_max_retries`), enforcing `max_tension_beats` before requiring resolution.
+5. **Combined Two-Voice Measure Super-Positioning + Speculative `M+1` Prefetch** — Simulates `1..K` candidate two-voice measure continuations into combined ABC 2.1 snippets (`V:1` + `V:2`) while carrying `composition_principles`, the pinned `opening_motif_abc`, and 4-bar `measure_in_phrase` tracking in `state`, and evaluates `sound_good` (`Yes` / `Yes, with resolution` / `No`), `makes_sense`, `too_repetitive`, and `is_song_done` in parallel with speculatively prefetching Measure `M+1` `V:1` Rhythm Stage 1A. Rejected measures discard cleanly and retry (up to `superposition_max_retries`), enforcing `max_tension_beats` before requiring resolution.
 
 ### Musical Capabilities
 
 - **Polyphony (`MAX_NOTES_PER_VOICE = 4`)**: Up to **4 simultaneous active notes per voice** (`single_note`, `chord`, or custom `free_voicing` with 2–4 independent pitches), with smooth cross-barline note holds.
 - **Complete Chord Library**: **19 chord qualities**—4 dyads (`fifth`, `octave`, `major_third`, `minor_third`), 6 triads (`major`, `minor`, `diminished`, `augmented`, `sus2`, `sus4`), and 9 four-note chords (`major7`, `minor7`, `dominant7`, `diminished7`, `half_diminished7`, `minor_major7`, `major6`, `minor6`, `add9`)—across all **4 inversions** (`root_position`, `first_inversion`, `second_inversion`, `third_inversion`).
-- **Full Chromatic Clef Ranges**: **25 chromatic pitches** per 2-octave clef range (`C2..C4` bass, `C4..C6` treble).
+- **Full Chromatic Clef Ranges**: **37 chromatic pitches** per 3-octave clef range (`G1..G4` bass, `G3..G6` treble), mirrored in the Live Composition Scroll lanes.
 - **Complete 8-Duration Set**: `sixteenth` (`0.25`), `eighth` (`0.5`), `dotted_eighth` (`0.75`), `quarter` (`1.0`), `dotted_quarter` (`1.5`), `half` (`2.0`), `dotted_half` (`3.0`), and `whole` (`4.0`).
+- **Phrase & Motif Continuity**: Pins `opening_motif_abc` across the score and tracks `measure_in_phrase` (`1..4`) alongside `composition_principles` for cohesive phrase arcs and motivic development.
 - **Pedal Score Markings & ABC 2.1**: `Ped.` (sustain) and `una corda` (soft) markings alongside Standard **ABC 2.1** notation (`L:1/16`, `V:1` and `V:2` voice headers) via `piano_demo/abc_notation.py`, exportable with `--export-abc`.
 
 ### GTK4 Studio UI & Audio
@@ -72,6 +73,7 @@ Supported fields in `.config`:
 - `max_tension_beats` (default `2`, clamped `1..8`): Maximum consecutive unresolved tensions (`sound_good="yes_with_resolution"`) before a resolving measure is required.
 - `sampling_temperature` (default `0.0`, clamped `0.0..2.0`) & `sampling_top_p` (default `0.92`, clamped `0.1..1.0`): Optional weighted sampling controls for creative decision steps while keeping Super-Positioning acceptance gates deterministic.
 - `speculative_prefetch` (default `true`): Speculatively prefetches Measure `M+1` `V:1` Rhythm & Pedals during Measure `M` Super-Positioning (kept when Candidate 1 wins and cancelled on retry, non-Candidate-1 win, ending, or stop).
+- `composition_principles` (default `DEFAULT_COMPOSITION_PRINCIPLES`): Core musical-craft principles (form & phrase arc, motif development, harmony & voice-leading, two-voice independence, rhythmic balance, expression & register) included in decision `state` context; customizable via `.config` (blank/whitespace falls back to default).
 
 ## Running Tests
 

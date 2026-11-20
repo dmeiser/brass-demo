@@ -22,6 +22,7 @@ from piano_demo.config import (
     DEFAULT_API_BASE_URL,
     DEFAULT_COMPOSITION_CONTEXT_MAX_BEATS,
     DEFAULT_COMPOSITION_CONTEXT_MAX_CHARS,
+    DEFAULT_COMPOSITION_PRINCIPLES,
     DEFAULT_MAX_TENSION_BEATS,
     DEFAULT_PREBUFFER_EVENTS,
     DEFAULT_QUEUE_MAXSIZE,
@@ -117,6 +118,7 @@ class TestConfig(unittest.TestCase):
         self.assertLessEqual(cfg.sampling_temperature, 2.0)
         self.assertGreaterEqual(cfg.sampling_top_p, 0.1)
         self.assertLessEqual(cfg.sampling_top_p, 1.0)
+        self.assertTrue(bool(cfg.composition_principles.strip()))
         legacy_bpm_key = "default_" + "bpm"
         legacy_measures_key = "max_" + "measures"
         self.assertFalse(hasattr(cfg, legacy_bpm_key))
@@ -184,6 +186,7 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(example_data["sampling_temperature"], 0.0)
         self.assertEqual(example_data["sampling_top_p"], 0.92)
         self.assertTrue(example_data["speculative_prefetch"])
+        self.assertEqual(example_data["composition_principles"], DEFAULT_COMPOSITION_PRINCIPLES)
         self.assertNotIn("parallel_hands", example_data)
         self.assertNotIn("max_" + "measures", example_data)
         self.assertNotIn("default_" + "bpm", example_data)
@@ -366,6 +369,102 @@ class TestConfig(unittest.TestCase):
             self.assertEqual(custom_cfg.to_dict()["superposition_candidates"], 4)
             self.assertEqual(custom_cfg.to_dict()["superposition_max_retries"], 3)
             self.assertEqual(custom_cfg.to_dict()["max_tension_beats"], 4)
+
+    def test_composition_principles_defaults_override_and_fallback(self) -> None:
+        self.assertTrue(DEFAULT_COMPOSITION_PRINCIPLES.strip())
+        for heading in (
+            "Form & Phrase Arc",
+            "Motif & Development",
+            "Harmony & Voice-Leading",
+            "Two-Voice Independence",
+            "Rhythmic & Durational Balance",
+            "Expression & Register",
+        ):
+            self.assertIn(heading, DEFAULT_COMPOSITION_PRINCIPLES)
+
+        default_cfg = AppConfig()
+        self.assertEqual(default_cfg.composition_principles, DEFAULT_COMPOSITION_PRINCIPLES)
+        self.assertEqual(
+            default_cfg.to_dict()["composition_principles"], DEFAULT_COMPOSITION_PRINCIPLES
+        )
+        self.assertIn("composition_principles='<default>'", repr(default_cfg))
+
+        blank_cfg = AppConfig(composition_principles="   \n\t  ")
+        self.assertEqual(blank_cfg.composition_principles, DEFAULT_COMPOSITION_PRINCIPLES)
+        none_cfg = AppConfig(composition_principles=None)  # type: ignore[arg-type]
+        self.assertEqual(none_cfg.composition_principles, DEFAULT_COMPOSITION_PRINCIPLES)
+
+        custom_cfg = AppConfig(composition_principles="  Counterpoint & clear cadences  ")
+        self.assertEqual(custom_cfg.composition_principles, "Counterpoint & clear cadences")
+        self.assertEqual(
+            custom_cfg.to_dict()["composition_principles"], "Counterpoint & clear cadences"
+        )
+        self.assertIn("composition_principles='<custom:29ch>'", repr(custom_cfg))
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            legacy_cfg_path = tmp / ".config.legacy"
+            legacy_cfg_path.write_text(
+                json.dumps({"model": "opencode/jev-1.13-free", "api_key": "k"}),
+                encoding="utf-8",
+            )
+            legacy_cfg = load_config(legacy_cfg_path)
+            self.assertEqual(legacy_cfg.composition_principles, DEFAULT_COMPOSITION_PRINCIPLES)
+
+            whitespace_cfg_path = tmp / ".config.blank"
+            whitespace_cfg_path.write_text(
+                json.dumps(
+                    {
+                        "model": "opencode/jev-1.13-free",
+                        "api_key": "k",
+                        "composition_principles": "   \t\n ",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            whitespace_cfg = load_config(whitespace_cfg_path)
+            self.assertEqual(whitespace_cfg.composition_principles, DEFAULT_COMPOSITION_PRINCIPLES)
+
+            null_cfg_path = tmp / ".config.null"
+            null_cfg_path.write_text(
+                json.dumps(
+                    {
+                        "model": "opencode/jev-1.13-free",
+                        "api_key": "k",
+                        "composition_principles": None,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            null_cfg = load_config(null_cfg_path)
+            self.assertEqual(null_cfg.composition_principles, DEFAULT_COMPOSITION_PRINCIPLES)
+
+            custom_cfg_path = tmp / ".config.custom"
+            custom_cfg_path.write_text(
+                json.dumps(
+                    {
+                        "model": "opencode/jev-1.13-free",
+                        "api_key": "k",
+                        "composition_principles": "  Baroque two-part invention style  ",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            loaded_custom = load_config(custom_cfg_path)
+            self.assertEqual(
+                loaded_custom.composition_principles, "Baroque two-part invention style"
+            )
+
+            auth_path = tmp / "auth.json"
+            auth_path.write_text(
+                json.dumps({"opencode": {"type": "api", "key": "k"}}),
+                encoding="utf-8",
+            )
+            boot_path = tmp / ".config.boot"
+            boot_cfg = bootstrap_config_from_opencode(config_path=boot_path, auth_path=auth_path)
+            self.assertEqual(boot_cfg.composition_principles, DEFAULT_COMPOSITION_PRINCIPLES)
+            boot_json = json.loads(boot_path.read_text(encoding="utf-8"))
+            self.assertEqual(boot_json["composition_principles"], DEFAULT_COMPOSITION_PRINCIPLES)
 
     def test_load_config_normalizes_typo_model(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
