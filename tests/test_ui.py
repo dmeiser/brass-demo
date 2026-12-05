@@ -357,14 +357,6 @@ class TestBrassCanvasRendering(unittest.TestCase):
         snap_2.subdivision_label = "1&"
 
         for width in (1100, 1280, 1400):
-            surf_0 = render_brass_to_surface(snap_0, width=width, height=280)
-            surf_2 = render_brass_to_surface(snap_2, width=width, height=280)
-            self.assertNotEqual(
-                bytes(surf_0.get_data()),
-                bytes(surf_2.get_data()),
-                f"Brass HUD subdivision pip 0 vs 2 must differ visually at width={width}",
-            )
-
             scroll_0 = render_composition_scroll_to_surface(snap_0, width=width, height=160)
             scroll_2 = render_composition_scroll_to_surface(snap_2, width=width, height=160)
             self.assertNotEqual(
@@ -778,7 +770,6 @@ class TestLiveGtkWidgets(unittest.TestCase):
         self.assertFalse(win.stop_button.get_sensitive())
         self.assertEqual(win.bpm_label.get_text(), "—")
         self.assertEqual(win.clef_label.get_text(), "Bass")
-        self.assertEqual(win.range_label.get_text(), "E1–C4")
         self.assertEqual(win.instrument_dropdown.get_selected(), 0)
         self.assertTrue(win.instrument_dropdown.get_sensitive())
         self.assertEqual(win.measure_label.get_text(), "M1 · 1")
@@ -787,17 +778,14 @@ class TestLiveGtkWidgets(unittest.TestCase):
         # Test switching brass instruments while idle
         win.instrument_dropdown.set_selected(1)
         self.assertEqual(win.controller.instrument, "euphonium")
-        self.assertEqual(win.range_label.get_text(), "E2–Bb4")
         self.assertEqual(win.clef_label.get_text(), "Bass")
 
         win.instrument_dropdown.set_selected(2)
         self.assertEqual(win.controller.instrument, "trumpet")
-        self.assertEqual(win.range_label.get_text(), "E3–C6")
         self.assertEqual(win.clef_label.get_text(), "Treble")
 
         win.instrument_dropdown.set_selected(0)
         self.assertEqual(win.controller.instrument, "tuba")
-        self.assertEqual(win.range_label.get_text(), "E1–C4")
 
         win.start_button.emit("clicked")
         self.assertEqual(engine.start_calls, 1)
@@ -897,7 +885,6 @@ class TestLiveGtkWidgets(unittest.TestCase):
         self.assertEqual(win.clef_label.get_text(), "Treble")
         self.assertEqual(win.measure_label.get_text(), "M2 · 1&")
         self.assertEqual(win.queue_label.get_text(), "Queue: 8t (2.0b)")
-        self.assertEqual(win.voice_style_label.get_text(), "Solo: Melody")
         self.assertIn("Solo: Note · Fit: 91%", win.stage_detail_label.get_text())
         self.assertIn("Tension: 2b", win.stage_detail_label.get_text())
         self.assertIn("Retries: 1", win.stage_detail_label.get_text())
@@ -936,7 +923,6 @@ class TestLiveGtkWidgets(unittest.TestCase):
         self.assertEqual(win.controller.snapshot.active_notes, [])
         self.assertEqual(win.composition_scroll.snapshot.scroll_notes, [])
         self.assertEqual(win.status_badge.get_text(), "Idle")
-        self.assertEqual(win.voice_style_label.get_text(), "Solo: Idle")
         self.assertTrue(win.start_button.get_sensitive())
         self.assertFalse(win.stop_button.get_sensitive())
 
@@ -974,7 +960,6 @@ class TestLiveGtkWidgets(unittest.TestCase):
             if win.brass_canvas.snapshot.status == "playing":
                 break
             ctx.iteration(False)
-        self.assertEqual(win.voice_style_label.get_text(), "Solo: Melody")
 
         win.stop_button.emit("clicked")
         self.assertEqual(engine.stop_calls, 2)

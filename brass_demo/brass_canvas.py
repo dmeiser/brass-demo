@@ -1235,7 +1235,7 @@ def _draw_telemetry_panel(
     inst_spec: Any,
     active_notes: List[ActiveNote],
 ) -> None:
-    """Draw valve fingering readout, active solo note chip, and brass pitch-register bar."""
+    """Draw unified valve fingering + articulation readout and brass pitch-register bar."""
     inst_id = normalize_brass_instrument_id(getattr(inst_spec, "id", DEFAULT_BRASS_INSTRUMENT_ID))
     num_valves = 3 if inst_id == "trumpet" else 4
 
@@ -1253,47 +1253,67 @@ def _draw_telemetry_panel(
         primary_valves, primary_combo = get_brass_valve_fingering(inst_id, primary_note.midi)
         primary_color = V1_LIGHT
         primary_name = format_brass_pitch_label(inst_id, primary_note.midi, primary_note.note_name)
+        artic = str(getattr(primary_note, "articulation", "") or "").strip()
+        vel = int(getattr(primary_note, "velocity", 0) or 0)
+        detail_parts = []
+        if artic:
+            detail_parts.append(artic)
+        if vel > 0:
+            detail_parts.append(f"vel {vel}")
+        detail_text = " · ".join(detail_parts) if detail_parts else "Active"
     else:
-        primary_valves, primary_combo = (), "Idle"
+        primary_valves, primary_combo = (), "Open"
         primary_color = (0.50, 0.56, 0.66)
         primary_name = "—"
+        detail_text = "Rest / Idle"
 
-    # Row 1: Valve Fingering Indicator + Primary Pitch
-    row1_h = min(44.0, max(32.0, h * 0.27))
-    row1_y = y + 8.0
-    _rounded_rect(ctx, x, row1_y, w, row1_h, 6.0)
+    # Unified Card: Valve Fingering + Active Pitch & Articulation
+    card_y = y + 10.0
+    reg_block_h = 34.0
+    card_h = max(68.0, h - reg_block_h - 18.0)
+    _rounded_rect(ctx, x, card_y, w, card_h, 7.0)
     ctx.set_source_rgb(0.062, 0.075, 0.108)
     ctx.fill_preserve()
     ctx.set_source_rgb(*CHASSIS_BORDER)
     ctx.set_line_width(1.0)
     ctx.stroke()
 
-    label_x = x + 10.0
+    label_x = x + 14.0
     _draw_left_text(
         ctx,
-        "VALVES",
+        "FINGERING",
         label_x,
-        row1_y + row1_h * 0.34,
-        max(7.8, min(9.2, row1_h * 0.22)),
+        card_y + card_h * 0.25,
+        max(8.0, min(9.5, card_h * 0.11)),
         (0.56, 0.62, 0.72),
         bold=True,
     )
+    pitch_font = max(11.0, min(14.5, card_h * 0.16)) if w >= 380 else max(9.5, min(12.0, card_h * 0.14))
     _draw_left_text(
         ctx,
         f"{primary_name} · {primary_combo}" if primary_note else "Ready",
         label_x,
-        row1_y + row1_h * 0.68,
-        max(9.0, min(11.5, row1_h * 0.28)),
-        primary_color if primary_note else (0.56, 0.62, 0.72),
+        card_y + card_h * 0.52,
+        pitch_font,
+        primary_color if primary_note else (0.64, 0.70, 0.80),
         bold=True,
     )
+    _draw_left_text(
+        ctx,
+        detail_text,
+        label_x,
+        card_y + card_h * 0.76,
+        max(8.8, min(10.5, card_h * 0.12)),
+        (0.68, 0.75, 0.85) if primary_note else (0.44, 0.50, 0.60),
+        bold=False,
+    )
 
-    btn_r = min(13.0, max(9.5, row1_h * 0.31))
-    btn_gap = 6.0
-    btns_right = x + w - 10.0
+    btn_r = min(16.0, max(10.5, card_h * 0.17))
+    btn_gap = 8.0
+    btns_right = x + w - 14.0
     for v_idx in range(num_valves, 0, -1):
         bx = btns_right - btn_r
-        by = row1_y + row1_h * 0.5
+        by = card_y + card_h * 0.5
         is_down = v_idx in primary_valves
         ctx.save()
         ctx.new_sub_path()
@@ -1302,7 +1322,7 @@ def _draw_telemetry_panel(
             ctx.set_source_rgb(*primary_color)
             ctx.fill_preserve()
             ctx.set_source_rgb(1.0, 1.0, 1.0)
-            ctx.set_line_width(1.2)
+            ctx.set_line_width(1.3)
             ctx.stroke()
             txt_rgb = (0.05, 0.07, 0.11)
         else:
@@ -1313,71 +1333,17 @@ def _draw_telemetry_panel(
             ctx.stroke()
             txt_rgb = (0.52, 0.58, 0.68)
         ctx.restore()
-        _draw_centered_text(ctx, str(v_idx), bx, by, btn_r * 0.95, txt_rgb, bold=True)
+        _draw_centered_text(ctx, str(v_idx), bx, by, btn_r * 0.92, txt_rgb, bold=True)
         btns_right -= (btn_r * 2.0 + btn_gap)
 
-    # Row 2: Active Solo Note Chip
-    row2_y = row1_y + row1_h + 8.0
-    row2_h = max(44.0, h - (row1_h + 52.0))
-    _rounded_rect(ctx, x, row2_y, w, row2_h, 6.0)
-    ctx.set_source_rgb(0.055, 0.068, 0.098)
-    ctx.fill_preserve()
-    ctx.set_source_rgb(*CHASSIS_BORDER)
-    ctx.set_line_width(1.0)
-    ctx.stroke()
-
-    ly = row2_y + row2_h * 0.5
-    light_rgb, _dark_rgb, border_rgb, bg_rgb = _voice_palette("V1")
-
-    badge_w = 42.0
-    badge_h = min(22.0, row2_h - 10.0)
-    _rounded_rect(ctx, x + 8.0, ly - badge_h * 0.5, badge_w, badge_h, 4.0)
-    ctx.set_source_rgb(*bg_rgb)
-    ctx.fill_preserve()
-    ctx.set_source_rgb(*light_rgb)
-    ctx.set_line_width(1.0)
-    ctx.stroke()
-    _draw_centered_text(ctx, "SOLO", x + 8.0 + badge_w * 0.5, ly, 9.2, border_rgb, bold=True)
-
-    chip_x = x + 58.0
-    if primary_note is None:
-        _draw_left_text(
-            ctx,
-            "Rest / Idle",
-            chip_x,
-            ly,
-            9.5,
-            (0.42, 0.48, 0.58),
-            bold=False,
-        )
-    else:
-        n_name = format_brass_pitch_label(inst_id, primary_note.midi, primary_note.note_name)
-        _, combo = get_brass_valve_fingering(inst_id, primary_note.midi)
-        artic = str(getattr(primary_note, "articulation", "") or "").strip()
-        chip_txt = f"{n_name} ({combo})" + (f" · {artic}" if artic else "")
-        chip_font = 9.4 if w >= 420 else 8.6
-        ctx.save()
-        ctx.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
-        ctx.set_font_size(chip_font)
-        ext = ctx.text_extents(chip_txt)
-        ctx.restore()
-        chip_w = min(ext.width + 16.0, max(40.0, x + w - 8.0 - chip_x))
-        _rounded_rect(ctx, chip_x, ly - badge_h * 0.5, chip_w, badge_h, 4.0)
-        ctx.set_source_rgb(*bg_rgb)
-        ctx.fill_preserve()
-        ctx.set_source_rgb(*light_rgb)
-        ctx.set_line_width(1.1)
-        ctx.stroke()
-        _draw_centered_text(ctx, chip_txt, chip_x + chip_w * 0.5, ly, chip_font, (1.0, 1.0, 1.0), bold=True)
-
-    # Row 3: Brass Register / Pitch Span Bar
-    bar_y = y + h - 24.0
+    # Bottom: Brass Register / Pitch Span Bar (single home for instrument range)
+    bar_y = y + h - 22.0
     bar_h = 10.0
-    bar_x = x + 32.0
-    bar_w = max(60.0, w - 64.0)
+    bar_x = x + 34.0
+    bar_w = max(60.0, w - 68.0)
 
-    _draw_centered_text(ctx, inst_spec.note_min, x + 15.0, bar_y + bar_h * 0.5, 8.6, BRASS_GOLD, bold=True)
-    _draw_centered_text(ctx, inst_spec.note_max, x + w - 15.0, bar_y + bar_h * 0.5, 8.6, BRASS_GOLD, bold=True)
+    _draw_centered_text(ctx, inst_spec.note_min, x + 16.0, bar_y + bar_h * 0.5, 8.8, BRASS_GOLD, bold=True)
+    _draw_centered_text(ctx, inst_spec.note_max, x + w - 16.0, bar_y + bar_h * 0.5, 8.8, BRASS_GOLD, bold=True)
 
     _rounded_rect(ctx, bar_x, bar_y, bar_w, bar_h, 4.5)
     reg_grad = cairo.LinearGradient(bar_x, bar_y, bar_x + bar_w, bar_y)
@@ -1424,15 +1390,12 @@ def render_brass(
     ctx.rectangle(0.0, 0.0, width, height)
     ctx.fill()
 
-    header_h = min(38.0, max(28.0, height * 0.15))
-    _draw_top_hud(ctx, width, header_h, snapshot)
-
     pad_x = 12.0
-    pad_bottom = 10.0
+    pad_y = 10.0
     stage_x = pad_x
-    stage_y = header_h + 2.0
+    stage_y = pad_y
     stage_w = max(120.0, width - 2.0 * pad_x)
-    stage_h = max(60.0, height - stage_y - pad_bottom)
+    stage_h = max(60.0, height - 2.0 * pad_y)
 
     # Outer dark studio stage frame
     _rounded_rect(ctx, stage_x, stage_y, stage_w, stage_h, 6.0)
@@ -1465,23 +1428,23 @@ def render_brass(
         tel_x = stage_x + inst_w + 16.0
         tel_w = stage_w - inst_w - 26.0
 
-        # Instrument badge in top-left of stage
+        # Instrument title in top-left of stage (single home on canvas)
         _draw_left_text(
             ctx,
             inst_spec.display_name.upper(),
             inst_x + 8.0,
-            stage_y + 16.0,
-            9.5,
+            stage_y + 18.0,
+            10.0,
             BRASS_GOLD,
             bold=True,
         )
 
         if inst_id == "trumpet":
-            _draw_trumpet_graphic(ctx, inst_x, stage_y + 14.0, inst_w, stage_h - 18.0, valve_colors, glow_rgb)
+            _draw_trumpet_graphic(ctx, inst_x, stage_y + 18.0, inst_w, stage_h - 24.0, valve_colors, glow_rgb)
         elif inst_id == "euphonium":
-            _draw_euphonium_graphic(ctx, inst_x, stage_y + 10.0, inst_w, stage_h - 14.0, valve_colors, glow_rgb)
+            _draw_euphonium_graphic(ctx, inst_x, stage_y + 18.0, inst_w, stage_h - 24.0, valve_colors, glow_rgb)
         else:
-            _draw_tuba_graphic(ctx, inst_x, stage_y + 10.0, inst_w, stage_h - 14.0, valve_colors, glow_rgb)
+            _draw_tuba_graphic(ctx, inst_x, stage_y + 18.0, inst_w, stage_h - 24.0, valve_colors, glow_rgb)
 
         _draw_telemetry_panel(
             ctx,

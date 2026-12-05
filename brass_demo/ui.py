@@ -845,7 +845,7 @@ class BrassDemoWindow(Gtk.ApplicationWindow):
         title_lbl = Gtk.Label(label="BRASS COMPOSITION STUDIO")
         title_lbl.add_css_class("studio-title")
         title_lbl.set_xalign(0.0)
-        subtitle_lbl = Gtk.Label(label="System One Real-Time Brass Composer")
+        subtitle_lbl = Gtk.Label(label=f"System One · {self.config.model}")
         subtitle_lbl.add_css_class("studio-subtitle")
         subtitle_lbl.set_xalign(0.0)
         title_box.append(title_lbl)
@@ -892,12 +892,8 @@ class BrassDemoWindow(Gtk.ApplicationWindow):
         spacer.set_hexpand(True)
         header.append(spacer)
 
-        # Telemetry pills
+        # Telemetry pills (range is shown on the Brass Canvas register bar; model in subtitle)
         init_spec = get_brass_instrument_spec(self.controller.instrument)
-        range_pill, self.range_label = self._make_telemetry_pill(
-            "RANGE",
-            f"{init_spec.note_min}–{init_spec.note_max}",
-        )
         key_pill, self.key_label = self._make_telemetry_pill("KEY", "C major")
         meter_pill, self.meter_label = self._make_telemetry_pill("METER", "4/4")
         bpm_pill, self.bpm_label = self._make_telemetry_pill("TEMPO", "—")
@@ -907,17 +903,14 @@ class BrassDemoWindow(Gtk.ApplicationWindow):
         )
         measure_pill, self.measure_label = self._make_telemetry_pill("POS", "M1 · 1")
         queue_pill, self.queue_label = self._make_telemetry_pill("QUEUE", "Queue: 0t (0.0b)")
-        model_pill, self.model_label = self._make_telemetry_pill("MODEL", self.config.model)
 
         for pill in (
-            range_pill,
             key_pill,
             meter_pill,
             bpm_pill,
             clef_pill,
             measure_pill,
             queue_pill,
-            model_pill,
         ):
             header.append(pill)
 
@@ -973,14 +966,6 @@ class BrassDemoWindow(Gtk.ApplicationWindow):
         self.stage_detail_label.add_css_class("studio-subtitle")
         self.stage_detail_label.set_xalign(0.0)
         stage_header.append(self.stage_detail_label)
-
-        stage_spacer = Gtk.Box()
-        stage_spacer.set_hexpand(True)
-        stage_header.append(stage_spacer)
-
-        self.voice_style_label = Gtk.Label(label="Solo: Idle")
-        self.voice_style_label.add_css_class("technique-pill")
-        stage_header.append(self.voice_style_label)
 
         decision_panel.append(stage_header)
 
@@ -1045,8 +1030,6 @@ class BrassDemoWindow(Gtk.ApplicationWindow):
         snap_inst = normalize_brass_instrument_id(
             getattr(snapshot, "instrument", self.controller.instrument)
         )
-        inst_spec = get_brass_instrument_spec(snap_inst)
-        self.range_label.set_text(f"{inst_spec.note_min}–{inst_spec.note_max}")
         target_idx = next(
             (i for i, s in enumerate(self._instrument_specs) if s.id == snap_inst),
             0,
@@ -1111,7 +1094,6 @@ class BrassDemoWindow(Gtk.ApplicationWindow):
                 snapshot=snapshot,
             )
         )
-        self.voice_style_label.set_text(format_voices_style_text(v1_style))
 
         # Highlight active flowchart stage
         active_key = self.controller.active_stage_key

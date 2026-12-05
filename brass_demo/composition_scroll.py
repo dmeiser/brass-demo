@@ -215,7 +215,7 @@ def _draw_scroll_header(
     header_h: float,
     snapshot: BrassStateSnapshot,
 ) -> None:
-    """Render the ~28px top bar: badge + live ABC snippet, 16TH pips, and solo status pill."""
+    """Render the ~28px top bar: badge, live ABC snippet, and 16TH subdivision pips."""
     ctx.set_source_rgb(*HEADER_BG)
     ctx.rectangle(0.0, 0.0, width, header_h)
     ctx.fill()
@@ -259,40 +259,21 @@ def _draw_scroll_header(
 
     left_cursor = badge_x + badge_w + 10.0
 
-    # Right side: monophonic solo status pill (`SOLO · <note/style>`)
+    # Right: 16TH [1][e][&][a] subdivision pulse pips (single home for timing subdivision)
     right_x = width - 10.0
-    active_notes = list(getattr(snapshot, "active_notes", []) or [])
-    primary_note = active_notes[0] if active_notes else None
-    pills_left_edge = _draw_solo_status_pill(
-        ctx=ctx,
-        right_x=right_x,
-        min_left_x=left_cursor + 20.0,
-        cy=cy,
-        pill_h=pill_h,
-        snapshot=snapshot,
-        active_note=primary_note,
-    )
-
-    # Center: 16TH [1][e][&][a] subdivision pulse pips around horizontal center
-    sub_half_w = 80.0
-    center_x = width * 0.5
-    sub_left = max(left_cursor + 8.0, center_x - sub_half_w)
-    sub_right = min(pills_left_edge - 8.0, center_x + sub_half_w)
-    if sub_right - sub_left < 120.0 and pills_left_edge - left_cursor >= 130.0:
-        sub_right = pills_left_edge - 6.0
-        sub_left = max(left_cursor + 6.0, sub_right - 160.0)
-
+    sub_w = 152.0
+    sub_left = max(left_cursor + 8.0, right_x - sub_w)
     _draw_subdivision_grid_pill(
         ctx=ctx,
         left_edge=sub_left,
-        right_edge=sub_right,
+        right_edge=right_x,
         cy=cy,
         pill_h=pill_h,
         snapshot=snapshot,
     )
 
-    # Live ABC snippet in space between badge and center 16TH pill
-    abc_avail_w = sub_left - left_cursor - 10.0
+    # Live ABC snippet in space between badge and right 16TH pill
+    abc_avail_w = sub_left - left_cursor - 12.0
     if abc_avail_w > 48.0:
         abc_snippet = _extract_recent_abc_snippet(getattr(snapshot, "abc_score", ""))
         display_abc = abc_snippet or "ABC: waiting for bars..."
@@ -484,9 +465,6 @@ def render_composition_scroll(
             lbl_color,
             bold=is_divider,
         )
-
-    # Subtle SOLO tag inside timeline
-    _draw_left_text(ctx, "SOLO", timeline_x + 4.0, lane_top + 3.0, 7.5, (V1_LIGHT[0], V1_LIGHT[1], V1_LIGHT[2], 0.45), bold=True)
 
     # Compute horizontal scroll window anchored at ~62% width
     ticks_per_bar, ticks_per_beat = _ticks_per_bar_and_beat(getattr(snapshot, "time_signature", "4/4"))
