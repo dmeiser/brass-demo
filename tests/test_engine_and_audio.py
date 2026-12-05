@@ -1132,13 +1132,16 @@ class TestDecisionEngine(unittest.TestCase):
         cfg.superposition_max_retries = 2
         cfg.speculative_prefetch = False
         decisions: list[DecisionTraceEntry] = []
+        from unittest import mock
+
         engine = BrassDecisionEngine(
             client=FakeDecisionClient(resolver),
             config=cfg,
             on_decision=decisions.append,
         )
         engine._sleep_until = lambda _end: None  # type: ignore[method-assign]
-        final_snap = engine.run_sync()
+        with mock.patch("brass_demo.decision_tree.pick_key_for_style", return_value="C major"):
+            final_snap = engine.run_sync()
 
         self.assertEqual(final_snap.status, "done")
         self.assertEqual(len(m1_grid_states), 3)
@@ -1197,13 +1200,16 @@ class TestDecisionEngine(unittest.TestCase):
         cfg.superposition_max_retries = 1
         cfg.speculative_prefetch = False
         decisions: list[DecisionTraceEntry] = []
+        from unittest import mock
+
         engine = BrassDecisionEngine(
             client=FakeDecisionClient(resolver),
             config=cfg,
             on_decision=decisions.append,
         )
         engine._sleep_until = lambda _end: None  # type: ignore[method-assign]
-        final_snap = engine.run_sync()
+        with mock.patch("brass_demo.decision_tree.pick_key_for_style", return_value="C major"):
+            final_snap = engine.run_sync()
 
         self.assertEqual(final_snap.status, "done")
         self.assertEqual(len(sp_questions_seen), 2)
@@ -1929,9 +1935,12 @@ class TestDecisionEngine(unittest.TestCase):
             speculative_prefetch=True,
             instrument="trumpet",
         )
+        from unittest import mock
+
         engine = BrassDecisionEngine(client=FakeDecisionClient(resolver), config=cfg)
         engine._sleep_until = lambda _end: None  # type: ignore[method-assign]
-        final_snap = engine.run_sync()
+        with mock.patch("brass_demo.decision_tree.pick_key_for_style", return_value="C major"):
+            final_snap = engine.run_sync()
         self.assertEqual(final_snap.status, "done")
 
         # Verify pickup measure phrase position is 0
