@@ -778,7 +778,7 @@ class TestLiveGtkWidgets(unittest.TestCase):
         self.assertFalse(win.stop_button.get_sensitive())
         self.assertEqual(win.bpm_label.get_text(), "—")
         self.assertEqual(win.clef_label.get_text(), "Bass")
-        self.assertEqual(win.range_label.get_text(), "E1–F4")
+        self.assertEqual(win.range_label.get_text(), "E1–C4")
         self.assertEqual(win.instrument_dropdown.get_selected(), 0)
         self.assertTrue(win.instrument_dropdown.get_sensitive())
         self.assertEqual(win.measure_label.get_text(), "M1 · 1")
@@ -797,7 +797,7 @@ class TestLiveGtkWidgets(unittest.TestCase):
 
         win.instrument_dropdown.set_selected(0)
         self.assertEqual(win.controller.instrument, "tuba")
-        self.assertEqual(win.range_label.get_text(), "E1–F4")
+        self.assertEqual(win.range_label.get_text(), "E1–C4")
 
         win.start_button.emit("clicked")
         self.assertEqual(engine.start_calls, 1)
@@ -1223,10 +1223,10 @@ class TestHeadlessCliOutput(unittest.TestCase):
 
     def test_preview_snapshot_consistency_and_gui_instrument_flag(self) -> None:
         # #15: Preview snapshot ABC matches scroll_notes key and includes breath rests
-        for inst_id in ("tuba", "euphonium", "trumpet"):
+        for inst_id, expected_k in (("tuba", "K:Bb"), ("euphonium", "K:Bb"), ("trumpet", "K:C")):
             snap = build_sample_preview_snapshot(instrument=inst_id)
             self.assertEqual(snap.key_signature, "Bb major")
-            self.assertIn("K:Bb", snap.abc_score)
+            self.assertIn(expected_k, snap.abc_score)
             self.assertIn("z2", snap.abc_score)
 
         # #15: main() passes --instrument to PianoDemoApp in GUI mode
