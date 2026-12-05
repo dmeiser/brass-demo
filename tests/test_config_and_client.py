@@ -100,7 +100,7 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(mode, 0o600)
 
         cfg = load_config()
-        self.assertIn(cfg.provider, ("opencode", "openrouter"))
+        self.assertIn(cfg.provider, ("opencode", "opencode-go", "openrouter"))
         self.assertTrue(cfg.model)
         self.assertTrue(cfg.api_model)
         self.assertTrue(cfg.api_base_url.startswith("https://"))
