@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
 from itertools import combinations
@@ -26,6 +26,7 @@ from piano_demo.decision_client import (
     DecisionAnswer,
     DecisionModelError,
     DecisionQuestion,
+    DecisionResponse,
     SystemOneDecisionClient,
     build_instrument_prompt,
 )
@@ -1044,6 +1045,33 @@ class PianoDecisionEngine:
     def _state_context(self) -> dict[str, Any]:
         return self._planned_state_context()
 
+    @staticmethod
+    def _choice_option_keys(criteria: Any) -> list[str]:
+        if isinstance(criteria, Mapping):
+            return [str(k) for k in criteria.keys()]
+        if isinstance(criteria, Sequence) and not isinstance(criteria, (str, bytes)):
+            return [str(k) for k in criteria]
+        return []
+
+    @staticmethod
+    def _cap_choice_question(q: DecisionQuestion, max_options: int = 255) -> DecisionQuestion:
+        if isinstance(q.criteria, Mapping):
+            items = list(q.criteria.items())[:max_options]
+            return DecisionQuestion(
+                key=q.key,
+                qtype=q.qtype,
+                instructions=q.instructions,
+                criteria=dict(items),
+            )
+        if isinstance(q.criteria, Sequence) and not isinstance(q.criteria, (str, bytes)):
+            return DecisionQuestion(
+                key=q.key,
+                qtype=q.qtype,
+                instructions=q.instructions,
+                criteria=list(q.criteria)[:max_options],
+            )
+        return q
+
     def _raw_decide(
         self,
         questions: list[DecisionQuestion],
@@ -1053,13 +1081,50 @@ class PianoDecisionEngine:
         effective_cancel = cancel_event if cancel_event is not None else self._stop_event
         if self._stop_event.is_set() or effective_cancel.is_set():
             raise _StoppedSignal()
+
+        api_questions: list[DecisionQuestion] = []
+        local_answers: dict[str, DecisionAnswer] = {}
+        for q in questions:
+            if q.qtype == "choice":
+                opt_keys = self._choice_option_keys(q.criteria)
+                if len(opt_keys) < 2:
+                    if len(opt_keys) == 1:
+                        chosen = opt_keys[0]
+                        local_answers[q.key] = DecisionAnswer(
+                            key=q.key,
+                            qtype="choice",
+                            choice=chosen,
+                            probabilities={chosen: 1.0},
+                            confidence=1.0,
+                        )
+                    else:
+                        local_answers[q.key] = DecisionAnswer(
+                            key=q.key,
+                            qtype="choice",
+                            choice=None,
+                            probabilities={},
+                            confidence=0.0,
+                        )
+                    continue
+                if len(opt_keys) > 255:
+                    q = self._cap_choice_question(q, 255)
+            api_questions.append(q)
+
+        if not api_questions:
+            return DecisionResponse(
+                model=self._config.api_model,
+                answers=local_answers,
+                latency_ms=0.0,
+                raw={},
+            )
+
         state_payload = (
             state_override if state_override is not None else self._state_context()
         )
         try:
             response = self._client.decide(
                 state_payload,
-                questions,
+                api_questions,
                 cancel_event=effective_cancel,
             )
         except DecisionModelError:
@@ -1069,6 +1134,17 @@ class PianoDecisionEngine:
 
         if self._stop_event.is_set() or effective_cancel.is_set():
             raise _StoppedSignal()
+
+        if local_answers:
+            merged_answers = dict(local_answers)
+            if response.answers:
+                merged_answers.update(response.answers)
+            return DecisionResponse(
+                model=response.model,
+                answers=merged_answers,
+                latency_ms=response.latency_ms,
+                raw=response.raw,
+            )
         return response
 
     def _record_decision_trace(
@@ -1447,13 +1523,19 @@ class PianoDecisionEngine:
                     },
                 ),
             ],
-            # Layer 4: Batched clef + pickup + dynamic (seeing key + style + meter + tempo)
+            # Layer 4: Batched clef (if >= 2 options) + pickup + dynamic (seeing key + style + meter + tempo)
             [
-                DecisionQuestion(
-                    key="v1_clef",
-                    qtype="choice",
-                    instructions=f"What clef should the solo brass score (V:1) use {inst_context}?",
-                    criteria=dict(clef_criteria),
+                *(
+                    [
+                        DecisionQuestion(
+                            key="v1_clef",
+                            qtype="choice",
+                            instructions=f"What clef should the solo brass score (V:1) use {inst_context}?",
+                            criteria=dict(clef_criteria),
+                        )
+                    ]
+                    if len(clef_criteria) >= 2
+                    else []
                 ),
                 DecisionQuestion(
                     key="pickup_measure",
@@ -1487,6 +1569,8 @@ class PianoDecisionEngine:
             "opening_dynamic": "mp",
         }
         setup_decisions_so_far: dict[str, Any] = {}
+        if len(clef_criteria) < 2:
+            self._planned_v1_clef = spec.default_clef
 
         for layer_questions in setup_layers:
             setup_state = self._planned_state_context()

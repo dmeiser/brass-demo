@@ -521,13 +521,14 @@ class TestDecisionEngine(unittest.TestCase):
         final_snap = engine.run_sync(max_steps=1)
         self.assertEqual(final_snap.status, "done")
 
+        self.assertEqual(final_snap.v1_clef, "Treble")
         self.assertEqual(
             [k for k, _, _ in setup_calls],
             [
                 ["key_signature"],
                 ["musical_style"],
                 ["time_signature", "tempo_bpm"],
-                ["v1_clef", "pickup_measure", "opening_dynamic"],
+                ["pickup_measure", "opening_dynamic"],
             ],
         )
         self.assertEqual(setup_calls[0][1], {})
@@ -2115,7 +2116,12 @@ class TestDecisionEngine(unittest.TestCase):
 
             self.assertEqual(snap.status, "done")
             self.assertEqual(snap.instrument, inst_id)
-            self.assertIn(expected_default_label, clef_criteria_seen["v1_clef"].values())
+            if inst_id == "euphonium":
+                self.assertIn(expected_default_label, clef_criteria_seen["v1_clef"].values())
+            else:
+                self.assertNotIn("v1_clef", clef_criteria_seen)
+                expected_clef = "Treble" if inst_id == "trumpet" else "Bass"
+                self.assertEqual(snap.v1_clef, expected_clef)
 
     def test_brass_instrument_registry_and_engine_set_instrument(self) -> None:
         from piano_demo.models import (
@@ -2300,10 +2306,10 @@ class TestBrassDomainFixes(unittest.TestCase):
         self.assertEqual(midi_to_note_name(63, key_signature="Eb major"), "Eb4")
         self.assertEqual(midi_to_note_name(68, key_signature="Ab major"), "Ab4")
 
-        for inst_id, expected_clefs in (
-            ("trumpet", {"Treble"}),
-            ("tuba", {"Bass"}),
-            ("euphonium", {"Bass", "Tenor"}),
+        for inst_id, expected_clefs, expected_snap_clef in (
+            ("trumpet", set(), "Treble"),
+            ("tuba", set(), "Bass"),
+            ("euphonium", {"Bass", "Tenor"}, "Bass"),
         ):
             seen_clefs: set[str] = set()
 
@@ -2338,6 +2344,110 @@ class TestBrassDomainFixes(unittest.TestCase):
             snap = engine.run_sync()
             self.assertEqual(snap.status, "done")
             self.assertEqual(seen_clefs, expected_clefs)
+            self.assertEqual(snap.v1_clef, expected_snap_clef)
+
+    def test_choice_questions_sent_to_client_always_have_2_to_255_options(self) -> None:
+        """All choice questions sent to client must have 2 <= len(options) <= 255 across instruments, consecutive 16ths, and fast tempo."""
+        for inst_id, bpm, mask in (
+            ("tuba", "124", "x.x."),
+            ("euphonium", "124", "xxxx"),
+            ("trumpet", "124", "xxxx"),
+        ):
+            sent_choice_counts: list[tuple[str, int]] = []
+            sent_keys_all_calls: list[list[str]] = []
+
+            def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel, _mask=mask, _bpm=bpm):
+                sent_keys_all_calls.append([q.key for q in questions])
+                for q in questions:
+                    if q.qtype == "choice":
+                        opt_count = len(q.criteria)
+                        sent_choice_counts.append((q.key, opt_count))
+                        self.assertGreaterEqual(
+                            opt_count,
+                            2,
+                            f"{inst_id}: choice question {q.key!r} had {opt_count} options",
+                        )
+                        self.assertLessEqual(
+                            opt_count,
+                            255,
+                            f"{inst_id}: choice question {q.key!r} had {opt_count} options",
+                        )
+
+                setup_ans = TestDecisionEngine._answer_setup_if_applicable(
+                    questions,
+                    {"tempo_bpm": _bpm, "time_signature": "4/4"},
+                )
+                if setup_ans is not None:
+                    return setup_ans
+                keys = {q.key for q in questions}
+                if "v1_has_onsets" in keys:
+                    return TestDecisionEngine._answer_v1_rhythm_and_pedals(questions, v1_masks=_mask)
+                if all(k.startswith("v1_b") and k.endswith("_mask") for k in keys):
+                    return TestDecisionEngine._answer_v1_rhythm_and_pedals(questions, v1_masks=_mask)
+                if len(questions) == 1 and questions[0].key.endswith("_pitch"):
+                    first_p = next(iter(questions[0].criteria.keys()))
+                    return {questions[0].key: _choice(questions[0].key, first_p)}
+                if "v1_dynamic" in keys or any(k.endswith("_duration") for k in keys):
+                    return TestDecisionEngine._answer_call_c(questions, durations="sixteenth")
+                if "superposition_choice" in keys:
+                    return TestDecisionEngine._superposition_answers(winner=1, is_song_done=0.95)
+                raise AssertionError(f"Unexpected batch: {keys}")
+
+            cfg = TestDecisionEngine._fast_config(None)
+            cfg.instrument = inst_id
+            cfg.speculative_prefetch = False
+            engine = PianoDecisionEngine(client=FakeDecisionClient(resolver), config=cfg)
+            engine._sleep_until = lambda _end: None  # type: ignore[method-assign]
+            snap = engine.run_sync()
+            self.assertEqual(snap.status, "done")
+            self.assertTrue(sent_choice_counts)
+            if inst_id in ("euphonium", "trumpet"):
+                # Consecutive 16ths at 124 BPM collapse articulation to 1 option (legato)
+                # and 16th-apart durations to 1 option (sixteenth); neither should hit the API.
+                all_sent_keys = {k for batch in sent_keys_all_calls for k in batch}
+                self.assertNotIn("v1_articulation", all_sent_keys)
+                self.assertNotIn("v1_t0_duration", all_sent_keys)
+                self.assertIn("v1_dynamic", all_sent_keys)
+
+    def test_raw_decide_local_resolution_and_255_cap(self) -> None:
+        """_raw_decide resolves <2-option choice locally without API calls and caps >255-option choices."""
+        api_calls: list[list[tuple[str, int]]] = []
+
+        def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
+            api_calls.append([(q.key, len(q.criteria)) for q in questions])
+            return {
+                q.key: _choice(q.key, next(iter(q.criteria.keys())))
+                for q in questions
+            }
+
+        cfg = TestDecisionEngine._fast_config(None)
+        engine = PianoDecisionEngine(client=FakeDecisionClient(resolver), config=cfg)
+
+        # All-local batch: 1-option choice must not call the client at all
+        only_one = DecisionQuestion(
+            key="single_opt",
+            qtype="choice",
+            instructions="Only one option",
+            criteria={"legato": "Legato"},
+        )
+        res1 = engine._raw_decide([only_one])
+        self.assertEqual(api_calls, [])
+        self.assertEqual(res1.answers["single_opt"].choice, "legato")
+        self.assertEqual(res1.answers["single_opt"].confidence, 1.0)
+
+        # Mixed batch: 1-option choice resolved locally + >255-option choice capped to 255
+        many_opts = {f"opt_{i}": f"Option {i}" for i in range(300)}
+        big_q = DecisionQuestion(
+            key="big_opt",
+            qtype="choice",
+            instructions="Many options",
+            criteria=many_opts,
+        )
+        res2 = engine._raw_decide([only_one, big_q])
+        self.assertEqual(len(api_calls), 1)
+        self.assertEqual(api_calls[0], [("big_opt", 255)])
+        self.assertEqual(res2.answers["single_opt"].choice, "legato")
+        self.assertEqual(res2.answers["big_opt"].choice, "opt_0")
 
 
 if __name__ == "__main__":
