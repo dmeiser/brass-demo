@@ -291,11 +291,28 @@ def duration_beats_to_abc_units(duration_beats: float) -> int:
     return max(1, units)
 
 
+_RATIONAL_ABC_DURATIONS: tuple[tuple[float, str], ...] = (
+    (0.125, "/2"),         # 32nd note (1/2 of L:1/16)
+    (1.0 / 6.0, "2/3"),    # 16th-note triplet (2/3 of L:1/16)
+    (1.0 / 3.0, "4/3"),    # 8th-note triplet (4/3 of L:1/16)
+    (2.0 / 3.0, "8/3"),    # quarter-note triplet (8/3 of L:1/16)
+)
+
+
+def _format_duration_suffix(units: int, duration_beats: float | None = None) -> str:
+    if duration_beats is not None:
+        val = float(duration_beats)
+        for target_beats, suffix in _RATIONAL_ABC_DURATIONS:
+            if abs(val - target_beats) < 1e-4:
+                return suffix
+    return "" if units == 1 else str(units)
+
+
 def _extract_note_info(
     note: dict[str, Any],
     key_signature: str,
-) -> tuple[str, int, int, int, int, str]:
-    """Extract ``(letter, acc_offset, octave, midi, units, articulation)`` from a note dict."""
+) -> tuple[str, int, int, int, int, str, float | None]:
+    """Extract ``(letter, acc_offset, octave, midi, units, articulation, duration_beats)`` from a note dict."""
     raw_name = note.get("note_name")
     raw_midi = note.get("midi")
     if isinstance(raw_name, str) and raw_name.strip():
@@ -307,17 +324,15 @@ def _extract_note_info(
     else:
         raise ValueError(f"Note dict must include 'note_name' or 'midi': {note!r}")
 
-    units = duration_beats_to_abc_units(float(note.get("duration_beats", 0.25)))
+    raw_dur = note.get("duration_beats", 0.25)
+    dur_float = float(raw_dur) if raw_dur is not None else None
+    units = duration_beats_to_abc_units(float(raw_dur))
     articulation = str(note.get("articulation", "") or "")
-    return letter, acc_offset, octave, midi, units, articulation
-
-
-def _format_duration_suffix(units: int) -> str:
-    return "" if units == 1 else str(units)
+    return letter, acc_offset, octave, midi, units, articulation, dur_float
 
 
 def _format_event_tokens(
-    resolved_notes: list[tuple[str, int, int, int, int, str]],
+    resolved_notes: list[tuple[str, int, int, int, int, str, float | None]],
     key_acc_map: dict[str, int],
     bar_acc_map: dict[tuple[str, int], int] | None = None,
     rest_units: int = 1,
@@ -332,32 +347,34 @@ def _format_event_tokens(
     indexed.sort(key=lambda item: (item[1][3], item[1][0], item[1][2]))
 
     if len(indexed) == 1:
-        idx, (letter, acc_offset, octave, _, units, _) = indexed[0]
+        idx, (letter, acc_offset, octave, _, units, _, dur_beats) = indexed[0]
         pitch = _format_abc_pitch(letter, acc_offset, octave, key_acc_map, bar_acc_map)
         tie = "-" if tie_flags and tie_flags[idx] else ""
-        return f"{pitch}{_format_duration_suffix(units)}{tie}"
+        return f"{pitch}{_format_duration_suffix(units, dur_beats)}{tie}"
 
     is_rolled = any("rolled" in item[1][5].lower() for item in indexed)
     roll_prefix = "~" if is_rolled else ""
 
-    durations = {item[1][4] for item in indexed}
+    suffixes = {
+        _format_duration_suffix(item[1][4], item[1][6]) for item in indexed
+    }
     any_tie = bool(tie_flags and any(tie_flags[idx] for idx, _ in indexed))
     all_tie = bool(tie_flags and all(tie_flags[idx] for idx, _ in indexed))
 
-    if len(durations) == 1 and (not any_tie or all_tie):
-        common_units = indexed[0][1][4]
+    if len(suffixes) == 1 and (not any_tie or all_tie):
+        common_suffix = _format_duration_suffix(indexed[0][1][4], indexed[0][1][6])
         pitches = "".join(
             _format_abc_pitch(letter, acc_offset, octave, key_acc_map, bar_acc_map)
-            for _, (letter, acc_offset, octave, _, _, _) in indexed
+            for _, (letter, acc_offset, octave, _, _, _, _) in indexed
         )
         tie = "-" if all_tie else ""
-        return f"{roll_prefix}[{pitches}]{_format_duration_suffix(common_units)}{tie}"
+        return f"{roll_prefix}[{pitches}]{common_suffix}{tie}"
 
     inner_parts: list[str] = []
-    for idx, (letter, acc_offset, octave, _, units, _) in indexed:
+    for idx, (letter, acc_offset, octave, _, units, _, dur_beats) in indexed:
         pitch = _format_abc_pitch(letter, acc_offset, octave, key_acc_map, bar_acc_map)
         tie = "-" if tie_flags and tie_flags[idx] else ""
-        inner_parts.append(f"{pitch}{_format_duration_suffix(units)}{tie}")
+        inner_parts.append(f"{pitch}{_format_duration_suffix(units, dur_beats)}{tie}")
     return f"{roll_prefix}[{''.join(inner_parts)}]"
 
 
@@ -540,7 +557,7 @@ def _render_single_bar_voice(
                     _format_event_tokens([], key_acc_map, rest_units=start_t - cursor)
                 )
             resolved = [
-                (letter, acc, octv, midi, units, artic)
+                (letter, acc, octv, midi, units, artic, None)
                 for letter, acc, octv, midi, units, artic, _ in notes_group
             ]
             tie_flags = [tie_out for _, _, _, _, _, _, tie_out in notes_group]
@@ -598,7 +615,7 @@ def _render_voice_bars(
             ) or []
             remaining_in_bar = bar_len - t
             for note in raw_notes:
-                letter, acc, octv, midi, units, artic = _extract_note_info(
+                letter, acc, octv, midi, units, artic, _ = _extract_note_info(
                     note, key_signature
                 )
                 in_bar = min(units, remaining_in_bar)

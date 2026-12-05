@@ -351,7 +351,7 @@ def _draw_scroll_note(
 ) -> None:
     """Render a single ScrollNote bar (past, active, or upcoming buffered)."""
     start_t = float(note.start_tick)
-    dur_t = max(1.0, float(note.duration_ticks))
+    dur_t = max(0.25, float(note.duration_ticks))
     end_t = start_t + dur_t
 
     voice = _normalize_voice(getattr(note, "voice", "V1"))
@@ -595,13 +595,13 @@ def render_composition_scroll(
     if scroll_notes:
         for sn in scroll_notes:
             start_t = float(sn.start_tick)
-            dur_t = max(1.0, float(sn.duration_ticks))
+            dur_t = max(0.25, float(sn.duration_ticks))
             end_t = start_t + dur_t
             if end_t < left_tick or start_t > right_tick:
                 continue
 
-            nx = _tick_to_x(start_t) + 1.0
-            nw = max(4.0, (dur_t / visible_ticks) * timeline_w - 2.0)
+            nx = _tick_to_x(start_t) + 0.5
+            nw = max(3.0, (dur_t / visible_ticks) * timeline_w - 1.0)
             voice = _normalize_voice(getattr(sn, "voice", "V1"))
             center_y = _midi_to_lane_y(
                 int(sn.midi),

@@ -348,9 +348,9 @@ class PianoAudioSynth:
             instrument = self._instrument
         new_voices: list[_ActiveVoice] = []
         for note in notes:
-            note_beats = max(0.25, float(note.duration_beats))
+            note_beats = max(0.0625, float(note.duration_beats))
             duration_sec = note_beats * beat_sec * (1.35 if sustain else 1.0)
-            duration_sec = max(0.15, min(_MAX_NOTE_DURATION_SEC, duration_sec))
+            duration_sec = max(0.06, min(_MAX_NOTE_DURATION_SEC, duration_sec))
             voice = _ActiveVoice(
                 note,
                 duration_sec=duration_sec,

@@ -36,6 +36,7 @@ class InstrumentSpec:
     abc_max: str
     default_clef: str
     transposition: str
+    musicality_guidance: str = ""
 
 
 BRASS_INSTRUMENTS: dict[str, InstrumentSpec] = {
@@ -50,6 +51,11 @@ BRASS_INSTRUMENTS: dict[str, InstrumentSpec] = {
         abc_max="F",
         default_clef="Bass",
         transposition="Concert pitch (C)",
+        musicality_guidance=(
+            "Foundational bass role with bold half notes and sustained anchors, yet capable of "
+            "sixteenth-note, 32nd-note, and triplet runs—when Tuba plays fast, agile passages it "
+            "creates a special pop of excitement and rhythmic contrast."
+        ),
     ),
     BrassInstrumentId.BARITONE_EUPHONIUM.value: InstrumentSpec(
         id=BrassInstrumentId.BARITONE_EUPHONIUM.value,
@@ -62,6 +68,11 @@ BRASS_INSTRUMENTS: dict[str, InstrumentSpec] = {
         abc_max="_B",
         default_clef="Bass",
         transposition="Concert pitch (C)",
+        musicality_guidance=(
+            "Lyrical, warm tenor/baritone role balancing sustained half and quarter notes with "
+            "expressive sixteenth-note, 32nd-note, and triplet figures—when Baritone/Euphonium "
+            "plays fast, agile passages it creates a special pop of excitement."
+        ),
     ),
     BrassInstrumentId.TRUMPET.value: InstrumentSpec(
         id=BrassInstrumentId.TRUMPET.value,
@@ -74,6 +85,10 @@ BRASS_INSTRUMENTS: dict[str, InstrumentSpec] = {
         abc_max="c'",
         default_clef="Treble",
         transposition="Concert pitch (sounding E3-C6 / written F#3-D6 in Bb)",
+        musicality_guidance=(
+            "Highly agile, active, and florid lead brass voice—favor lively phrasing, brisk "
+            "sixteenth-note and 32nd-note flourishes, triplets, syncopation, and bright rhythmic momentum."
+        ),
     ),
 }
 
