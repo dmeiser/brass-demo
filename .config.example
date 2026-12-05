@@ -5,6 +5,7 @@
   "api_key": "YOUR_OPENCODE_API_KEY",
   "timeout_seconds": 30.0,
   "instrument": "tuba",
+  "style": "random",
   "audio_enabled": true,
   "prebuffer_events": 8,
   "queue_maxsize": 32,
