@@ -19,14 +19,16 @@ from piano_demo.models import get_instrument_spec
 
 
 def build_instrument_prompt(instrument_id: str | None = None) -> str:
-    """Return a concise model-facing prompt describing the selected brass instrument and range."""
+    """Return a concise model-facing prompt describing the selected brass instrument, range, and musicality."""
     spec = get_instrument_spec(instrument_id)
+    guidance = f" Musicality: {spec.musicality_guidance}" if spec.musicality_guidance else ""
     return (
         f"Selected brass instrument: {spec.display_name} (id={spec.id}). "
         f"Expected concert pitch range: {spec.note_min} to {spec.note_max} "
         f"(MIDI {spec.midi_min}..{spec.midi_max}, ABC {spec.abc_min}..{spec.abc_max}), "
-        f"default clef: {spec.default_clef}, {spec.transposition}. "
-        f"Keep melodies and harmonies idiomatic for {spec.display_name} within this range."
+        f"default clef: {spec.default_clef}, {spec.transposition}."
+        f"{guidance} "
+        f"Rhythmic palette includes whole down to 32nd notes and triplets."
     )
 
 try:

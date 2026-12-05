@@ -532,6 +532,12 @@ class TestAbcNotation(unittest.TestCase):
         )
         self.assertIn("% Instrument: Trumpet (E3-C6)", res_tpt["abc"])
 
+        # 32nd-note and triplet ABC formatting
+        self.assertEqual(format_abc_event([{"note_name": "C4", "duration_beats": 0.125}]), "C/2")
+        self.assertEqual(format_abc_event([{"note_name": "C4", "duration_beats": 1.0 / 6.0}]), "C2/3")
+        self.assertEqual(format_abc_event([{"note_name": "C4", "duration_beats": 1.0 / 3.0}]), "C4/3")
+        self.assertEqual(format_abc_event([{"note_name": "C4", "duration_beats": 2.0 / 3.0}]), "C8/3")
+
     def test_main_headless_prints_and_exports_abc_score(self) -> None:
         import main as app_main
         from piano_demo.models import PianoStateSnapshot

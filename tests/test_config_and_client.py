@@ -550,8 +550,12 @@ class TestConfig(unittest.TestCase):
         self.addCleanup(client.close)
         self.assertIn("Baritone or Euphonium", client.instrument_prompt)
         self.assertIn("E2 to Bb4", client.instrument_prompt)
+        self.assertIn("pop of excitement", client.instrument_prompt)
+        self.assertIn("32nd notes and triplets", client.instrument_prompt)
         self.assertIn("Tuba", build_instrument_prompt("tuba"))
         self.assertIn("E1 to F4", build_instrument_prompt("tuba"))
+        self.assertIn("pop of excitement", build_instrument_prompt("tuba"))
+        self.assertIn("agile, active, and florid", build_instrument_prompt("trumpet"))
 
 
 class TestSystemOneDecisionClient(unittest.TestCase):

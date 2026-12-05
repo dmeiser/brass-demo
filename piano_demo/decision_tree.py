@@ -49,8 +49,12 @@ _SIXTEENTH_STEP_BEATS = 0.25
 _SUBDIVISION_NAMES = ("", "e", "&", "a")
 
 _DURATION_BEATS: dict[str, float] = {
+    "thirty_second": 0.125,
+    "sixteenth_triplet": 1.0 / 6.0,
     "sixteenth": 0.25,
+    "eighth_triplet": 1.0 / 3.0,
     "eighth": 0.5,
+    "quarter_triplet": 2.0 / 3.0,
     "dotted_eighth": 0.75,
     "quarter": 1.0,
     "dotted_quarter": 1.5,
@@ -166,8 +170,12 @@ _KEY_SIGNATURE_CRITERIA: dict[str, str] = {
 }
 
 _DURATION_CRITERIA: dict[str, str] = {
+    "thirty_second": "0.125 beats (one 32nd note)",
+    "sixteenth_triplet": "0.167 beats (one 16th-note triplet)",
     "sixteenth": "0.25 beats (one 16th note)",
+    "eighth_triplet": "0.333 beats (one 8th-note triplet)",
     "eighth": "0.5 beats (two 16th notes)",
+    "quarter_triplet": "0.667 beats (one quarter-note triplet)",
     "dotted_eighth": "0.75 beats (three 16th notes)",
     "quarter": "1.0 beat (four 16th notes)",
     "dotted_quarter": "1.5 beats (six 16th notes)",
@@ -1184,6 +1192,7 @@ class PianoDecisionEngine:
             "instrument_midi_max": spec.midi_max,
             "instrument_abc_min": spec.abc_min,
             "instrument_abc_max": spec.abc_max,
+            "instrument_musicality": spec.musicality_guidance,
             "instrument_prompt": build_instrument_prompt(spec.id),
             "key_signature": self._planned_key_signature,
             "time_signature": self._planned_time_signature,

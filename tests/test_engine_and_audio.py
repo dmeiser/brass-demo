@@ -438,8 +438,12 @@ class TestDecisionEngine(unittest.TestCase):
         self.assertEqual(
             _DURATION_BEATS,
             {
+                "thirty_second": 0.125,
+                "sixteenth_triplet": 1.0 / 6.0,
                 "sixteenth": 0.25,
+                "eighth_triplet": 1.0 / 3.0,
                 "eighth": 0.5,
+                "quarter_triplet": 2.0 / 3.0,
                 "dotted_eighth": 0.75,
                 "quarter": 1.0,
                 "dotted_quarter": 1.5,
