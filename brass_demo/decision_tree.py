@@ -14,15 +14,15 @@ import time
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from piano_demo.audio import PianoAudioSynth
+    from brass_demo.audio import BrassAudioSynth
 
-from piano_demo.abc_notation import (
+from brass_demo.abc_notation import (
     duration_beats_to_abc_units,
     note_name_to_abc,
     render_abc_score,
 )
-from piano_demo.config import DEFAULT_COMPOSITION_PRINCIPLES, AppConfig
-from piano_demo.decision_client import (
+from brass_demo.config import DEFAULT_COMPOSITION_PRINCIPLES, AppConfig
+from brass_demo.decision_client import (
     DecisionAnswer,
     DecisionModelError,
     DecisionQuestion,
@@ -30,14 +30,14 @@ from piano_demo.decision_client import (
     SystemOneDecisionClient,
     build_instrument_prompt,
 )
-from piano_demo.models import (
+from brass_demo.models import (
     DEFAULT_INSTRUMENT_ID,
     MAX_NOTES_PER_VOICE,
     MIDI_MAX,
     MIDI_MIN,
     ActiveNote,
     DecisionTraceEntry,
-    PianoStateSnapshot,
+    BrassStateSnapshot,
     ScheduledEvent,
     ScrollNote,
     format_beat_subdivision,
@@ -309,15 +309,15 @@ class _StoppedSignal(Exception):
     """Internal cooperative cancellation signal."""
 
 
-class PianoDecisionEngine:
+class BrassDecisionEngine:
     """Executes the Monophonic Solo Brass Composition Decision Tree (V:1) via producer-consumer queueing."""
 
     def __init__(
         self,
         client: SystemOneDecisionClient | Any,
-        audio: PianoAudioSynth | None = None,
+        audio: BrassAudioSynth | None = None,
         config: AppConfig | None = None,
-        on_state: Callable[[PianoStateSnapshot], None] | None = None,
+        on_state: Callable[[BrassStateSnapshot], None] | None = None,
         on_decision: Callable[[DecisionTraceEntry], None] | None = None,
     ) -> None:
         self._client = client
@@ -530,12 +530,12 @@ class PianoDecisionEngine:
             self._producer_thread = threading.Thread(
                 target=self._producer_entry,
                 args=(None,),
-                name="piano-decision-producer",
+                name="brass-decision-producer",
                 daemon=True,
             )
             self._player_thread = threading.Thread(
                 target=self._player_entry,
-                name="piano-playback-consumer",
+                name="brass-playback-consumer",
                 daemon=True,
             )
             self._producer_thread.start()
@@ -589,17 +589,17 @@ class PianoDecisionEngine:
         with self._run_lock:
             return self._is_alive_locked()
 
-    def run_sync(self, max_steps: int | None = None) -> PianoStateSnapshot:
+    def run_sync(self, max_steps: int | None = None) -> BrassStateSnapshot:
         """Run the threaded producer-consumer pipeline synchronously until completion."""
         with self._run_lock:
             if self._is_alive_locked():
-                raise RuntimeError("PianoDecisionEngine is already running")
+                raise RuntimeError("BrassDecisionEngine is already running")
             self._prepare_run_locked(max_steps=max_steps)
             self._emit_state()
             producer = threading.Thread(
                 target=self._producer_entry,
                 args=(max_steps,),
-                name="piano-decision-producer",
+                name="brass-decision-producer",
                 daemon=True,
             )
             self._producer_thread = producer
@@ -710,14 +710,14 @@ class PianoDecisionEngine:
     def _count_voice_held(notes: list[ActiveNote], voice: str) -> int:
         return sum(1 for n in notes if n.voice == voice)
 
-    def _snapshot(self) -> PianoStateSnapshot:
+    def _snapshot(self) -> BrassStateSnapshot:
         with self._live_lock:
             queued = (
                 0
                 if self._live_status in ("idle", "done", "error")
                 else self._event_queue.qsize()
             )
-            return PianoStateSnapshot(
+            return BrassStateSnapshot(
                 status=self._live_status,
                 instrument=self._live_instrument,
                 key_signature=self._live_key_signature,
@@ -755,7 +755,7 @@ class PianoDecisionEngine:
                 air_remaining=round(self._live_air_remaining, 3),
             )
 
-    def _emit_state(self) -> PianoStateSnapshot:
+    def _emit_state(self) -> BrassStateSnapshot:
         snap = self._snapshot()
         if self._on_state is not None:
             self._on_state(snap)
@@ -1355,7 +1355,7 @@ class PianoDecisionEngine:
 
     def _producer_entry(self, max_steps: int | None) -> None:
         executor = ThreadPoolExecutor(
-            max_workers=2, thread_name_prefix="piano-decider"
+            max_workers=2, thread_name_prefix="brass-decider"
         )
         with self._executor_lock:
             self._executor = executor
@@ -3379,7 +3379,7 @@ class PianoDecisionEngine:
                 ):
                     self._queue_cond.wait(timeout=0.05)
 
-    def _consumer_loop(self) -> PianoStateSnapshot:
+    def _consumer_loop(self) -> BrassStateSnapshot:
         try:
             self._wait_for_prebuffer()
 
@@ -3546,14 +3546,14 @@ class PianoDecisionEngine:
         except Exception as exc:  # noqa: BLE001
             return self._emit_error_state(str(exc))
 
-    def _emit_done_state(self) -> PianoStateSnapshot:
+    def _emit_done_state(self) -> BrassStateSnapshot:
         self._release_live_resources()
         with self._live_lock:
             self._live_status = "done"
             self._live_current_stage = "Ending"
         return self._emit_state()
 
-    def _emit_error_state(self, message: str) -> PianoStateSnapshot:
+    def _emit_error_state(self, message: str) -> BrassStateSnapshot:
         self._release_live_resources()
         with self._live_lock:
             self._live_status = "error"

@@ -14,8 +14,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from piano_demo.config import AppConfig
-from piano_demo.models import get_instrument_spec, midi_to_note_name
+from brass_demo.config import AppConfig
+from brass_demo.models import get_instrument_spec, midi_to_note_name
 
 
 def build_instrument_prompt(instrument_id: str | None = None) -> str:

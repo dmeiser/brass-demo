@@ -20,7 +20,7 @@ After a 4-layer setup phase (`key_signature` → `musical_style` → `[time_sign
 - **Instrument-Tailored Ranges**: Pitch selection is constrained to the selected brass instrument's playable range and clef, mirrored in the Live Brass Scroll.
 - **Complete Rhythmic Duration Set (down to 32nd Notes & Triplets)**: Supports `thirty_second` (`0.125`), `sixteenth` (`0.25`), `eighth` (`0.5`), `dotted_eighth` (`0.75`), `quarter` (`1.0`), `dotted_quarter` (`1.5`), `half` (`2.0`), `dotted_half` (`3.0`), `whole` (`4.0`), and triplet subdivisions.
 - **Phrase & Motif Continuity**: Pins `opening_motif_abc` across the score and tracks `measure_in_phrase` (`1..4`) alongside `composition_principles` for cohesive phrase arcs and motivic development.
-- **Standard ABC 2.1**: Emits single-voice **ABC 2.1** notation (`L:1/16`, `V:1`) via `piano_demo/abc_notation.py`, exportable with `--export-abc`.
+- **Standard ABC 2.1**: Emits single-voice **ABC 2.1** notation (`L:1/16`, `V:1`) via `brass_demo/abc_notation.py`, exportable with `--export-abc`.
 
 ### Selectable Brass Instruments
 
@@ -33,7 +33,7 @@ After a 4-layer setup phase (`key_signature` → `musical_style` → `[time_sign
 - **Instrument Selector & Range Telemetry**: Header dropdown to choose between **Tuba** (default), **Euphonium**, and **Trumpet**, updating the active pitch range (`RANGE` pill), default clef, prompt guidance, and brass synthesis timbre.
 - **Brass Composition Scroll**: Single-lane (`SOLO`) scrolling timeline tailored to the selected brass instrument's range, showing played history, a glowing cyan playhead, upcoming pre-buffered measures, `16TH [1][e][&][a]` subdivision pips, a solo status pill (`SOLO · <note/style>`), and a live ABC strip.
 - **Brass Instrument Graphic, Valve Fingering & Register Display**: Renders an adaptive vector illustration for **Tuba** (upright wide bell, coiled tubing, 4 valves), **Euphonium** (compact upright bell, compensating loop, 4 valves), or **Trumpet** (horizontal leadpipe, 3 piston valves, flared bell) with live valve animations, active solo note & fingering readout, and a brass register span bar.
-- **Decision Trace & Brass Audio**: Live System One decision trace panel, Super-Positioning telemetry (`Fit`, `Tension`, `Retries`, queue depth), threaded producer-consumer playback queue backed by a concurrent HTTP/TLS keep-alive pool, and single-threaded continuous monophonic brass PortAudio synthesis (`piano_demo/audio.py`).
+- **Decision Trace & Brass Audio**: Live System One decision trace panel, Super-Positioning telemetry (`Fit`, `Tension`, `Retries`, queue depth), threaded producer-consumer playback queue backed by a concurrent HTTP/TLS keep-alive pool, and single-threaded continuous monophonic brass PortAudio synthesis (`brass_demo/audio.py`).
 
 ## Running the App & CLI
 

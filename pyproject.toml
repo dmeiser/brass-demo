@@ -3,19 +3,19 @@ requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "piano-demo"
+name = "brass-demo"
 version = "0.1.0"
-description = "Interactive human-pianist decision tree demo powered by OpenCode System One and GTK4"
+description = "Interactive human-brass decision tree demo powered by OpenCode System One and GTK4"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = []
 
 [project.scripts]
-piano-demo = "main:main"
+brass-demo = "main:main"
 
 [tool.setuptools]
 py-modules = ["main"]
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["piano_demo*"]
+include = ["brass_demo*"]

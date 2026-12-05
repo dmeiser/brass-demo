@@ -14,18 +14,18 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 
-from piano_demo.audio import PianoAudioSynth
-from piano_demo.composition_scroll import CompositionScrollCanvas
-from piano_demo.config import AppConfig, load_config
-from piano_demo.decision_client import SystemOneDecisionClient
-from piano_demo.decision_tree import PianoDecisionEngine
-from piano_demo.models import (
+from brass_demo.audio import BrassAudioSynth
+from brass_demo.composition_scroll import CompositionScrollCanvas
+from brass_demo.config import AppConfig, load_config
+from brass_demo.decision_client import SystemOneDecisionClient
+from brass_demo.decision_tree import BrassDecisionEngine
+from brass_demo.models import (
     DecisionTraceEntry,
-    PianoStateSnapshot,
+    BrassStateSnapshot,
 )
-from piano_demo.piano_canvas import (
+from brass_demo.brass_canvas import (
     DEFAULT_BRASS_INSTRUMENT_ID,
-    PianoCanvas,
+    BrassCanvas,
     format_style_label,
     get_brass_instrument_spec,
     list_brass_instruments,
@@ -56,7 +56,7 @@ STATUS_LABELS: Dict[str, str] = {
 }
 
 STUDIO_CSS = """
-window.piano-studio {
+window.brass-studio {
     background-color: #0d1117;
     color: #e6edf3;
 }
@@ -191,7 +191,7 @@ button.btn-stop:disabled {
     color: #fecaca;
     font-weight: 600;
 }
-.piano-frame {
+.brass-frame {
     background-color: #11151d;
     border: 1px solid #262f3d;
     border-radius: 10px;
@@ -365,11 +365,11 @@ def format_stage_detail_text(
     return " · ".join(parts)
 
 
-def _make_snapshot(**kwargs: Any) -> PianoStateSnapshot:
-    """Construct a PianoStateSnapshot safely across fields."""
-    supported = {f.name for f in dataclass_fields(PianoStateSnapshot)}
+def _make_snapshot(**kwargs: Any) -> BrassStateSnapshot:
+    """Construct a BrassStateSnapshot safely across fields."""
+    supported = {f.name for f in dataclass_fields(BrassStateSnapshot)}
     filtered = {k: v for k, v in kwargs.items() if k in supported}
-    snap = PianoStateSnapshot(**filtered)
+    snap = BrassStateSnapshot(**filtered)
     for k, v in kwargs.items():
         if k not in supported:
             setattr(snap, k, v)
@@ -428,16 +428,16 @@ def _glib_dispatch(fn: Callable[..., Any], *args: Any) -> int:
     return GLib.idle_add(_runner)
 
 
-class PianoUIController:
+class BrassUIController:
     """Thread-safe controller managing engine Start/Stop, audio toggle, and UI state."""
 
     def __init__(
         self,
         engine: Any = None,
         config: Optional[AppConfig] = None,
-        audio: Optional[PianoAudioSynth] = None,
+        audio: Optional[BrassAudioSynth] = None,
         main_thread_dispatch: Optional[Callable[..., Any]] = None,
-        on_snapshot_ui: Optional[Callable[[PianoStateSnapshot], None]] = None,
+        on_snapshot_ui: Optional[Callable[[BrassStateSnapshot], None]] = None,
         on_decision_ui: Optional[Callable[[DecisionTraceEntry], None]] = None,
         on_controls_ui: Optional[Callable[[bool, bool], None]] = None,
         max_history: int = 60,
@@ -487,7 +487,7 @@ class PianoUIController:
             return self._session_gen
 
     def bind_engine(self, engine: Any) -> None:
-        """Attach the PianoDecisionEngine after construction."""
+        """Attach the BrassDecisionEngine after construction."""
         self.engine = engine
         if self.engine is not None and hasattr(self.engine, "set_instrument"):
             try:
@@ -553,7 +553,7 @@ class PianoUIController:
         if self.on_controls_ui is not None:
             self.on_controls_ui(start_en, stop_en)
 
-    def _apply_snapshot_on_main(self, snapshot: PianoStateSnapshot) -> None:
+    def _apply_snapshot_on_main(self, snapshot: BrassStateSnapshot) -> None:
         self.snapshot = snapshot
         stage_src = snapshot.current_stage or (
             snapshot.last_decision.stage if snapshot.last_decision else ""
@@ -571,7 +571,7 @@ class PianoUIController:
         if self.on_decision_ui is not None:
             self.on_decision_ui(entry)
 
-    def _apply_snapshot_if_current(self, gen: int, snapshot: PianoStateSnapshot) -> None:
+    def _apply_snapshot_if_current(self, gen: int, snapshot: BrassStateSnapshot) -> None:
         """Drop stale worker snapshots whose session_gen no longer matches."""
         with self._gen_lock:
             if gen != self._session_gen or self._stopping:
@@ -585,7 +585,7 @@ class PianoUIController:
                 return
         self._apply_decision_on_main(entry)
 
-    def on_engine_state(self, snapshot: PianoStateSnapshot) -> None:
+    def on_engine_state(self, snapshot: BrassStateSnapshot) -> None:
         """Engine callback (any thread): marshals state snapshot to the GTK main thread."""
         with self._gen_lock:
             if self._stopping:
@@ -743,7 +743,7 @@ class PianoUIController:
                     pass
 
 
-class PianoDemoWindow(Gtk.ApplicationWindow):
+class BrassDemoWindow(Gtk.ApplicationWindow):
     """Main GTK4 window housing brass instrument selector, controls, Composition Scroll, range keyboard, and Decision Panel."""
 
     def __init__(
@@ -751,13 +751,13 @@ class PianoDemoWindow(Gtk.ApplicationWindow):
         application: Gtk.Application,
         config: Optional[AppConfig] = None,
         config_path: Optional[Path | str] = None,
-        engine: Optional[PianoDecisionEngine] = None,
-        audio: Optional[PianoAudioSynth] = None,
+        engine: Optional[BrassDecisionEngine] = None,
+        audio: Optional[BrassAudioSynth] = None,
         instrument: Optional[str] = None,
     ) -> None:
         super().__init__(application=application, title="Real-Time Brass Composition Studio")
         self.set_default_size(1340, 860)
-        self.add_css_class("piano-studio")
+        self.add_css_class("brass-studio")
         self._apply_css()
 
         self.config: AppConfig = config or load_config(config_path)
@@ -768,16 +768,16 @@ class PianoDemoWindow(Gtk.ApplicationWindow):
         )
         if audio is None:
             try:
-                self.audio: PianoAudioSynth = PianoAudioSynth(
+                self.audio: BrassAudioSynth = BrassAudioSynth(
                     enabled=self.config.audio_enabled,
                     instrument=init_inst,
                 )
             except TypeError:
-                self.audio = PianoAudioSynth(enabled=self.config.audio_enabled)
+                self.audio = BrassAudioSynth(enabled=self.config.audio_enabled)
         else:
             self.audio = audio
 
-        self.controller = PianoUIController(
+        self.controller = BrassUIController(
             engine=None,
             config=self.config,
             audio=self.audio,
@@ -793,7 +793,7 @@ class PianoDemoWindow(Gtk.ApplicationWindow):
 
         if engine is None:
             client = SystemOneDecisionClient(self.config)
-            engine = PianoDecisionEngine(
+            engine = BrassDecisionEngine(
                 client=client,
                 audio=self.audio,
                 config=self.config,
@@ -946,17 +946,17 @@ class PianoDemoWindow(Gtk.ApplicationWindow):
 
         # 3. Live Composition Scroll directly above the Brass Instrument Canvas
         scroll_frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        scroll_frame.add_css_class("piano-frame")
+        scroll_frame.add_css_class("brass-frame")
         self.composition_scroll = CompositionScrollCanvas(self.controller.snapshot)
         scroll_frame.append(self.composition_scroll)
         root.append(scroll_frame)
 
         # 4. Live Brass Instrument Canvas
-        piano_frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        piano_frame.add_css_class("piano-frame")
-        self.piano_canvas = PianoCanvas(self.controller.snapshot)
-        piano_frame.append(self.piano_canvas)
-        root.append(piano_frame)
+        brass_frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        brass_frame.add_css_class("brass-frame")
+        self.brass_canvas = BrassCanvas(self.controller.snapshot)
+        brass_frame.append(self.brass_canvas)
+        root.append(brass_frame)
 
         # 5. Live Decision Tree Panel
         decision_panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
@@ -1038,9 +1038,9 @@ class PianoDemoWindow(Gtk.ApplicationWindow):
         if hasattr(self, "instrument_dropdown"):
             self.instrument_dropdown.set_sensitive(start_enabled)
 
-    def _render_snapshot(self, snapshot: PianoStateSnapshot) -> None:
+    def _render_snapshot(self, snapshot: BrassStateSnapshot) -> None:
         self.composition_scroll.update_snapshot(snapshot)
-        self.piano_canvas.update_snapshot(snapshot)
+        self.brass_canvas.update_snapshot(snapshot)
 
         snap_inst = normalize_brass_instrument_id(
             getattr(snapshot, "instrument", self.controller.instrument)
@@ -1186,7 +1186,7 @@ class PianoDemoWindow(Gtk.ApplicationWindow):
             self.decision_feed_box.remove(last_child)
 
 
-class PianoDemoApp(Gtk.Application):
+class BrassDemoApp(Gtk.Application):
     """GTK4 Application entrypoint for the Real-Time Brass Composition Studio."""
 
     def __init__(
@@ -1195,17 +1195,17 @@ class PianoDemoApp(Gtk.Application):
         instrument: Optional[str] = None,
     ) -> None:
         super().__init__(
-            application_id="ai.opencode.PianoDemo",
+            application_id="ai.opencode.BrassDemo",
             flags=Gio.ApplicationFlags.FLAGS_NONE,
         )
         self.config_path = config_path
         self.instrument = instrument
-        self.window: Optional[PianoDemoWindow] = None
+        self.window: Optional[BrassDemoWindow] = None
 
     def do_activate(self) -> None:
         win = self.get_active_window()
         if win is None:
-            win = PianoDemoWindow(
+            win = BrassDemoWindow(
                 application=self,
                 config_path=self.config_path,
                 instrument=self.instrument,

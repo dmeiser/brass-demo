@@ -10,20 +10,20 @@ from pathlib import Path
 import sys
 from typing import Any, List, Optional
 
-from piano_demo.abc_notation import render_abc_score
-from piano_demo.audio import PianoAudioSynth
-from piano_demo.config import load_config
-from piano_demo.decision_client import SystemOneDecisionClient
-from piano_demo.decision_tree import PianoDecisionEngine
-from piano_demo.models import (
+from brass_demo.abc_notation import render_abc_score
+from brass_demo.audio import BrassAudioSynth
+from brass_demo.config import load_config
+from brass_demo.decision_client import SystemOneDecisionClient
+from brass_demo.decision_tree import BrassDecisionEngine
+from brass_demo.models import (
     ActiveNote,
     DecisionTraceEntry,
-    PianoStateSnapshot,
+    BrassStateSnapshot,
     ScrollNote,
     midi_to_note_name,
 )
 
-from piano_demo.piano_canvas import (
+from brass_demo.brass_canvas import (
     DEFAULT_BRASS_INSTRUMENT_ID,
     get_brass_instrument_spec,
     normalize_brass_instrument_id,
@@ -38,10 +38,10 @@ def _maybe_reexec_system_python() -> None:
     if (
         os.path.realpath(sys.executable) != os.path.realpath(SYSTEM_PYTHON)
         and os.path.exists(SYSTEM_PYTHON)
-        and os.environ.get("PIANO_DEMO_REEXEC") != "1"
+        and os.environ.get("BRASS_DEMO_REEXEC") != "1"
     ):
         env = os.environ.copy()
-        env["PIANO_DEMO_REEXEC"] = "1"
+        env["BRASS_DEMO_REEXEC"] = "1"
         os.execve(SYSTEM_PYTHON, [SYSTEM_PYTHON, str(Path(__file__).resolve()), *sys.argv[1:]], env)
 
 
@@ -58,7 +58,7 @@ def _make_dataclass_compat(cls: Any, **kwargs: Any) -> Any:
 
 def build_sample_preview_snapshot(
     instrument: Optional[str] = None,
-) -> PianoStateSnapshot:
+) -> BrassStateSnapshot:
     """Create a monophonic solo brass composition + scroll snapshot for preview rendering."""
     spec = get_brass_instrument_spec(instrument or DEFAULT_BRASS_INSTRUMENT_ID)
     # Use idiomatic Bb major concert pitch anchored on each instrument's comfortable Bb
@@ -163,7 +163,7 @@ def build_sample_preview_snapshot(
     abc_score = str(abc_result.get("abc") or "")
 
     return _make_dataclass_compat(
-        PianoStateSnapshot,
+        BrassStateSnapshot,
         status="playing",
         instrument=spec.id,
         key_signature="Bb major",
@@ -198,22 +198,22 @@ def render_preview_png(
 ) -> Path:
     """Render combined Live Brass Composition Scroll (top) and Brass Instrument Panel (bottom) PNG to disk."""
     import cairo
-    from piano_demo.composition_scroll import render_composition_scroll
-    from piano_demo.piano_canvas import render_piano
+    from brass_demo.composition_scroll import render_composition_scroll
+    from brass_demo.brass_canvas import render_brass
 
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     snap = build_sample_preview_snapshot(instrument=instrument)
 
     scroll_h = max(1, round(height * (160.0 / 440.0)))
-    piano_h = max(1, height - scroll_h)
+    brass_h = max(1, height - scroll_h)
 
     surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, width, height)
     ctx = cairo.Context(surface)
     render_composition_scroll(ctx, float(width), float(scroll_h), snap)
     ctx.save()
     ctx.translate(0.0, float(scroll_h))
-    render_piano(ctx, float(width), float(piano_h), snap)
+    render_brass(ctx, float(width), float(brass_h), snap)
     ctx.restore()
     surface.flush()
     surface.write_to_png(str(out))
@@ -233,7 +233,7 @@ def run_headless(
         if hasattr(cfg, "instrument"):
             cfg.instrument = norm_inst
     client = SystemOneDecisionClient(cfg)
-    audio = PianoAudioSynth(enabled=False)
+    audio = BrassAudioSynth(enabled=False)
 
     def _on_decision(entry: DecisionTraceEntry) -> None:
         probs = ", ".join(
@@ -248,7 +248,7 @@ def run_headless(
 
     last_buffer_progress: Optional[tuple[int, int]] = None
 
-    def _on_state(snap: PianoStateSnapshot) -> None:
+    def _on_state(snap: BrassStateSnapshot) -> None:
         nonlocal last_buffer_progress
         v1_clef = str(getattr(snap, "v1_clef", "Bass") or "Bass")
         raw_queued = getattr(snap, "queued_events", 0)
@@ -292,7 +292,7 @@ def run_headless(
         else:
             last_buffer_progress = None
 
-    engine = PianoDecisionEngine(
+    engine = BrassDecisionEngine(
         client=client,
         audio=audio,
         config=cfg,
@@ -332,7 +332,7 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
         "--headless-steps",
         type=int,
         default=None,
-        help="Run PianoDecisionEngine.run_sync(max_steps=N) in terminal without GUI (N 16th-note ticks; e.g. 8 ticks = 2 full beats).",
+        help="Run BrassDecisionEngine.run_sync(max_steps=N) in terminal without GUI (N 16th-note ticks; e.g. 8 ticks = 2 full beats).",
     )
     parser.add_argument(
         "--render-preview",
@@ -376,13 +376,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         )
 
     try:
-        from piano_demo.ui import PianoDemoApp
+        from brass_demo.ui import BrassDemoApp
     except ModuleNotFoundError as exc:
         if _is_gui_dep_missing(exc):
             _maybe_reexec_system_python()
         raise
 
-    app = PianoDemoApp(config_path=args.config, instrument=args.instrument)
+    app = BrassDemoApp(config_path=args.config, instrument=args.instrument)
     return int(app.run(None))
 
 

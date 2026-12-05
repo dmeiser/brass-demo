@@ -1,4 +1,4 @@
-"""Unit tests for piano_demo.config and piano_demo.decision_client."""
+"""Unit tests for brass_demo.config and brass_demo.decision_client."""
 
 from __future__ import annotations
 
@@ -17,8 +17,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-import piano_demo.config as config_mod
-from piano_demo.config import (
+import brass_demo.config as config_mod
+from brass_demo.config import (
     DEFAULT_API_BASE_URL,
     DEFAULT_COMPOSITION_CONTEXT_MAX_BEATS,
     DEFAULT_COMPOSITION_CONTEXT_MAX_CHARS,
@@ -36,7 +36,7 @@ from piano_demo.config import (
     load_config,
     normalize_model_name,
 )
-from piano_demo.decision_client import (
+from brass_demo.decision_client import (
     DecisionModelError,
     DecisionQuestion,
     SystemOneDecisionClient,
@@ -536,8 +536,8 @@ class TestConfig(unittest.TestCase):
             self.assertEqual(cfg.api_key, "")
 
     def test_instrument_config_defaults_loading_and_prompt(self) -> None:
-        from piano_demo.config import DEFAULT_INSTRUMENT
-        from piano_demo.decision_client import build_instrument_prompt
+        from brass_demo.config import DEFAULT_INSTRUMENT
+        from brass_demo.decision_client import build_instrument_prompt
 
         self.assertEqual(DEFAULT_INSTRUMENT, "tuba")
         default_cfg = AppConfig()

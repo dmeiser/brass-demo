@@ -13,7 +13,7 @@ import tempfile
 import threading
 import wave
 
-from piano_demo.models import (
+from brass_demo.models import (
     DEFAULT_INSTRUMENT_ID,
     ActiveNote,
     midi_to_freq,
@@ -586,7 +586,7 @@ def synthesize_chord_pcm(
     )
 
 
-class PianoAudioSynth:
+class BrassAudioSynth:
     """Non-blocking monophonic brass audio synthesizer with single-thread PortAudio ownership."""
 
     def __init__(
@@ -608,7 +608,7 @@ class PianoAudioSynth:
         self._worker: threading.Thread | None = None
         # Each entry: (proc, cmd, tmp_path, gen)
         self._active_procs: list[tuple[subprocess.Popen[bytes], str, str, int]] = []
-        # PortAudio instances and streams belong exclusively to piano-audio-worker.
+        # PortAudio instances and streams belong exclusively to brass-audio-worker.
         self._pa_instance: object | None = None
         self._backend: str | None = None
         self._unavailable_backends: set[str] = set()
@@ -736,7 +736,7 @@ class PianoAudioSynth:
             return
         self._worker = threading.Thread(
             target=self._worker_loop,
-            name="piano-audio-worker",
+            name="brass-audio-worker",
             daemon=True,
         )
         self._worker.start()
@@ -746,7 +746,7 @@ class PianoAudioSynth:
             return self._shutdown or not self._enabled or gen != self._play_gen
 
     def _terminate_pyaudio(self) -> None:
-        """Terminate PortAudio exclusively on piano-audio-worker."""
+        """Terminate PortAudio exclusively on brass-audio-worker."""
         pa = self._pa_instance
         self._pa_instance = None
         if pa is not None:
@@ -979,7 +979,7 @@ class PianoAudioSynth:
         tmp_path: str | None = None
         proc: subprocess.Popen[bytes] | None = None
         try:
-            fd, tmp_path = tempfile.mkstemp(prefix="piano_demo_", suffix=".wav")
+            fd, tmp_path = tempfile.mkstemp(prefix="brass_demo_", suffix=".wav")
             os.close(fd)
             with wave.open(tmp_path, "wb") as wf:
                 wf.setnchannels(1)

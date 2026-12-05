@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from piano_demo.models import get_instrument_spec, spell_midi_for_key
+from brass_demo.models import get_instrument_spec, spell_midi_for_key
 
 # Circle-of-fifths sharp/flat order
 _SHARP_ORDER = ("F", "C", "G", "D", "A", "E", "B")

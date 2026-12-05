@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from piano_demo.abc_notation import (
+from brass_demo.abc_notation import (
     duration_beats_to_abc_units,
     format_abc_event,
     format_candidate_abc_snippet,
@@ -18,7 +18,7 @@ from piano_demo.abc_notation import (
     note_name_to_abc,
     render_abc_score,
 )
-from piano_demo.models import MIDI_MAX, MIDI_MIN, midi_to_note_name
+from brass_demo.models import MIDI_MAX, MIDI_MIN, midi_to_note_name
 
 _TOKEN_DURATION_RE = re.compile(
     r"^(?:~)?(?:\[(?P<chord>[^\]]+)\](?P<cdur>\d*)|(?:\^{0,2}|_{0,2}|=?)[A-Ga-gz][,']*(?P<ndur>\d*))-?$"
@@ -118,7 +118,7 @@ class TestAbcNotation(unittest.TestCase):
         self.assertEqual(note_name_to_abc("C7"), "c''")
         self.assertEqual(note_name_to_abc("C8"), "c'''")
 
-        # All 88 piano keys produce distinct ABC pitches
+        # All 88 MIDI range keys produce distinct ABC pitches
         pitches = {note_name_to_abc(midi_to_note_name(m), "C major") for m in range(MIDI_MIN, MIDI_MAX + 1)}
         self.assertEqual(len(pitches), 88)
 
@@ -481,7 +481,7 @@ class TestAbcNotation(unittest.TestCase):
 
     def test_main_headless_prints_and_exports_abc_score(self) -> None:
         import main as app_main
-        from piano_demo.models import PianoStateSnapshot
+        from brass_demo.models import BrassStateSnapshot
 
         fake_abc = "X:1\nM:4/4\nL:1/16\nK:C\nV:1 clef=treble name=\"V1\"\nV:2 clef=bass name=\"V2\"\n[V:1] C4 |\n[V:2] C,,4 |"
 
@@ -489,8 +489,8 @@ class TestAbcNotation(unittest.TestCase):
             def __init__(self, **kwargs: object) -> None:
                 pass
 
-            def run_sync(self, max_steps: int = 8) -> PianoStateSnapshot:
-                return PianoStateSnapshot(status="stopped", measure=1)
+            def run_sync(self, max_steps: int = 8) -> BrassStateSnapshot:
+                return BrassStateSnapshot(status="stopped", measure=1)
 
             def get_abc_score(self) -> str:
                 return fake_abc
@@ -505,10 +505,10 @@ class TestAbcNotation(unittest.TestCase):
 
             stdout_buf = io.StringIO()
             with (
-                patch.object(app_main, "PianoDecisionEngine", _FakeEngine),
+                patch.object(app_main, "BrassDecisionEngine", _FakeEngine),
                 patch.object(app_main, "load_config", return_value=object()),
                 patch.object(app_main, "SystemOneDecisionClient", return_value=object()),
-                patch.object(app_main, "PianoAudioSynth", return_value=object()),
+                patch.object(app_main, "BrassAudioSynth", return_value=object()),
                 contextlib.redirect_stdout(stdout_buf),
             ):
                 rc = app_main.run_headless(

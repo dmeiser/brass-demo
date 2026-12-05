@@ -1,4 +1,4 @@
-"""Acoustic and behavioral tests for monophonic brass synthesis in piano_demo.audio."""
+"""Acoustic and behavioral tests for monophonic brass synthesis in brass_demo.audio."""
 
 from __future__ import annotations
 
@@ -6,8 +6,8 @@ import math
 import struct
 import unittest
 
-from piano_demo.audio import _BRASS_PROFILES, PianoAudioSynth, synthesize_brass_pcm
-from piano_demo.models import ActiveNote, midi_to_freq, midi_to_note_name
+from brass_demo.audio import _BRASS_PROFILES, BrassAudioSynth, synthesize_brass_pcm
+from brass_demo.models import ActiveNote, midi_to_freq, midi_to_note_name
 
 
 def _note(
@@ -99,7 +99,7 @@ class TestBrassAcousticProfiles(unittest.TestCase):
         early_rms = _rms(legato_s[int(0.10 * sr) : int(0.28 * sr)])
         late_rms = _rms(legato_s[int(0.42 * sr) : int(0.68 * sr)])
         self.assertGreater(early_rms, 1500.0)
-        # True sustained breath: late sustain stays strong (> 75% of early sustain), not percussive piano decay.
+        # True sustained breath: late sustain stays strong (> 75% of early sustain), not percussive decay.
         self.assertGreater(late_rms, early_rms * 0.75)
 
         # Staccato ends much earlier and is silent in the late window.
@@ -146,7 +146,7 @@ class TestBrassAcousticProfiles(unittest.TestCase):
             self.assertTrue(all(-32767 <= s <= 32767 for s in samples))
             self.assertGreater(max(abs(s) for s in samples), 1500)
 
-        synth = PianoAudioSynth(enabled=False, sample_rate=sr, instrument="tuba")
+        synth = BrassAudioSynth(enabled=False, sample_rate=sr, instrument="tuba")
         self.assertEqual(synth.instrument, "tuba")
         synth.set_instrument("euphonium")
         self.assertEqual(synth.instrument, "euphonium")
@@ -156,7 +156,7 @@ class TestBrassAcousticProfiles(unittest.TestCase):
         synth.stop_all()
         synth.close()
 
-    def test_steady_wind_sustain_no_piano_decay(self) -> None:
+    def test_steady_wind_sustain_no_percussive_decay(self) -> None:
         for profile in _BRASS_PROFILES.values():
             self.assertFalse(hasattr(profile, "sustain_decay_rate"))
 
@@ -166,7 +166,7 @@ class TestBrassAcousticProfiles(unittest.TestCase):
         early_rms = _rms(samples[int(0.20 * sr) : int(0.50 * sr)])
         late_rms = _rms(samples[int(1.30 * sr) : int(1.80 * sr)])
         self.assertGreater(early_rms, 1500.0)
-        # Steady wind-supported sustain should not decay exponentially like a struck piano string.
+        # Steady wind-supported sustain should not decay exponentially like a struck percussive string.
         self.assertGreater(late_rms, early_rms * 0.95)
 
     def test_articulations_non_legato_gate_and_marcato_punch(self) -> None:

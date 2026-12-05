@@ -1,4 +1,4 @@
-"""Unit tests for piano_demo.models, piano_demo.audio, and piano_demo.decision_tree."""
+"""Unit tests for brass_demo.models, brass_demo.audio, and brass_demo.decision_tree."""
 
 from __future__ import annotations
 
@@ -10,18 +10,18 @@ import time
 import unittest
 
 try:
-    from piano_demo.audio import PianoAudioSynth, synthesize_chord_pcm
+    from brass_demo.audio import BrassAudioSynth, synthesize_chord_pcm
 except ImportError:  # pragma: no cover - e.g. before audio branch is merged
-    PianoAudioSynth = None  # type: ignore[assignment,misc]
+    BrassAudioSynth = None  # type: ignore[assignment,misc]
     synthesize_chord_pcm = None  # type: ignore[assignment]
-from piano_demo.config import DEFAULT_COMPOSITION_PRINCIPLES, AppConfig
-from piano_demo.decision_client import (
+from brass_demo.config import DEFAULT_COMPOSITION_PRINCIPLES, AppConfig
+from brass_demo.decision_client import (
     DecisionAnswer,
     DecisionModelError,
     DecisionQuestion,
     DecisionResponse,
 )
-from piano_demo.decision_tree import (
+from brass_demo.decision_tree import (
     _ACTIVE_16TH_MASK_CRITERIA,
     _ACTIVE_16TH_MASKS,
     _BEAT_16TH_MASK_CRITERIA,
@@ -29,15 +29,15 @@ from piano_demo.decision_tree import (
     _DURATION_BEATS,
     _DURATION_CRITERIA,
     _build_pitch_criteria_for_range,
-    PianoDecisionEngine,
+    BrassDecisionEngine,
 )
-from piano_demo.models import (
+from brass_demo.models import (
     MAX_NOTES_PER_VOICE,
     MIDI_MAX,
     MIDI_MIN,
     ActiveNote,
     DecisionTraceEntry,
-    PianoStateSnapshot,
+    BrassStateSnapshot,
     ScheduledEvent,
     ScrollNote,
     format_beat_subdivision,
@@ -116,7 +116,7 @@ class TestModels(unittest.TestCase):
         self.assertAlmostEqual(midi_to_freq(81), 880.0, places=5)
 
     def test_snapshot_defaults_scroll_note_and_scheduled_event(self) -> None:
-        snap = PianoStateSnapshot()
+        snap = BrassStateSnapshot()
         self.assertEqual(snap.bpm, 0)
         self.assertEqual(snap.v1_clef, "Bass")
         self.assertEqual(snap.v1_active_count, 0)
@@ -211,10 +211,10 @@ class TestAudioSynth(unittest.TestCase):
         self.assertTrue(all(-32767 <= s <= 32767 for s in arr))
         self.assertGreater(max(abs(s) for s in arr), 1000)
 
-    def test_piano_audio_synth_headless_safe(self) -> None:
-        if PianoAudioSynth is None:
+    def test_brass_audio_synth_headless_safe(self) -> None:
+        if BrassAudioSynth is None:
             self.skipTest("audio.py pending merge")
-        synth = PianoAudioSynth(enabled=True, sample_rate=22050)
+        synth = BrassAudioSynth(enabled=True, sample_rate=22050)
         note = ActiveNote(60, "C4", "V1", 0.5, 0.5, 90, "legato")
         synth.play_notes([note], bpm=120)
         synth.set_enabled(False)
@@ -518,7 +518,7 @@ class TestDecisionEngine(unittest.TestCase):
         cfg = self._fast_config()
         cfg.instrument = "trumpet"
         cfg.speculative_prefetch = False
-        engine = PianoDecisionEngine(
+        engine = BrassDecisionEngine(
             client=FakeDecisionClient(resolver),
             config=cfg,
         )
@@ -598,7 +598,7 @@ class TestDecisionEngine(unittest.TestCase):
         cfg = self._fast_config()
         cfg.instrument = "trumpet"
         cfg.speculative_prefetch = False
-        engine = PianoDecisionEngine(client=FakeDecisionClient(resolver), config=cfg)
+        engine = BrassDecisionEngine(client=FakeDecisionClient(resolver), config=cfg)
         engine._sleep_until = lambda _end: None  # type: ignore[method-assign]
         final_snap = engine.run_sync()
         self.assertEqual(final_snap.status, "done")
@@ -691,7 +691,7 @@ class TestDecisionEngine(unittest.TestCase):
         cfg = self._fast_config()
         cfg.instrument = "trumpet"
         cfg.speculative_prefetch = False
-        engine = PianoDecisionEngine(
+        engine = BrassDecisionEngine(
             client=FakeDecisionClient(resolver),
             config=cfg,
         )
@@ -785,7 +785,7 @@ class TestDecisionEngine(unittest.TestCase):
         cfg = self._fast_config()
         cfg.instrument = "euphonium"
         cfg.speculative_prefetch = False
-        engine = PianoDecisionEngine(client=FakeDecisionClient(resolver), config=cfg)
+        engine = BrassDecisionEngine(client=FakeDecisionClient(resolver), config=cfg)
         captured_events: list[ScheduledEvent] = []
         orig_enqueue = engine._enqueue_event
 
@@ -853,7 +853,7 @@ class TestDecisionEngine(unittest.TestCase):
         cfg = self._fast_config()
         cfg.instrument = "tuba"
         cfg.speculative_prefetch = False
-        engine = PianoDecisionEngine(client=FakeDecisionClient(resolver), config=cfg)
+        engine = BrassDecisionEngine(client=FakeDecisionClient(resolver), config=cfg)
         engine._sleep_until = lambda _end: None  # type: ignore[method-assign]
         final_snap = engine.run_sync()
 
@@ -888,7 +888,7 @@ class TestDecisionEngine(unittest.TestCase):
                 return self._superposition_answers(winner=1, is_song_done=0.95)
             raise AssertionError(f"Unexpected batch: {keys}")
 
-        engine1 = PianoDecisionEngine(
+        engine1 = BrassDecisionEngine(
             client=FakeDecisionClient(resolver_v1_guard),
             config=self._fast_config(),
         )
@@ -935,7 +935,7 @@ class TestDecisionEngine(unittest.TestCase):
         cfg = self._fast_config()
         cfg.instrument = "trumpet"
         cfg.speculative_prefetch = False
-        engine = PianoDecisionEngine(
+        engine = BrassDecisionEngine(
             client=FakeDecisionClient(resolver),
             config=cfg,
         )
@@ -980,7 +980,7 @@ class TestDecisionEngine(unittest.TestCase):
         cfg = self._fast_config()
         cfg.instrument = "trumpet"
         cfg.speculative_prefetch = False
-        engine = PianoDecisionEngine(
+        engine = BrassDecisionEngine(
             client=FakeDecisionClient(resolver),
             config=cfg,
         )
@@ -1000,7 +1000,7 @@ class TestDecisionEngine(unittest.TestCase):
         self.assertIn("v1_t8_duration", sp_decs)
 
     def test_strict_monophony_new_note_evicts_prior_held_note(self) -> None:
-        observed_snaps: list[PianoStateSnapshot] = []
+        observed_snaps: list[BrassStateSnapshot] = []
 
         def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
             setup_ans = self._answer_setup_if_applicable(questions, {"time_signature": "2/4"})
@@ -1021,7 +1021,7 @@ class TestDecisionEngine(unittest.TestCase):
 
         cfg = self._fast_config()
         cfg.speculative_prefetch = False
-        engine = PianoDecisionEngine(
+        engine = BrassDecisionEngine(
             client=FakeDecisionClient(resolver),
             config=cfg,
             on_state=observed_snaps.append,
@@ -1135,7 +1135,7 @@ class TestDecisionEngine(unittest.TestCase):
         cfg.superposition_max_retries = 2
         cfg.speculative_prefetch = False
         decisions: list[DecisionTraceEntry] = []
-        engine = PianoDecisionEngine(
+        engine = BrassDecisionEngine(
             client=FakeDecisionClient(resolver),
             config=cfg,
             on_decision=decisions.append,
@@ -1200,7 +1200,7 @@ class TestDecisionEngine(unittest.TestCase):
         cfg.superposition_max_retries = 1
         cfg.speculative_prefetch = False
         decisions: list[DecisionTraceEntry] = []
-        engine = PianoDecisionEngine(
+        engine = BrassDecisionEngine(
             client=FakeDecisionClient(resolver),
             config=cfg,
             on_decision=decisions.append,
@@ -1282,13 +1282,13 @@ class TestDecisionEngine(unittest.TestCase):
         cfg = self._fast_config()
         cfg.instrument = "euphonium"
         cfg.speculative_prefetch = True
-        engine = PianoDecisionEngine(client=FakeDecisionClient(resolver), config=cfg)
+        engine = BrassDecisionEngine(client=FakeDecisionClient(resolver), config=cfg)
         engine._sleep_until = lambda _end: None  # type: ignore[method-assign]
         final_snap = engine.run_sync()
 
         self.assertEqual(final_snap.status, "done")
         self.assertEqual(grid_calls, [1, 2])
-        self.assertIn("piano-decider", grid_threads[1])
+        self.assertIn("brass-decider", grid_threads[1])
 
     def test_speculative_measure_prefetch_discards_when_candidate_2_wins_or_attempt_rejects(self) -> None:
         spec_cancel_events: list[threading.Event] = []
@@ -1305,7 +1305,7 @@ class TestDecisionEngine(unittest.TestCase):
 
             if "v1_has_onsets" in keys or "v1_beat_skeleton" in keys:
                 if measure == 2:
-                    if threading.current_thread().name.startswith("piano-decider"):
+                    if threading.current_thread().name.startswith("brass-decider"):
                         if cancel_event is not None:
                             spec_cancel_events.append(cancel_event)
                     else:
@@ -1356,7 +1356,7 @@ class TestDecisionEngine(unittest.TestCase):
         cfg = self._fast_config()
         cfg.instrument = "euphonium"
         cfg.speculative_prefetch = True
-        engine = PianoDecisionEngine(client=FakeDecisionClient(resolver), config=cfg)
+        engine = BrassDecisionEngine(client=FakeDecisionClient(resolver), config=cfg)
         engine._sleep_until = lambda _end: None  # type: ignore[method-assign]
         final_snap = engine.run_sync()
 
@@ -1382,7 +1382,7 @@ class TestDecisionEngine(unittest.TestCase):
 
             if "v1_has_onsets" in keys or "v1_beat_skeleton" in keys:
                 with lock:
-                    if not threading.current_thread().name.startswith("piano-decider"):
+                    if not threading.current_thread().name.startswith("brass-decider"):
                         measures_seen.append(measure)
                 return self._answer_v1_rhythm_and_pedals(questions, v1_masks={1: "x...", 2: "...."})
             if all(k.startswith("v1_b") and k.endswith("_mask") for k in keys):
@@ -1407,7 +1407,7 @@ class TestDecisionEngine(unittest.TestCase):
         cfg = self._fast_config()
         cfg.instrument = "trumpet"
         cfg.speculative_prefetch = False
-        engine = PianoDecisionEngine(client=FakeDecisionClient(resolver), config=cfg)
+        engine = BrassDecisionEngine(client=FakeDecisionClient(resolver), config=cfg)
         engine._sleep_until = lambda _end: None  # type: ignore[method-assign]
         self.assertEqual(engine._snapshot().bpm, 0)
 
@@ -1452,9 +1452,9 @@ class TestDecisionEngine(unittest.TestCase):
                 )
             raise AssertionError(f"Unexpected batch: {keys}")
 
-        snapshots: list[PianoStateSnapshot] = []
+        snapshots: list[BrassStateSnapshot] = []
 
-        def on_state(snap: PianoStateSnapshot) -> None:
+        def on_state(snap: BrassStateSnapshot) -> None:
             snapshots.append(snap)
             if snap.status == "playing" and snap.current_stage == "Playing":
                 strike_times.append(time.monotonic())
@@ -1465,7 +1465,7 @@ class TestDecisionEngine(unittest.TestCase):
             queue_maxsize=12,
             speculative_prefetch=False,
         )
-        engine = PianoDecisionEngine(
+        engine = BrassDecisionEngine(
             client=FakeDecisionClient(resolver),
             config=cfg,
             on_state=on_state,
@@ -1503,9 +1503,9 @@ class TestDecisionEngine(unittest.TestCase):
                 return self._superposition_answers(winner=1, is_song_done=0.95)
             raise AssertionError(f"Unexpected batch: {keys}")
 
-        snapshots: list[PianoStateSnapshot] = []
+        snapshots: list[BrassStateSnapshot] = []
 
-        def on_state(snap: PianoStateSnapshot) -> None:
+        def on_state(snap: BrassStateSnapshot) -> None:
             snapshots.append(snap)
             if snap.status == "playing" and snap.playhead_tick >= 4:
                 playing_started.set()
@@ -1513,7 +1513,7 @@ class TestDecisionEngine(unittest.TestCase):
         cfg = self._fast_config()
         cfg.instrument = "euphonium"
         cfg.speculative_prefetch = False
-        engine = PianoDecisionEngine(
+        engine = BrassDecisionEngine(
             client=FakeDecisionClient(resolver),
             config=cfg,
             on_state=on_state,
@@ -1570,15 +1570,15 @@ class TestDecisionEngine(unittest.TestCase):
                 return self._superposition_answers(winner=1, is_song_done=0.0)
             raise AssertionError(f"Unexpected batch: {keys}")
 
-        snapshots: list[PianoStateSnapshot] = []
+        snapshots: list[BrassStateSnapshot] = []
 
-        def on_state(snap: PianoStateSnapshot) -> None:
+        def on_state(snap: BrassStateSnapshot) -> None:
             snapshots.append(snap)
             if snap.status == "playing" and snap.active_notes:
                 playing_started.set()
 
-        synth = PianoAudioSynth(enabled=False) if PianoAudioSynth is not None else None
-        engine = PianoDecisionEngine(
+        synth = BrassAudioSynth(enabled=False) if BrassAudioSynth is not None else None
+        engine = BrassDecisionEngine(
             client=FakeDecisionClient(resolver),
             audio=synth,
             config=AppConfig(audio_enabled=False, prebuffer_events=2, queue_maxsize=8),
@@ -1609,7 +1609,7 @@ class TestDecisionEngine(unittest.TestCase):
             def decide(self, state, questions, cancel_event=None):
                 raise DecisionModelError("network unreachable")
 
-        engine = PianoDecisionEngine(client=FailingClient(), config=self._fast_config())
+        engine = BrassDecisionEngine(client=FailingClient(), config=self._fast_config())
         snap = engine.run_sync()
         self.assertEqual(snap.status, "error")
         self.assertIn("network unreachable", snap.error_message or "")
@@ -1644,7 +1644,7 @@ class TestDecisionEngine(unittest.TestCase):
         cfg = self._fast_config()
         cfg.instrument = "trumpet"
         cfg.speculative_prefetch = False
-        engine = PianoDecisionEngine(
+        engine = BrassDecisionEngine(
             client=FakeDecisionClient(resolver),
             config=cfg,
         )
@@ -1674,7 +1674,7 @@ class TestDecisionEngine(unittest.TestCase):
             composition_context_max_beats=6,
             composition_context_max_chars=12000,
         )
-        engine = PianoDecisionEngine(
+        engine = BrassDecisionEngine(
             client=FakeDecisionClient(lambda *_: {}),
             config=cfg_beats,
         )
@@ -1700,7 +1700,7 @@ class TestDecisionEngine(unittest.TestCase):
             composition_context_max_beats=4,
             composition_context_max_chars=512,
         )
-        engine_abc = PianoDecisionEngine(
+        engine_abc = BrassDecisionEngine(
             client=FakeDecisionClient(lambda *_: {}),
             config=cfg_abc,
         )
@@ -1749,7 +1749,7 @@ class TestDecisionEngine(unittest.TestCase):
         cfg_det = self._fast_config()
         cfg_det.sampling_temperature = 0.0
         cfg_det.sampling_top_p = 0.90
-        engine_det = PianoDecisionEngine(client=FakeDecisionClient(lambda *_: {}), config=cfg_det)
+        engine_det = BrassDecisionEngine(client=FakeDecisionClient(lambda *_: {}), config=cfg_det)
         self.assertEqual(
             {engine_det._select_choice(make_answers(), "pitch", valid_pitches) for _ in range(40)},
             {"C4"},
@@ -1758,7 +1758,7 @@ class TestDecisionEngine(unittest.TestCase):
         cfg_sample = self._fast_config()
         cfg_sample.sampling_temperature = 1.0
         cfg_sample.sampling_top_p = 0.90
-        engine_sample = PianoDecisionEngine(client=FakeDecisionClient(lambda *_: {}), config=cfg_sample)
+        engine_sample = BrassDecisionEngine(client=FakeDecisionClient(lambda *_: {}), config=cfg_sample)
         engine_sample._rng.seed(42)
         sampled_picks = [
             engine_sample._select_choice(make_answers(), "pitch", valid_pitches)
@@ -1785,7 +1785,7 @@ class TestDecisionEngine(unittest.TestCase):
                         observed_by_stage.append(("Setup", dict(state)))
                     return setup_ans
                 if "v1_has_onsets" in keys or "v1_beat_skeleton" in keys:
-                    if threading.current_thread().name.startswith("piano-decider"):
+                    if threading.current_thread().name.startswith("brass-decider"):
                         with lock:
                             spec_states.append(dict(state))
                     else:
@@ -1818,7 +1818,7 @@ class TestDecisionEngine(unittest.TestCase):
         # Default AppConfig uses DEFAULT_COMPOSITION_PRINCIPLES
         cfg_default = self._fast_config()
         cfg_default.speculative_prefetch = True
-        eng_default = PianoDecisionEngine(
+        eng_default = BrassDecisionEngine(
             client=FakeDecisionClient(make_resolver(DEFAULT_COMPOSITION_PRINCIPLES)),
             config=cfg_default,
         )
@@ -1852,7 +1852,7 @@ class TestDecisionEngine(unittest.TestCase):
             speculative_prefetch=True,
             composition_principles=custom_principles,
         )
-        eng_custom = PianoDecisionEngine(
+        eng_custom = BrassDecisionEngine(
             client=FakeDecisionClient(make_resolver(custom_principles)),
             config=cfg_custom,
         )
@@ -1869,7 +1869,7 @@ class TestDecisionEngine(unittest.TestCase):
             queue_maxsize = 16
             composition_principles = "   \n\t  "
 
-        eng_blank = PianoDecisionEngine(
+        eng_blank = BrassDecisionEngine(
             client=FakeDecisionClient(lambda *_: {}),
             config=BlankPrinciplesConfig(),  # type: ignore[arg-type]
         )
@@ -1894,7 +1894,7 @@ class TestDecisionEngine(unittest.TestCase):
 
             if "v1_has_onsets" in keys or "v1_beat_skeleton" in keys:
                 with lock:
-                    if threading.current_thread().name.startswith("piano-decider"):
+                    if threading.current_thread().name.startswith("brass-decider"):
                         if measure == 2:
                             spec_m2_state.update(state)
                     else:
@@ -1932,7 +1932,7 @@ class TestDecisionEngine(unittest.TestCase):
             speculative_prefetch=True,
             instrument="trumpet",
         )
-        engine = PianoDecisionEngine(client=FakeDecisionClient(resolver), config=cfg)
+        engine = BrassDecisionEngine(client=FakeDecisionClient(resolver), config=cfg)
         engine._sleep_until = lambda _end: None  # type: ignore[method-assign]
         final_snap = engine.run_sync()
         self.assertEqual(final_snap.status, "done")
@@ -1970,7 +1970,7 @@ class TestDecisionEngine(unittest.TestCase):
 
     def test_two_stage_bar_rhythm_skeleton_active_masks_first_sound_guard_and_partial_beats(self) -> None:
         # 1. Active beat skeleton criteria: 2^N - 1 non-empty subsets, ascending, no rest
-        skel_4 = PianoDecisionEngine._build_active_beat_skeleton_criteria([1, 2, 3, 4])
+        skel_4 = BrassDecisionEngine._build_active_beat_skeleton_criteria([1, 2, 3, 4])
         self.assertEqual(len(skel_4), 15)
         self.assertNotIn("", skel_4)
         self.assertEqual(skel_4["1"], "Beat 1 only")
@@ -1988,12 +1988,12 @@ class TestDecisionEngine(unittest.TestCase):
 
         # 2. _valid_active_masks_for_beat: 15 active masks for full beat, restricted for partial beat, NEVER "...."
         full_slot_by_bs = {(1, s): s for s in range(4)}
-        full_masks = PianoDecisionEngine._valid_active_masks_for_beat(1, full_slot_by_bs)
+        full_masks = BrassDecisionEngine._valid_active_masks_for_beat(1, full_slot_by_bs)
         self.assertEqual(set(full_masks.keys()), set(_ACTIVE_16TH_MASKS))
         self.assertNotIn("....", full_masks)
 
         partial_slot_by_bs = {(1, 0): 0, (1, 1): 1}  # only first 2 sixteenths available
-        partial_masks = PianoDecisionEngine._valid_active_masks_for_beat(1, partial_slot_by_bs)
+        partial_masks = BrassDecisionEngine._valid_active_masks_for_beat(1, partial_slot_by_bs)
         self.assertNotIn("....", partial_masks)
         self.assertNotIn("..x.", partial_masks)
         self.assertNotIn("...x", partial_masks)
@@ -2005,14 +2005,14 @@ class TestDecisionEngine(unittest.TestCase):
         # 3. _select_noul_bool deterministic vs temperature > 0 Bernoulli draw
         cfg_det = self._fast_config()
         cfg_det.sampling_temperature = 0.0
-        eng_det = PianoDecisionEngine(client=FakeDecisionClient(lambda *_: {}), config=cfg_det)
+        eng_det = BrassDecisionEngine(client=FakeDecisionClient(lambda *_: {}), config=cfg_det)
         self.assertEqual(eng_det._select_noul_bool(_noul("k", 0.50)), (True, 0.50))
         self.assertEqual(eng_det._select_noul_bool(_noul("k", 0.49)), (False, 0.49))
         self.assertEqual(eng_det._select_noul_bool(None), (False, 0.0))
 
         cfg_stoch = self._fast_config()
         cfg_stoch.sampling_temperature = 1.0
-        eng_stoch = PianoDecisionEngine(client=FakeDecisionClient(lambda *_: {}), config=cfg_stoch)
+        eng_stoch = BrassDecisionEngine(client=FakeDecisionClient(lambda *_: {}), config=cfg_stoch)
         eng_stoch._rng.seed(7)
         draws = [eng_stoch._select_noul_bool(_noul("k", 0.65))[0] for _ in range(100)]
         self.assertIn(True, draws)
@@ -2061,7 +2061,7 @@ class TestDecisionEngine(unittest.TestCase):
         cfg_guard = self._fast_config()
         cfg_guard.instrument = "trumpet"
         cfg_guard.speculative_prefetch = False
-        eng_guard = PianoDecisionEngine(
+        eng_guard = BrassDecisionEngine(
             client=FakeDecisionClient(guard_resolver), config=cfg_guard
         )
         eng_guard._sleep_until = lambda _end: None  # type: ignore[method-assign]
@@ -2118,7 +2118,7 @@ class TestDecisionEngine(unittest.TestCase):
             cfg = self._fast_config()
             cfg.instrument = inst_id
             cfg.speculative_prefetch = False
-            engine = PianoDecisionEngine(client=FakeDecisionClient(resolver), config=cfg)
+            engine = BrassDecisionEngine(client=FakeDecisionClient(resolver), config=cfg)
             engine._sleep_until = lambda _end: None  # type: ignore[method-assign]
             snap = engine.run_sync()
 
@@ -2132,7 +2132,7 @@ class TestDecisionEngine(unittest.TestCase):
                 self.assertEqual(snap.v1_clef, expected_clef)
 
     def test_brass_instrument_registry_and_engine_set_instrument(self) -> None:
-        from piano_demo.models import (
+        from brass_demo.models import (
             BRASS_INSTRUMENTS,
             BRASS_INSTRUMENT_LIST,
             BrassInstrumentId,
@@ -2161,8 +2161,8 @@ class TestDecisionEngine(unittest.TestCase):
         self.assertEqual((trumpet.midi_min, trumpet.midi_max), (52, 84))
 
         # Audio synth and engine set_instrument integration
-        if PianoAudioSynth is not None:
-            audio = PianoAudioSynth(enabled=False)
+        if BrassAudioSynth is not None:
+            audio = BrassAudioSynth(enabled=False)
             self.assertEqual(audio.instrument, "tuba")
         else:
             class _StubAudio:
@@ -2171,9 +2171,9 @@ class TestDecisionEngine(unittest.TestCase):
                 def set_instrument(self, inst: str) -> None:
                     self.instrument = inst
             audio = _StubAudio()  # type: ignore[assignment]
-        emitted: list[PianoStateSnapshot] = []
+        emitted: list[BrassStateSnapshot] = []
         cfg = self._fast_config()
-        engine = PianoDecisionEngine(
+        engine = BrassDecisionEngine(
             client=FakeDecisionClient(lambda *_: {}),
             audio=audio,
             config=cfg,
@@ -2240,7 +2240,7 @@ class TestBrassDomainFixes(unittest.TestCase):
 
         cfg = TestDecisionEngine._fast_config(None)
         cfg.speculative_prefetch = False
-        engine = PianoDecisionEngine(client=FakeDecisionClient(resolver), config=cfg)
+        engine = BrassDecisionEngine(client=FakeDecisionClient(resolver), config=cfg)
         engine._sleep_until = lambda _end: None  # type: ignore[method-assign]
         snap = engine.run_sync()
         self.assertEqual(snap.status, "done")
@@ -2265,7 +2265,7 @@ class TestBrassDomainFixes(unittest.TestCase):
                 return setup_ans
             keys = {q.key for q in questions}
             if "v1_has_onsets" in keys or "v1_beat_skeleton" in keys:
-                if threading.current_thread().name.startswith("piano-decider"):
+                if threading.current_thread().name.startswith("brass-decider"):
                     projected_states_seen.append(dict(state))
                 return TestDecisionEngine._answer_v1_rhythm_and_pedals(
                     questions, v1_masks={1: "x.....", 2: "x....."}
@@ -2290,7 +2290,7 @@ class TestBrassDomainFixes(unittest.TestCase):
         cfg = TestDecisionEngine._fast_config(None)
         cfg.instrument = "trumpet"
         cfg.speculative_prefetch = True
-        engine = PianoDecisionEngine(client=FakeDecisionClient(resolver), config=cfg)
+        engine = BrassDecisionEngine(client=FakeDecisionClient(resolver), config=cfg)
         engine._sleep_until = lambda _end: None  # type: ignore[method-assign]
         snap = engine.run_sync()
         self.assertEqual(snap.status, "done")
@@ -2308,7 +2308,7 @@ class TestBrassDomainFixes(unittest.TestCase):
         self.assertIn("air_remaining", projected_states_seen[0])
 
     def test_clef_restrictions_and_flat_key_spelling(self) -> None:
-        from piano_demo.models import midi_to_note_name
+        from brass_demo.models import midi_to_note_name
 
         self.assertEqual(midi_to_note_name(58, key_signature="Bb major"), "Bb3")
         self.assertEqual(midi_to_note_name(63, key_signature="Eb major"), "Eb4")
@@ -2347,7 +2347,7 @@ class TestBrassDomainFixes(unittest.TestCase):
             cfg = TestDecisionEngine._fast_config(None)
             cfg.instrument = inst_id
             cfg.speculative_prefetch = False
-            engine = PianoDecisionEngine(client=FakeDecisionClient(resolver), config=cfg)
+            engine = BrassDecisionEngine(client=FakeDecisionClient(resolver), config=cfg)
             engine._sleep_until = lambda _end: None  # type: ignore[method-assign]
             snap = engine.run_sync()
             self.assertEqual(snap.status, "done")
@@ -2404,7 +2404,7 @@ class TestBrassDomainFixes(unittest.TestCase):
             cfg = TestDecisionEngine._fast_config(None)
             cfg.instrument = inst_id
             cfg.speculative_prefetch = False
-            engine = PianoDecisionEngine(client=FakeDecisionClient(resolver), config=cfg)
+            engine = BrassDecisionEngine(client=FakeDecisionClient(resolver), config=cfg)
             engine._sleep_until = lambda _end: None  # type: ignore[method-assign]
             snap = engine.run_sync()
             self.assertEqual(snap.status, "done")
@@ -2429,7 +2429,7 @@ class TestBrassDomainFixes(unittest.TestCase):
             }
 
         cfg = TestDecisionEngine._fast_config(None)
-        engine = PianoDecisionEngine(client=FakeDecisionClient(resolver), config=cfg)
+        engine = BrassDecisionEngine(client=FakeDecisionClient(resolver), config=cfg)
 
         # All-local batch: 1-option choice must not call the client at all
         only_one = DecisionQuestion(
@@ -2459,7 +2459,7 @@ class TestBrassDomainFixes(unittest.TestCase):
 
     def test_no_silent_bar_or_sparse_skeleton_when_air_healthy(self) -> None:
         """Active bars must not offer full silent bars or 1-beat sparse skeletons unless air is low."""
-        qs_healthy = PianoDecisionEngine._build_v1_rhythm_stage1_questions(
+        qs_healthy = BrassDecisionEngine._build_v1_rhythm_stage1_questions(
             1, [1, 2, 3, 4], air_remaining=1.0
         )
         self.assertEqual([q.key for q in qs_healthy], ["v1_beat_skeleton"])
@@ -2470,13 +2470,13 @@ class TestBrassDomainFixes(unittest.TestCase):
         self.assertNotIn("4", skel_keys)
         self.assertEqual(skel_keys[0], "1,2,3,4")
 
-        qs_catch = PianoDecisionEngine._build_v1_rhythm_stage1_questions(
+        qs_catch = BrassDecisionEngine._build_v1_rhythm_stage1_questions(
             4, [1, 2, 3, 4], air_remaining=0.25
         )
         self.assertEqual([q.key for q in qs_catch], ["v1_beat_skeleton"])
         self.assertIn("1", qs_catch[0].criteria)
 
-        qs_empty = PianoDecisionEngine._build_v1_rhythm_stage1_questions(
+        qs_empty = BrassDecisionEngine._build_v1_rhythm_stage1_questions(
             5, [1, 2, 3, 4], air_remaining=0.10
         )
         self.assertEqual([q.key for q in qs_empty], ["v1_has_onsets", "v1_beat_skeleton"])
@@ -2513,7 +2513,7 @@ class TestBrassDomainFixes(unittest.TestCase):
         cfg = TestDecisionEngine._fast_config(None)
         cfg.instrument = "euphonium"
         cfg.speculative_prefetch = False
-        engine = PianoDecisionEngine(client=FakeDecisionClient(resolver), config=cfg)
+        engine = BrassDecisionEngine(client=FakeDecisionClient(resolver), config=cfg)
         engine._sleep_until = lambda _end: None  # type: ignore[method-assign]
         snap = engine.run_sync()
         self.assertEqual(snap.status, "done")
@@ -2521,7 +2521,7 @@ class TestBrassDomainFixes(unittest.TestCase):
         self.assertNotIn("sixteenth", dur_criteria_seen["v1_t0_duration"])
         self.assertEqual(dur_criteria_seen["v1_t0_duration"][0], "quarter")
 
-        from piano_demo.decision_tree import _BREATH_CATCH_THRESHOLD, _compute_air_burn_per_tick
+        from brass_demo.decision_tree import _BREATH_CATCH_THRESHOLD, _compute_air_burn_per_tick
 
         expected_bars = {
             "tuba": (2, 4, 48),

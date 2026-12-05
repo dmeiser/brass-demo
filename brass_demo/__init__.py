@@ -1,12 +1,12 @@
-"""Piano Demo package."""
+"""Brass Demo package."""
 
-from piano_demo.config import (
+from brass_demo.config import (
     AppConfig,
     bootstrap_config_from_opencode,
     load_config,
     normalize_model_name,
 )
-from piano_demo.decision_client import (
+from brass_demo.decision_client import (
     DecisionAnswer,
     DecisionModelError,
     DecisionQuestion,

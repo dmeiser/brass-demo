@@ -1,4 +1,4 @@
-"""Configuration loading and OpenCode auth bootstrapping for piano_demo."""
+"""Configuration loading and OpenCode auth bootstrapping for brass_demo."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from piano_demo.models import DEFAULT_INSTRUMENT_ID, normalize_instrument_id
+from brass_demo.models import DEFAULT_INSTRUMENT_ID, normalize_instrument_id
 
 DEFAULT_PROVIDER = "opencode"
 DEFAULT_MODEL = "opencode/jev-1.13-free"

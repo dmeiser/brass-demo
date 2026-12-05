@@ -11,8 +11,8 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk
 
-from piano_demo.models import PianoStateSnapshot, ScrollNote
-from piano_demo.piano_canvas import (
+from brass_demo.models import BrassStateSnapshot, ScrollNote
+from brass_demo.brass_canvas import (
     BG_COLOR,
     CHASSIS_BORDER,
     CHASSIS_COLOR,
@@ -213,7 +213,7 @@ def _draw_scroll_header(
     ctx: cairo.Context,
     width: float,
     header_h: float,
-    snapshot: PianoStateSnapshot,
+    snapshot: BrassStateSnapshot,
 ) -> None:
     """Render the ~28px top bar: badge + live ABC snippet, 16TH pips, and solo status pill."""
     ctx.set_source_rgb(*HEADER_BG)
@@ -396,14 +396,14 @@ def render_composition_scroll(
     ctx: cairo.Context,
     width: float,
     height: float,
-    snapshot: Optional[PianoStateSnapshot] = None,
+    snapshot: Optional[BrassStateSnapshot] = None,
 ) -> None:
     """Render the live single-lane horizontal monophonic brass composition scroll widget."""
     if width <= 0 or height <= 0:
         return
 
     if snapshot is None:
-        snapshot = PianoStateSnapshot(status="idle")
+        snapshot = BrassStateSnapshot(status="idle")
 
     # Background
     ctx.set_source_rgb(*BG_COLOR)
@@ -455,7 +455,7 @@ def render_composition_scroll(
     instrument_id = getattr(snapshot, "instrument", DEFAULT_BRASS_INSTRUMENT_ID)
     inst_spec = get_brass_instrument_spec(instrument_id)
     mid_midi = (inst_spec.midi_min + inst_spec.midi_max) // 2
-    from piano_demo.models import midi_to_note_name
+    from brass_demo.models import midi_to_note_name
 
     mid_note = midi_to_note_name(mid_midi)
     octave_guides = [
@@ -629,7 +629,7 @@ def render_composition_scroll(
 
 
 def render_composition_scroll_to_surface(
-    snapshot: Optional[PianoStateSnapshot],
+    snapshot: Optional[BrassStateSnapshot],
     width: int = 1280,
     height: int = 160,
 ) -> cairo.ImageSurface:
@@ -644,9 +644,9 @@ def render_composition_scroll_to_surface(
 class CompositionScrollCanvas(Gtk.DrawingArea):
     """GTK4 DrawingArea displaying the live scrolling monophonic brass composition timeline."""
 
-    def __init__(self, snapshot: Optional[PianoStateSnapshot] = None) -> None:
+    def __init__(self, snapshot: Optional[BrassStateSnapshot] = None) -> None:
         super().__init__()
-        self._snapshot: PianoStateSnapshot = snapshot or PianoStateSnapshot(status="idle")
+        self._snapshot: BrassStateSnapshot = snapshot or BrassStateSnapshot(status="idle")
         self.set_hexpand(True)
         self.set_vexpand(False)
         self.set_content_height(155)
@@ -654,10 +654,10 @@ class CompositionScrollCanvas(Gtk.DrawingArea):
         self.set_draw_func(self._on_draw)
 
     @property
-    def snapshot(self) -> PianoStateSnapshot:
+    def snapshot(self) -> BrassStateSnapshot:
         return self._snapshot
 
-    def update_snapshot(self, snapshot: PianoStateSnapshot) -> None:
+    def update_snapshot(self, snapshot: BrassStateSnapshot) -> None:
         """Store the latest snapshot and schedule a redraw."""
         self._snapshot = snapshot
         self.queue_draw()

@@ -12,14 +12,14 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk
 
-from piano_demo.models import (
+from brass_demo.models import (
     ActiveNote,
-    PianoStateSnapshot,
+    BrassStateSnapshot,
     midi_to_note_name,
 )
 
 try:
-    from piano_demo.models import (
+    from brass_demo.models import (
         BRASS_INSTRUMENT_LIST as _MODELS_BRASS_LIST,
         DEFAULT_INSTRUMENT_ID as _MODELS_DEFAULT_INSTRUMENT_ID,
         get_instrument_spec as _models_get_instrument_spec,
@@ -380,7 +380,7 @@ def _draw_left_text(
     return ext.width
 
 
-def _collect_active_notes(snapshot: PianoStateSnapshot) -> Dict[int, ActiveNote]:
+def _collect_active_notes(snapshot: BrassStateSnapshot) -> Dict[int, ActiveNote]:
     """Map MIDI pitch to the active monophonic note."""
     active: Dict[int, ActiveNote] = {}
     for note in snapshot.active_notes:
@@ -395,7 +395,7 @@ def _draw_solo_status_pill(
     min_left_x: float,
     cy: float,
     pill_h: float,
-    snapshot: PianoStateSnapshot,
+    snapshot: BrassStateSnapshot,
     active_note: Optional[ActiveNote],
 ) -> float:
     """Draw a compact monophonic solo status pill right-aligned at `right_x`."""
@@ -459,7 +459,7 @@ def _draw_subdivision_grid_pill(
     right_edge: float,
     cy: float,
     pill_h: float,
-    snapshot: PianoStateSnapshot,
+    snapshot: BrassStateSnapshot,
 ) -> None:
     """Draw a compact 16th-note (1 e & a) subdivision indicator centered in available HUD space."""
     avail_w = right_edge - left_edge
@@ -575,7 +575,7 @@ def _draw_top_hud(
     ctx: cairo.Context,
     width: float,
     header_h: float,
-    snapshot: PianoStateSnapshot,
+    snapshot: BrassStateSnapshot,
 ) -> None:
     """Render brass instrument range badge, voice color legend, 16th-note grid, and voice pills."""
     cy = header_h * 0.52
@@ -1231,7 +1231,7 @@ def _draw_telemetry_panel(
     y: float,
     w: float,
     h: float,
-    snapshot: PianoStateSnapshot,
+    snapshot: BrassStateSnapshot,
     inst_spec: Any,
     active_notes: List[ActiveNote],
 ) -> None:
@@ -1407,18 +1407,18 @@ def _draw_telemetry_panel(
         ctx.restore()
 
 
-def render_piano(
+def render_brass(
     ctx: cairo.Context,
     width: float,
     height: float,
-    snapshot: Optional[PianoStateSnapshot] = None,
+    snapshot: Optional[BrassStateSnapshot] = None,
 ) -> None:
     """Render the selected brass instrument (Tuba, Euphonium, or Trumpet) + live valves & pitch."""
     if width <= 0 or height <= 0:
         return
 
     if snapshot is None:
-        snapshot = PianoStateSnapshot(status="idle")
+        snapshot = BrassStateSnapshot(status="idle")
 
     ctx.set_source_rgb(*BG_COLOR)
     ctx.rectangle(0.0, 0.0, width, height)
@@ -1502,25 +1502,25 @@ def render_piano(
             _draw_tuba_graphic(ctx, stage_x + 6.0, stage_y + 6.0, stage_w - 12.0, stage_h - 12.0, valve_colors, glow_rgb)
 
 
-def render_piano_to_surface(
-    snapshot: Optional[PianoStateSnapshot],
+def render_brass_to_surface(
+    snapshot: Optional[BrassStateSnapshot],
     width: int = 1280,
     height: int = 280,
 ) -> cairo.ImageSurface:
     """Render a brass instrument snapshot onto an offscreen Cairo ARGB32 surface."""
     surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, width, height)
     ctx = cairo.Context(surface)
-    render_piano(ctx, float(width), float(height), snapshot)
+    render_brass(ctx, float(width), float(height), snapshot)
     surface.flush()
     return surface
 
 
-class PianoCanvas(Gtk.DrawingArea):
+class BrassCanvas(Gtk.DrawingArea):
     """GTK4 DrawingArea displaying the live brass instrument, valves, and active voices."""
 
-    def __init__(self, snapshot: Optional[PianoStateSnapshot] = None) -> None:
+    def __init__(self, snapshot: Optional[BrassStateSnapshot] = None) -> None:
         super().__init__()
-        self._snapshot: PianoStateSnapshot = snapshot or PianoStateSnapshot(status="idle")
+        self._snapshot: BrassStateSnapshot = snapshot or BrassStateSnapshot(status="idle")
         self.set_hexpand(True)
         self.set_vexpand(False)
         self.set_content_height(225)
@@ -1528,10 +1528,10 @@ class PianoCanvas(Gtk.DrawingArea):
         self.set_draw_func(self._on_draw)
 
     @property
-    def snapshot(self) -> PianoStateSnapshot:
+    def snapshot(self) -> BrassStateSnapshot:
         return self._snapshot
 
-    def update_snapshot(self, snapshot: PianoStateSnapshot) -> None:
+    def update_snapshot(self, snapshot: BrassStateSnapshot) -> None:
         """Store the latest snapshot and schedule a redraw."""
         self._snapshot = snapshot
         self.queue_draw()
@@ -1543,4 +1543,4 @@ class PianoCanvas(Gtk.DrawingArea):
         width: int,
         height: int,
     ) -> None:
-        render_piano(ctx, float(width), float(height), self._snapshot)
+        render_brass(ctx, float(width), float(height), self._snapshot)

@@ -1,4 +1,4 @@
-"""Core data models, brass instrument specs, and pitch utilities for piano_demo."""
+"""Core data models, brass instrument specs, and pitch utilities for brass_demo."""
 
 from __future__ import annotations
 
@@ -352,7 +352,7 @@ class DecisionTraceEntry:
 
 
 @dataclass
-class PianoStateSnapshot:
+class BrassStateSnapshot:
     """Complete immutable-by-convention UI/observer snapshot of brass performance state."""
 
     status: str = "idle"

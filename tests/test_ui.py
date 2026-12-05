@@ -22,7 +22,7 @@ from gi.repository import Gdk, Gio, GLib, Gtk
 
 import main as main_mod
 from main import build_sample_preview_snapshot, render_preview_png
-from piano_demo.composition_scroll import (
+from brass_demo.composition_scroll import (
     CompositionScrollCanvas,
     _extract_recent_abc_snippet,
     _ticks_per_bar_and_beat,
@@ -31,25 +31,25 @@ from piano_demo.composition_scroll import (
     render_composition_scroll,
     render_composition_scroll_to_surface,
 )
-from piano_demo.config import AppConfig
-from piano_demo.models import (
+from brass_demo.config import AppConfig
+from brass_demo.models import (
     ActiveNote,
     DecisionTraceEntry,
-    PianoStateSnapshot,
+    BrassStateSnapshot,
     ScrollNote,
 )
-import piano_demo.piano_canvas as piano_canvas_mod
-from piano_demo.piano_canvas import (
-    PianoCanvas,
+import brass_demo.brass_canvas as brass_canvas_mod
+from brass_demo.brass_canvas import (
+    BrassCanvas,
     format_brass_pitch_label,
     format_style_label,
-    render_piano,
-    render_piano_to_surface,
+    render_brass,
+    render_brass_to_surface,
 )
-from piano_demo.ui import (
+from brass_demo.ui import (
     FLOWCHART_STAGES,
-    PianoDemoWindow,
-    PianoUIController,
+    BrassDemoWindow,
+    BrassUIController,
     compute_button_states,
     format_clefs_text,
     format_position_text,
@@ -112,7 +112,7 @@ class _MockAudio:
 
 class TestCompositionScrollRendering(unittest.TestCase):
     def test_idle_and_populated_scroll_render_distinct_valid_pngs(self) -> None:
-        idle_snap = PianoStateSnapshot(status="idle")
+        idle_snap = BrassStateSnapshot(status="idle")
         active_snap = build_sample_preview_snapshot()
 
         idle_surf = render_composition_scroll_to_surface(idle_snap, width=1280, height=160)
@@ -180,7 +180,7 @@ class TestCompositionScrollRendering(unittest.TestCase):
 
     def test_scroll_renders_past_active_and_future_notes_across_meters(self) -> None:
         for meter in ("4/4", "3/4", "6/8", "2/4"):
-            snap = PianoStateSnapshot(
+            snap = BrassStateSnapshot(
                 status="playing",
                 time_signature=meter,
                 playhead_tick=10,
@@ -198,7 +198,7 @@ class TestCompositionScrollRendering(unittest.TestCase):
             self.assertGreater(len(set(bytes(surf.get_data()))), 10)
 
     def test_scroll_renders_32nd_notes_and_triplets_distinctly(self) -> None:
-        snap_32nd = PianoStateSnapshot(
+        snap_32nd = BrassStateSnapshot(
             status="playing",
             time_signature="4/4",
             playhead_tick=4,
@@ -209,7 +209,7 @@ class TestCompositionScrollRendering(unittest.TestCase):
                 ScrollNote(start_tick=4.0, duration_ticks=2.0 / 3.0, midi=67, note_name="G4", voice="V1", measure=1),
             ],
         )
-        snap_quarter = PianoStateSnapshot(
+        snap_quarter = BrassStateSnapshot(
             status="playing",
             time_signature="4/4",
             playhead_tick=4,
@@ -224,10 +224,10 @@ class TestCompositionScrollRendering(unittest.TestCase):
         self.assertNotEqual(bytes_32nd, bytes_quarter)
 
 
-class TestPianoCanvasRendering(unittest.TestCase):
+class TestBrassCanvasRendering(unittest.TestCase):
     def test_idle_and_active_surfaces_export_valid_distinct_pngs(self) -> None:
-        idle_snap = PianoStateSnapshot(status="idle")
-        active_snap = PianoStateSnapshot(
+        idle_snap = BrassStateSnapshot(status="idle")
+        active_snap = BrassStateSnapshot(
             status="playing",
             key_signature="G major",
             time_signature="4/4",
@@ -249,8 +249,8 @@ class TestPianoCanvasRendering(unittest.TestCase):
             current_stage="Playback",
         )
 
-        idle_surf = render_piano_to_surface(idle_snap, width=1280, height=280)
-        active_surf = render_piano_to_surface(active_snap, width=1280, height=280)
+        idle_surf = render_brass_to_surface(idle_snap, width=1280, height=280)
+        active_surf = render_brass_to_surface(active_snap, width=1280, height=280)
 
         idle_bytes = bytes(idle_surf.get_data())
         active_bytes = bytes(active_surf.get_data())
@@ -271,15 +271,15 @@ class TestPianoCanvasRendering(unittest.TestCase):
                 self.assertTrue(raw.startswith(b"\x89PNG\r\n\x1a\n"))
                 self.assertGreater(len(raw), 5000)
 
-    def test_render_piano_handles_none_and_zero_dimensions(self) -> None:
+    def test_render_brass_handles_none_and_zero_dimensions(self) -> None:
         surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 640, 180)
         ctx = cairo.Context(surf)
-        render_piano(ctx, 0.0, 0.0, None)
-        render_piano(ctx, 640.0, 180.0, None)
+        render_brass(ctx, 0.0, 0.0, None)
+        render_brass(ctx, 640.0, 180.0, None)
         surf.flush()
         self.assertGreater(len(set(bytes(surf.get_data()))), 5)
 
-    def test_main_render_preview_png_combines_scroll_and_piano(self) -> None:
+    def test_main_render_preview_png_combines_scroll_and_brass(self) -> None:
         snap = build_sample_preview_snapshot()
         self.assertEqual(snap.status, "playing")
         self.assertEqual(snap.beat, 1.5)
@@ -323,7 +323,7 @@ class TestPianoCanvasRendering(unittest.TestCase):
         self.assertEqual(format_style_label("idle", compact=True), "Idle")
 
         snap_a = build_sample_preview_snapshot()
-        snap_b = PianoStateSnapshot(
+        snap_b = BrassStateSnapshot(
             status="playing",
             active_notes=[
                 ActiveNote(
@@ -340,9 +340,9 @@ class TestPianoCanvasRendering(unittest.TestCase):
             v1_style="single_note",
         )
 
-        surf_a = render_piano_to_surface(snap_a, width=1280, height=280)
-        surf_b = render_piano_to_surface(snap_b, width=1280, height=280)
-        surf_narrow = render_piano_to_surface(snap_a, width=800, height=225)
+        surf_a = render_brass_to_surface(snap_a, width=1280, height=280)
+        surf_b = render_brass_to_surface(snap_b, width=1280, height=280)
+        surf_narrow = render_brass_to_surface(snap_a, width=800, height=225)
 
         self.assertNotEqual(bytes(surf_a.get_data()), bytes(surf_b.get_data()))
         self.assertGreater(len(set(bytes(surf_narrow.get_data()))), 10)
@@ -357,12 +357,12 @@ class TestPianoCanvasRendering(unittest.TestCase):
         snap_2.subdivision_label = "1&"
 
         for width in (1100, 1280, 1400):
-            surf_0 = render_piano_to_surface(snap_0, width=width, height=280)
-            surf_2 = render_piano_to_surface(snap_2, width=width, height=280)
+            surf_0 = render_brass_to_surface(snap_0, width=width, height=280)
+            surf_2 = render_brass_to_surface(snap_2, width=width, height=280)
             self.assertNotEqual(
                 bytes(surf_0.get_data()),
                 bytes(surf_2.get_data()),
-                f"Piano HUD subdivision pip 0 vs 2 must differ visually at width={width}",
+                f"Brass HUD subdivision pip 0 vs 2 must differ visually at width={width}",
             )
 
             scroll_0 = render_composition_scroll_to_surface(snap_0, width=width, height=160)
@@ -384,16 +384,16 @@ class TestPianoCanvasRendering(unittest.TestCase):
             mock.patch.dict(main_mod.os.environ, {}, clear=False),
             mock.patch.object(main_mod.os, "execve") as mock_execve,
         ):
-            main_mod.os.environ.pop("PIANO_DEMO_REEXEC", None)
+            main_mod.os.environ.pop("BRASS_DEMO_REEXEC", None)
             main_mod._maybe_reexec_system_python()
             mock_execve.assert_called_once()
             exec_path, exec_argv, exec_env = mock_execve.call_args[0]
             self.assertEqual(exec_path, "/usr/bin/python3")
             self.assertEqual(exec_argv[0], "/usr/bin/python3")
-            self.assertEqual(exec_env["PIANO_DEMO_REEXEC"], "1")
+            self.assertEqual(exec_env["BRASS_DEMO_REEXEC"], "1")
 
 
-class TestPianoUIController(unittest.TestCase):
+class TestBrassUIController(unittest.TestCase):
     def _make_config(self) -> AppConfig:
         return AppConfig(
             provider="opencode",
@@ -445,7 +445,7 @@ class TestPianoUIController(unittest.TestCase):
             ),
             "Stage: Playing · Solo: Note · Fit: 91% · Tension: 2b · Retries: 1",
         )
-        snap_with_tension = PianoStateSnapshot(
+        snap_with_tension = BrassStateSnapshot(
             status="playing",
             current_stage="Super-Positioning",
             v1_style="single_note",
@@ -492,11 +492,11 @@ class TestPianoUIController(unittest.TestCase):
     def test_start_stop_state_transitions_and_callbacks(self) -> None:
         engine = _MockEngine()
         audio = _MockAudio()
-        snapshots: list[PianoStateSnapshot] = []
+        snapshots: list[BrassStateSnapshot] = []
         decisions: list[DecisionTraceEntry] = []
         controls: list[tuple[bool, bool]] = []
 
-        controller = PianoUIController(
+        controller = BrassUIController(
             engine=engine,
             config=self._make_config(),
             audio=audio,
@@ -515,7 +515,7 @@ class TestPianoUIController(unittest.TestCase):
         self.assertTrue(controller.stop_enabled)
 
         controller.on_engine_state(
-            PianoStateSnapshot(
+            BrassStateSnapshot(
                 status="thinking",
                 current_stage="V1 Rhythm & Pedals",
                 measure=1,
@@ -527,7 +527,7 @@ class TestPianoUIController(unittest.TestCase):
         self.assertEqual(controller.active_stage_key, "v1_rhythm")
 
         controller.on_engine_state(
-            PianoStateSnapshot(
+            BrassStateSnapshot(
                 status="buffering",
                 current_stage="Buffering",
                 v1_clef="Treble",
@@ -561,12 +561,12 @@ class TestPianoUIController(unittest.TestCase):
         self.assertFalse(controller.stop_enabled)
         self.assertEqual(controller.snapshot.status, "idle")
 
-        controller.on_engine_state(PianoStateSnapshot(status="done", current_stage="Ending"))
+        controller.on_engine_state(BrassStateSnapshot(status="done", current_stage="Ending"))
         self.assertTrue(controller.start_enabled)
         self.assertFalse(controller.stop_enabled)
 
         controller.on_engine_state(
-            PianoStateSnapshot(status="error", error_message="API failure")
+            BrassStateSnapshot(status="error", error_message="API failure")
         )
         self.assertTrue(controller.start_enabled)
         self.assertFalse(controller.stop_enabled)
@@ -585,10 +585,10 @@ class TestPianoUIController(unittest.TestCase):
         engine = _MockEngine()
         audio = _MockAudio()
         queued: list[tuple] = []
-        snapshots: list[PianoStateSnapshot] = []
+        snapshots: list[BrassStateSnapshot] = []
         decisions: list[DecisionTraceEntry] = []
 
-        controller = PianoUIController(
+        controller = BrassUIController(
             engine=engine,
             config=self._make_config(),
             audio=audio,
@@ -602,7 +602,7 @@ class TestPianoUIController(unittest.TestCase):
         gen_play = controller.session_gen
         self.assertEqual(gen_play, 1)
 
-        stale_snap = PianoStateSnapshot(
+        stale_snap = BrassStateSnapshot(
             status="playing",
             measure=4,
             beat=2.0,
@@ -685,14 +685,14 @@ class TestPianoUIController(unittest.TestCase):
         audio = _FlakyAudio()
         reentrant_seen: list[str] = []
 
-        controller: PianoUIController
+        controller: BrassUIController
 
-        def _on_snap(snap: PianoStateSnapshot) -> None:
+        def _on_snap(snap: BrassStateSnapshot) -> None:
             reentrant_seen.append(snap.status)
             if snap.status == "stopping":
                 controller.stop_clicked()
 
-        controller = PianoUIController(
+        controller = BrassUIController(
             engine=engine,
             config=self._make_config(),
             audio=audio,
@@ -720,11 +720,11 @@ class TestPianoUIController(unittest.TestCase):
         received: list[str] = []
         done_evt = threading.Event()
 
-        def _on_snap(snap: PianoStateSnapshot) -> None:
+        def _on_snap(snap: BrassStateSnapshot) -> None:
             received.append(snap.status)
             done_evt.set()
 
-        controller = PianoUIController(
+        controller = BrassUIController(
             engine=engine,
             config=self._make_config(),
             on_snapshot_ui=_on_snap,
@@ -732,7 +732,7 @@ class TestPianoUIController(unittest.TestCase):
 
         worker = threading.Thread(
             target=lambda: controller.on_engine_state(
-                PianoStateSnapshot(status="playing", current_stage="Playing")
+                BrassStateSnapshot(status="playing", current_stage="Playing")
             )
         )
         worker.start()
@@ -764,16 +764,16 @@ class TestLiveGtkWidgets(unittest.TestCase):
             audio_enabled=False,
         )
         app = Gtk.Application(
-            application_id="ai.opencode.PianoDemo.Test",
+            application_id="ai.opencode.BrassDemo.Test",
             flags=Gio.ApplicationFlags.NON_UNIQUE,
         )
         app.register(None)
         engine = _MockEngine()
         audio = _MockAudio()
-        win = PianoDemoWindow(application=app, config=cfg, engine=engine, audio=audio)
+        win = BrassDemoWindow(application=app, config=cfg, engine=engine, audio=audio)
         self.assertEqual(win.get_title(), "Real-Time Brass Composition Studio")
         self.assertIsInstance(win.composition_scroll, CompositionScrollCanvas)
-        self.assertIsInstance(win.piano_canvas, PianoCanvas)
+        self.assertIsInstance(win.brass_canvas, BrassCanvas)
         self.assertTrue(win.start_button.get_sensitive())
         self.assertFalse(win.stop_button.get_sensitive())
         self.assertEqual(win.bpm_label.get_text(), "—")
@@ -805,7 +805,7 @@ class TestLiveGtkWidgets(unittest.TestCase):
         self.assertTrue(win.stop_button.get_sensitive())
         self.assertFalse(win.instrument_dropdown.get_sensitive())
 
-        buffering_snap = PianoStateSnapshot(
+        buffering_snap = BrassStateSnapshot(
             status="buffering",
             key_signature="D major",
             time_signature="3/4",
@@ -831,7 +831,7 @@ class TestLiveGtkWidgets(unittest.TestCase):
         self.assertEqual(win.clef_label.get_text(), "Treble")
         self.assertEqual(win.queue_label.get_text(), "Buffer: 4/8")
 
-        playing_snap = PianoStateSnapshot(
+        playing_snap = BrassStateSnapshot(
             status="playing",
             key_signature="D major",
             time_signature="3/4",
@@ -880,14 +880,14 @@ class TestLiveGtkWidgets(unittest.TestCase):
         )
         for _ in range(30):
             if (
-                win.piano_canvas.snapshot.status == "playing"
+                win.brass_canvas.snapshot.status == "playing"
                 and win.composition_scroll.snapshot.status == "playing"
                 and len(win.controller.decision_history) == 1
             ):
                 break
             ctx.iteration(False)
 
-        self.assertEqual(win.piano_canvas.snapshot.status, "playing")
+        self.assertEqual(win.brass_canvas.snapshot.status, "playing")
         self.assertEqual(win.composition_scroll.snapshot.playhead_tick, 14)
         self.assertEqual(win.status_badge.get_text(), "Playing")
         self.assertTrue(win.status_badge.has_css_class("status-playing"))
@@ -908,7 +908,7 @@ class TestLiveGtkWidgets(unittest.TestCase):
         win.audio_switch.set_active(False)
         self.assertIn(False, audio.set_enabled_calls)
 
-        stale_before_stop = PianoStateSnapshot(
+        stale_before_stop = BrassStateSnapshot(
             status="playing",
             measure=9,
             beat=4.0,
@@ -946,7 +946,7 @@ class TestLiveGtkWidgets(unittest.TestCase):
         self.assertFalse(win.start_button.get_sensitive())
         self.assertTrue(win.stop_button.get_sensitive())
 
-        second_play = PianoStateSnapshot(
+        second_play = BrassStateSnapshot(
             status="playing",
             key_signature="F major",
             time_signature="4/4",
@@ -971,7 +971,7 @@ class TestLiveGtkWidgets(unittest.TestCase):
         )
         win.controller.on_engine_state(second_play)
         for _ in range(30):
-            if win.piano_canvas.snapshot.status == "playing":
+            if win.brass_canvas.snapshot.status == "playing":
                 break
             ctx.iteration(False)
         self.assertEqual(win.voice_style_label.get_text(), "Solo: Melody")
@@ -1007,9 +1007,9 @@ class TestHeadlessCliOutput(unittest.TestCase):
             def __init__(self, client, audio, config, on_state, on_decision) -> None:
                 self._on_state = on_state
 
-            def run_sync(self, max_steps: int = 12) -> PianoStateSnapshot:
+            def run_sync(self, max_steps: int = 12) -> BrassStateSnapshot:
                 self._on_state(
-                    PianoStateSnapshot(
+                    BrassStateSnapshot(
                         status="buffering",
                         v1_clef="Treble",
                         queued_events=1,
@@ -1017,7 +1017,7 @@ class TestHeadlessCliOutput(unittest.TestCase):
                     )
                 )
                 self._on_state(
-                    PianoStateSnapshot(
+                    BrassStateSnapshot(
                         status="buffering",
                         v1_clef="Treble",
                         queued_events=1,
@@ -1025,14 +1025,14 @@ class TestHeadlessCliOutput(unittest.TestCase):
                     )
                 )
                 self._on_state(
-                    PianoStateSnapshot(
+                    BrassStateSnapshot(
                         status="buffering",
                         v1_clef="Treble",
                         queued_events=2,
                         prebuffer_target=8,
                     )
                 )
-                final = PianoStateSnapshot(
+                final = BrassStateSnapshot(
                     status="playing",
                     key_signature="G major",
                     time_signature="4/4",
@@ -1061,14 +1061,14 @@ class TestHeadlessCliOutput(unittest.TestCase):
                     ],
                 )
                 self._on_state(final)
-                return PianoStateSnapshot(status="done", measure=1)
+                return BrassStateSnapshot(status="done", measure=1)
 
         buf = io.StringIO()
         with (
             mock.patch.object(main_mod, "load_config", return_value=cfg),
             mock.patch.object(main_mod, "SystemOneDecisionClient"),
-            mock.patch.object(main_mod, "PianoAudioSynth"),
-            mock.patch.object(main_mod, "PianoDecisionEngine", _StubEngine),
+            mock.patch.object(main_mod, "BrassAudioSynth"),
+            mock.patch.object(main_mod, "BrassDecisionEngine", _StubEngine),
             mock.patch.object(sys, "stdout", buf),
         ):
             rc = main_mod.run_headless(None, max_steps=4)
@@ -1098,7 +1098,7 @@ class TestHeadlessCliOutput(unittest.TestCase):
         self.assertIn("8 ticks = 2 full beats", help_text)
 
     def test_brass_instrument_ranges_and_cli_selection(self) -> None:
-        from piano_demo.piano_canvas import list_brass_instruments
+        from brass_demo.brass_canvas import list_brass_instruments
 
         specs = list_brass_instruments()
         self.assertEqual([s.id for s in specs], ["tuba", "euphonium", "trumpet"])
@@ -1108,7 +1108,7 @@ class TestHeadlessCliOutput(unittest.TestCase):
         scroll_surfaces = []
         for inst_id in ("tuba", "euphonium", "trumpet"):
             snap = build_sample_preview_snapshot(instrument=inst_id)
-            surfaces.append(bytes(render_piano_to_surface(snap, width=1280, height=280).get_data()))
+            surfaces.append(bytes(render_brass_to_surface(snap, width=1280, height=280).get_data()))
             scroll_surfaces.append(bytes(render_composition_scroll_to_surface(snap, width=1280, height=160).get_data()))
         self.assertEqual(len(set(surfaces)), 3)
         self.assertEqual(len(set(scroll_surfaces)), 3)
@@ -1124,7 +1124,7 @@ class TestHeadlessCliOutput(unittest.TestCase):
             self.assertTrue(cli_out.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
 
     def test_brass_valve_fingering_and_narrow_instrument_rendering(self) -> None:
-        from piano_demo.piano_canvas import get_brass_valve_fingering
+        from brass_demo.brass_canvas import get_brass_valve_fingering
 
         # Tuba open F3 (MIDI 53), 1st valve C4 (MIDI 60), 4th valve C2 (MIDI 36)
         self.assertEqual(get_brass_valve_fingering("tuba", 53), ((), "Open"))
@@ -1144,7 +1144,7 @@ class TestHeadlessCliOutput(unittest.TestCase):
         narrow_surfaces = []
         for inst_id in ("tuba", "euphonium", "trumpet"):
             snap = build_sample_preview_snapshot(instrument=inst_id)
-            narrow_surfaces.append(bytes(render_piano_to_surface(snap, width=480, height=200).get_data()))
+            narrow_surfaces.append(bytes(render_brass_to_surface(snap, width=480, height=200).get_data()))
         self.assertEqual(len(set(narrow_surfaces)), 3)
 
     def test_controller_set_instrument_propagates_to_engine_and_audio(self) -> None:
@@ -1159,7 +1159,7 @@ class TestHeadlessCliOutput(unittest.TestCase):
         )
         engine = _MockEngine()
         audio = _MockAudio()
-        controller = PianoUIController(
+        controller = BrassUIController(
             engine=engine,
             config=cfg,
             audio=audio,
@@ -1174,11 +1174,11 @@ class TestHeadlessCliOutput(unittest.TestCase):
 
     def test_euphonium_valve_fingerings_and_trumpet_written_pitch_and_no_felt(self) -> None:
         # #8: Flat 7th partial 68 (Ab4) removed from euphonium open harmonics
-        self.assertEqual(piano_canvas_mod.get_brass_valve_fingering("euphonium", 68), ((1,), "1"))
-        self.assertEqual(piano_canvas_mod.get_brass_valve_fingering("euphonium", 67), ((1, 2), "1+2"))
-        self.assertEqual(piano_canvas_mod.get_brass_valve_fingering("euphonium", 66), ((2, 3), "2+3"))
-        self.assertEqual(piano_canvas_mod.get_brass_valve_fingering("euphonium", 65), ((), "Open"))
-        self.assertEqual(piano_canvas_mod.get_brass_valve_fingering("euphonium", 70), ((), "Open"))
+        self.assertEqual(brass_canvas_mod.get_brass_valve_fingering("euphonium", 68), ((1,), "1"))
+        self.assertEqual(brass_canvas_mod.get_brass_valve_fingering("euphonium", 67), ((1, 2), "1+2"))
+        self.assertEqual(brass_canvas_mod.get_brass_valve_fingering("euphonium", 66), ((2, 3), "2+3"))
+        self.assertEqual(brass_canvas_mod.get_brass_valve_fingering("euphonium", 65), ((), "Open"))
+        self.assertEqual(brass_canvas_mod.get_brass_valve_fingering("euphonium", 70), ((), "Open"))
 
         # #9: Bb Trumpet shows written + concert pitch
         self.assertEqual(
@@ -1187,10 +1187,10 @@ class TestHeadlessCliOutput(unittest.TestCase):
         )
         self.assertEqual(format_brass_pitch_label("tuba", 34, "Bb1"), "Bb1")
 
-        # #15: Piano FELT_* colors removed
-        self.assertFalse(hasattr(piano_canvas_mod, "FELT_DARK"))
-        self.assertFalse(hasattr(piano_canvas_mod, "FELT_MAIN"))
-        self.assertFalse(hasattr(piano_canvas_mod, "FELT_HIGHLIGHT"))
+        # #15: Legacy FELT_* colors removed
+        self.assertFalse(hasattr(brass_canvas_mod, "FELT_DARK"))
+        self.assertFalse(hasattr(brass_canvas_mod, "FELT_MAIN"))
+        self.assertFalse(hasattr(brass_canvas_mod, "FELT_HIGHLIGHT"))
 
     def test_scroll_monophonic_trimming_6_8_and_pickup_barlines(self) -> None:
         # #2: Overlapping ScrollNotes are trimmed to next_start_tick - start_tick
@@ -1229,8 +1229,8 @@ class TestHeadlessCliOutput(unittest.TestCase):
             self.assertIn(expected_k, snap.abc_score)
             self.assertIn("z2", snap.abc_score)
 
-        # #15: main() passes --instrument to PianoDemoApp in GUI mode
-        with mock.patch("piano_demo.ui.PianoDemoApp") as mock_app_cls:
+        # #15: main() passes --instrument to BrassDemoApp in GUI mode
+        with mock.patch("brass_demo.ui.BrassDemoApp") as mock_app_cls:
             mock_app_cls.return_value.run.return_value = 0
             rc = main_mod.main(["--instrument", "trumpet"])
             self.assertEqual(rc, 0)

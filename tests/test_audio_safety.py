@@ -1,4 +1,4 @@
-"""Thread-safety and monophonic transition tests for piano_demo.audio."""
+"""Thread-safety and monophonic transition tests for brass_demo.audio."""
 
 from __future__ import annotations
 
@@ -11,15 +11,15 @@ import types
 import unittest
 from unittest import mock
 
-from piano_demo.audio import (
+from brass_demo.audio import (
     _MAX_CLI_PROCS,
     _MAX_NOTE_DURATION_SEC,
     _TRANSITION_FADE_SEC,
-    PianoAudioSynth,
+    BrassAudioSynth,
     synthesize_brass_pcm,
     synthesize_chord_pcm,
 )
-from piano_demo.models import ActiveNote, midi_to_freq, midi_to_note_name
+from brass_demo.models import ActiveNote, midi_to_freq, midi_to_note_name
 
 
 def _make_note(
@@ -152,7 +152,7 @@ class _StrictCallTracker:
         tname = threading.current_thread().name
         with self._lock:
             self.calls.append((method, tid, tname))
-            if tname != "piano-audio-worker":
+            if tname != "brass-audio-worker":
                 self.violations.append(f"{method} called on non-worker thread {tname!r} ({tid})")
 
     def assert_single_worker_thread(self, test: unittest.TestCase) -> None:
@@ -194,7 +194,7 @@ class TestAudioThreadSafety(unittest.TestCase):
         fake_pyaudio = _make_fake_pyaudio_module(tracker, write_delay_sec=0.01)
 
         with mock.patch.dict(sys.modules, {"pyaudio": fake_pyaudio}):
-            synth = PianoAudioSynth(enabled=True, sample_rate=22050)
+            synth = BrassAudioSynth(enabled=True, sample_rate=22050)
             long_note = _make_note(60, duration_beats=4.0)
             synth.play_notes([long_note], bpm=60)
 
@@ -233,7 +233,7 @@ class TestAudioThreadSafety(unittest.TestCase):
         notes_g = [_make_note(55, duration_beats=1.0)]
 
         with mock.patch.dict(sys.modules, {"pyaudio": fake_pyaudio}):
-            synth = PianoAudioSynth(enabled=True, sample_rate=22050)
+            synth = BrassAudioSynth(enabled=True, sample_rate=22050)
 
             def player_worker(idx: int) -> None:
                 try:
@@ -294,8 +294,8 @@ class TestAudioThreadSafety(unittest.TestCase):
         fake_pyaudio = _make_fake_pyaudio_module(tracker, fail_open=True)
 
         with mock.patch.dict(sys.modules, {"pyaudio": fake_pyaudio}):
-            with mock.patch("piano_demo.audio.shutil.which", return_value=None):
-                synth = PianoAudioSynth(enabled=True, sample_rate=22050)
+            with mock.patch("brass_demo.audio.shutil.which", return_value=None):
+                synth = BrassAudioSynth(enabled=True, sample_rate=22050)
                 synth.play_notes([_make_note(60)], bpm=120)
                 deadline = time.monotonic() + 2.0
                 while time.monotonic() < deadline and not tracker.instances:
@@ -320,7 +320,7 @@ class TestAudioThreadSafety(unittest.TestCase):
         e5 = _make_note(76, duration_beats=1.0)   # 0.5s at 120 BPM
 
         with mock.patch.dict(sys.modules, {"pyaudio": fake_pyaudio}):
-            synth = PianoAudioSynth(enabled=True, sample_rate=sr, instrument="euphonium")
+            synth = BrassAudioSynth(enabled=True, sample_rate=sr, instrument="euphonium")
             synth.play_notes([f2], bpm=120)
 
             self.assertTrue(
@@ -379,7 +379,7 @@ class TestAudioThreadSafety(unittest.TestCase):
         self.assertGreaterEqual(_MAX_NOTE_DURATION_SEC, 8.0)
 
         with mock.patch.dict(sys.modules, {"pyaudio": fake_pyaudio}):
-            synth = PianoAudioSynth(enabled=True, sample_rate=sr, instrument="euphonium")
+            synth = BrassAudioSynth(enabled=True, sample_rate=sr, instrument="euphonium")
             synth.play_notes([_make_note(48, duration_beats=2.0, articulation="legato")], bpm=120)
             self.assertTrue(tracker.first_write_event.wait(timeout=2.0))
             time.sleep(0.03)
@@ -439,9 +439,9 @@ class TestAudioThreadSafety(unittest.TestCase):
         import subprocess
 
         with mock.patch.dict(sys.modules, {"pyaudio": None}):
-            with mock.patch("piano_demo.audio.shutil.which", side_effect=lambda c: f"/usr/bin/{c}" if c == "aplay" else None):
-                with mock.patch("piano_demo.audio.subprocess.Popen", side_effect=fake_popen):
-                    synth = PianoAudioSynth(enabled=True, sample_rate=22050, instrument="tuba")
+            with mock.patch("brass_demo.audio.shutil.which", side_effect=lambda c: f"/usr/bin/{c}" if c == "aplay" else None):
+                with mock.patch("brass_demo.audio.subprocess.Popen", side_effect=fake_popen):
+                    synth = BrassAudioSynth(enabled=True, sample_rate=22050, instrument="tuba")
                     synth.play_notes([_make_note(40, duration_beats=2.0)], bpm=120)
                     deadline = time.monotonic() + 2.0
                     while time.monotonic() < deadline and len(spawned) < 1:
