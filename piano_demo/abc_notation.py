@@ -1,7 +1,7 @@
-"""Standard ABC 2.1 notation encoder for the 16th-note piano composition engine.
+"""Standard ABC 2.1 notation encoder for the 16th-note monophonic brass composition engine.
 
 Uses only the Python standard library and targets ``L:1/16`` unit length with
-two grand-staff voices (``V:1`` and ``V:2``).
+a single monophonic voice (``V:1``).
 """
 
 from __future__ import annotations
@@ -394,44 +394,14 @@ def format_abc_event(
 
 def format_candidate_abc_snippet(
     v1_notes: list[dict[str, Any]] | None = None,
-    v2_notes: list[dict[str, Any]] | None = None,
     key_signature: str = "C major",
-    v1_clef: str = "Treble",
-    v2_clef: str = "Bass",
-    pedals: dict[str, bool] | None = None,
-    *,
-    rh_notes: list[dict[str, Any]] | None = None,
-    lh_notes: list[dict[str, Any]] | None = None,
-    rh_clef: str | None = None,
-    lh_clef: str | None = None,
+    v1_clef: str = "Bass",
 ) -> str:
-    """Format a concise two-voice ABC preview of a proposed tick/bar for Super-Positioning."""
-    del v1_clef, v2_clef, rh_clef, lh_clef  # Preserved in signature for caller symmetry
-    resolved_v1 = v1_notes if v1_notes is not None else (rh_notes or [])
-    resolved_v2 = v2_notes if v2_notes is not None else (lh_notes or [])
+    """Format a concise monophonic ABC preview of a proposed tick/bar for Super-Positioning."""
+    del v1_clef  # Preserved in signature for caller context
+    resolved_v1 = list(v1_notes or [])[:1]
     v1_abc = format_abc_event(resolved_v1, key_signature=key_signature)
-    v2_abc = format_abc_event(resolved_v2, key_signature=key_signature)
-    snippet = f"V:1: {v1_abc} | V:2: {v2_abc}"
-
-    if pedals is not None:
-        sustain = (
-            bool(pedals.get("sustain", False))
-            if isinstance(pedals, dict)
-            else bool(getattr(pedals, "sustain", False))
-        )
-        soft = (
-            bool(pedals.get("soft", False))
-            if isinstance(pedals, dict)
-            else bool(getattr(pedals, "soft", False))
-        )
-        if sustain and soft:
-            snippet += " | Ped. (una corda)"
-        elif sustain:
-            snippet += " | Ped."
-        elif soft:
-            snippet += " | una corda"
-
-    return snippet
+    return f"V:1: {v1_abc}"
 
 
 def _parse_time_sig_units(time_signature: str) -> int:
@@ -494,23 +464,8 @@ def _render_single_bar_voice(
     bar_len: int,
     key_acc_map: dict[str, int],
 ) -> str:
-    """Render one bar of one voice into ABC tokens whose durations sum to ``bar_len``.
-
-    Uses ABC 2.1 ``&`` voice overlays only when independent lines overlap
-    mid-hold, keeping simple sequential bars free of overlays.
-    """
-    # Each lane is (free_at, list of (start_tick, advance_dur, list[_BarNote]))
-    lanes: list[tuple[int, list[tuple[int, int, list[_BarNote]]]]] = []
-
-    def _add_to_lane(start_t: int, advance_d: int, notes_group: list[_BarNote]) -> None:
-        for lane_idx, (free_at, items) in enumerate(lanes):
-            if free_at <= start_t:
-                items.append((start_t, advance_d, notes_group))
-                lanes[lane_idx] = (start_t + advance_d, items)
-                return
-        lanes.append((start_t + advance_d, [(start_t, advance_d, notes_group)]))
-
-    # Precompute next non-empty slot index after each tick
+    """Render one bar of a monophonic voice into ABC tokens whose durations sum to ``bar_len``."""
+    # Precompute next non-empty slot index after each tick so a new onset cleanly terminates any prior hold.
     next_strike = [bar_len] * bar_len
     last_seen = bar_len
     for t in range(bar_len - 1, -1, -1):
@@ -518,65 +473,45 @@ def _render_single_bar_voice(
         if slot_notes[t]:
             last_seen = t
 
+    items: list[tuple[int, int, _BarNote]] = []
     for t in range(bar_len):
         notes_here = slot_notes[t]
         if not notes_here:
             continue
+        letter, acc, octv, midi, units, artic, tie_out = notes_here[0]
+        max_advance = next_strike[t] - t
+        advance_d = min(units, max_advance)
+        if advance_d < units:
+            tie_out = False
+        items.append((t, advance_d, (letter, acc, octv, midi, advance_d, artic, tie_out)))
 
-        # Sort ascending by MIDI for deterministic chord ordering
-        ordered = sorted(notes_here, key=lambda n: (n[3], n[0], n[2]))
-        max_d = max(n[4] for n in ordered)
-        first_d = ordered[0][4]
-        no_mid_hold = next_strike[t] >= t + max_d
-
-        # If no mid-hold strikes occur and either all durations match or the lowest
-        # (first) note in the chord carries the longest duration, emit one clean chord.
-        if no_mid_hold and first_d == max_d:
-            _add_to_lane(t, max_d, ordered)
-            continue
-
-        # Otherwise split by duration so every lane preserves exact ABC timing.
-        by_duration: dict[int, list[_BarNote]] = {}
-        for note in ordered:
-            by_duration.setdefault(note[4], []).append(note)
-
-        for dur in sorted(by_duration):
-            _add_to_lane(t, dur, by_duration[dur])
-
-    if not lanes:
+    if not items:
         return _format_event_tokens([], key_acc_map, rest_units=bar_len)
 
-    lane_strings: list[str] = []
-    for _, items in lanes:
-        bar_acc_map: dict[tuple[str, int], int] = {}
-        tokens: list[str] = []
-        cursor = 0
-        for start_t, advance_d, notes_group in items:
-            if start_t > cursor:
-                tokens.append(
-                    _format_event_tokens([], key_acc_map, rest_units=start_t - cursor)
-                )
-            resolved = [
-                (letter, acc, octv, midi, units, artic, None)
-                for letter, acc, octv, midi, units, artic, _ in notes_group
-            ]
-            tie_flags = [tie_out for _, _, _, _, _, _, tie_out in notes_group]
+    bar_acc_map: dict[tuple[str, int], int] = {}
+    tokens: list[str] = []
+    cursor = 0
+    for start_t, advance_d, note_item in items:
+        if start_t > cursor:
             tokens.append(
-                _format_event_tokens(
-                    resolved,
-                    key_acc_map,
-                    bar_acc_map=bar_acc_map,
-                    tie_flags=tie_flags,
-                )
+                _format_event_tokens([], key_acc_map, rest_units=start_t - cursor)
             )
-            cursor = start_t + advance_d
-        if cursor < bar_len:
-            tokens.append(
-                _format_event_tokens([], key_acc_map, rest_units=bar_len - cursor)
+        letter, acc, octv, midi, units, artic, tie_out = note_item
+        resolved = [(letter, acc, octv, midi, units, artic, None)]
+        tokens.append(
+            _format_event_tokens(
+                resolved,
+                key_acc_map,
+                bar_acc_map=bar_acc_map,
+                tie_flags=[tie_out],
             )
-        lane_strings.append(" ".join(tokens))
-
-    return " & ".join(lane_strings)
+        )
+        cursor = start_t + advance_d
+    if cursor < bar_len:
+        tokens.append(
+            _format_event_tokens([], key_acc_map, rest_units=bar_len - cursor)
+        )
+    return " ".join(tokens)
 
 
 def _render_voice_bars(
@@ -638,20 +573,17 @@ def _render_section_lines(
     units_per_measure: int,
     bars_per_system: int = 4,
 ) -> list[str]:
-    """Render a contiguous tick slice into interleaved ``[V:1]`` / ``[V:2]`` lines."""
+    """Render a contiguous tick slice into ``[V:1]`` monophonic lines."""
     if not ticks:
         return []
     chunks = _split_into_measure_chunks(ticks, units_per_measure)
-    v1_bars = _render_voice_bars(chunks, "v1_notes", "rh_notes", key_signature, key_acc_map)
-    v2_bars = _render_voice_bars(chunks, "v2_notes", "lh_notes", key_signature, key_acc_map)
+    v1_bars = _render_voice_bars(chunks, "v1_notes", "v1_notes", key_signature, key_acc_map)
 
     lines: list[str] = []
     for start in range(0, len(chunks), bars_per_system):
         end = start + bars_per_system
         v1_sys = " | ".join(v1_bars[start:end]) + " |"
-        v2_sys = " | ".join(v2_bars[start:end]) + " |"
         lines.append(f"[V:1] {v1_sys}")
-        lines.append(f"[V:2] {v2_sys}")
     return lines
 
 
@@ -663,15 +595,14 @@ def _build_header_lines(header: dict[str, Any]) -> list[str]:
         bpm = int(round(float(bpm_val)))
     except (TypeError, ValueError):
         bpm = 0
-    raw_v1_clef = header.get("v1_clef") if header.get("v1_clef") is not None else header.get("rh_clef")
-    raw_v2_clef = header.get("v2_clef") if header.get("v2_clef") is not None else header.get("lh_clef")
-    v1_clef = _normalize_clef(raw_v1_clef, "treble")
-    v2_clef = _normalize_clef(raw_v2_clef, "bass")
+
+    spec = get_instrument_spec(str(header["instrument"])) if header.get("instrument") else None
+    default_clef = spec.default_clef.lower() if spec is not None else "bass"
+    v1_clef = _normalize_clef(header.get("v1_clef"), default_clef)
     musical_style = str(header.get("musical_style") or "").strip()
 
     lines = ["X:1"]
-    if header.get("instrument"):
-        spec = get_instrument_spec(str(header["instrument"]))
+    if spec is not None:
         lines.append(f"% Instrument: {spec.display_name} ({spec.note_min}-{spec.note_max})")
     if musical_style:
         lines.append(f"% Style: {musical_style}")
@@ -681,7 +612,6 @@ def _build_header_lines(header: dict[str, Any]) -> list[str]:
         lines.append(f"Q:1/4={bpm}")
     lines.append(f"K:{key_signature_to_abc(key_sig)}")
     lines.append(f'V:1 clef={v1_clef} name="V1"')
-    lines.append(f'V:2 clef={v2_clef} name="V2"')
     return lines
 
 
@@ -691,7 +621,7 @@ def render_abc_score(
     max_beats: int = 64,
     max_chars: int = 12000,
 ) -> dict[str, Any]:
-    """Render a 16th-note timeline into a bounded, valid ABC 2.1 two-voice score.
+    """Render a 16th-note timeline into a bounded, valid ABC 2.1 monophonic score.
 
     Enforces both ``max_beats`` (``max_beats * 4`` ticks) and ``max_chars``.
     When truncated, preserves the opening 4 beats (16 ticks) as a motif anchor,
@@ -709,7 +639,7 @@ def render_abc_score(
     header_lines = _build_header_lines(header)
 
     if total_ticks == 0:
-        abc = "\n".join(header_lines + ["[V:1] z |", "[V:2] z |"])
+        abc = "\n".join(header_lines + ["[V:1] z |"])
         truncated = len(abc) > max_chars
         if truncated:
             abc = abc[: max(0, max_chars)]

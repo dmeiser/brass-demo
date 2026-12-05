@@ -8,14 +8,14 @@ import re
 
 MIDI_MIN = 21  # A0
 MIDI_MAX = 108  # C8
-MAX_NOTES_PER_VOICE = 4
+MAX_NOTES_PER_VOICE = 1
 
 
 class BrassInstrumentId(StrEnum):
     """Canonical identifiers for supported brass instruments."""
 
     TUBA = "tuba"
-    BARITONE_EUPHONIUM = "baritone_euphonium"
+    EUPHONIUM = "euphonium"
     TRUMPET = "trumpet"
 
 
@@ -57,9 +57,9 @@ BRASS_INSTRUMENTS: dict[str, InstrumentSpec] = {
             "creates a special pop of excitement and rhythmic contrast."
         ),
     ),
-    BrassInstrumentId.BARITONE_EUPHONIUM.value: InstrumentSpec(
-        id=BrassInstrumentId.BARITONE_EUPHONIUM.value,
-        display_name="Baritone or Euphonium",
+    BrassInstrumentId.EUPHONIUM.value: InstrumentSpec(
+        id=BrassInstrumentId.EUPHONIUM.value,
+        display_name="Euphonium",
         midi_min=40,
         midi_max=70,
         note_min="E2",
@@ -69,9 +69,9 @@ BRASS_INSTRUMENTS: dict[str, InstrumentSpec] = {
         default_clef="Bass",
         transposition="Concert pitch (C)",
         musicality_guidance=(
-            "Lyrical, warm tenor/baritone role balancing sustained half and quarter notes with "
-            "expressive sixteenth-note, 32nd-note, and triplet figures—when Baritone/Euphonium "
-            "plays fast, agile passages it creates a special pop of excitement."
+            "Featured solo lyrical tenor/euphonium voice with warm, rich conical-bore tone, "
+            "balancing expressive sustained half and quarter notes with agile sixteenth-note, "
+            "32nd-note, and triplet figures—play continuous melodic phrases with only brief breathing pauses."
         ),
     ),
     BrassInstrumentId.TRUMPET.value: InstrumentSpec(
@@ -96,11 +96,7 @@ BRASS_INSTRUMENT_LIST: tuple[InstrumentSpec, ...] = tuple(BRASS_INSTRUMENTS.valu
 
 _INSTRUMENT_ALIASES: dict[str, str] = {
     "tuba": BrassInstrumentId.TUBA.value,
-    "baritone_euphonium": BrassInstrumentId.BARITONE_EUPHONIUM.value,
-    "baritone": BrassInstrumentId.BARITONE_EUPHONIUM.value,
-    "euphonium": BrassInstrumentId.BARITONE_EUPHONIUM.value,
-    "baritone or euphonium": BrassInstrumentId.BARITONE_EUPHONIUM.value,
-    "baritone/euphonium": BrassInstrumentId.BARITONE_EUPHONIUM.value,
+    "euphonium": BrassInstrumentId.EUPHONIUM.value,
     "trumpet": BrassInstrumentId.TRUMPET.value,
 }
 
@@ -148,7 +144,6 @@ _NOTE_NAMES_SHARP = (
     "A#",
     "B",
 )
-_BLACK_KEY_PCS = frozenset({1, 3, 6, 8, 10})
 _LETTER_TO_PC = {
     "C": 0,
     "D": 2,
@@ -171,25 +166,25 @@ _ACCIDENTAL_OFFSETS = {
 _NOTE_RE = re.compile(r"^\s*([A-Ga-g])([#♯b♭x]{0,2})(-?\d+)\s*$")
 
 
-def _validate_midi_88(midi: int) -> None:
+def _validate_midi(midi: int) -> None:
     if isinstance(midi, bool) or not isinstance(midi, int):
         raise ValueError(f"MIDI note must be an int, got {type(midi).__name__}")
     if midi < MIDI_MIN or midi > MIDI_MAX:
         raise ValueError(
-            f"MIDI note {midi} out of 88-key piano range ({MIDI_MIN}..{MIDI_MAX})"
+            f"MIDI note {midi} out of supported MIDI range ({MIDI_MIN}..{MIDI_MAX})"
         )
 
 
 def midi_to_note_name(midi: int) -> str:
-    """Convert an 88-key MIDI note number (21..108) to scientific pitch name."""
-    _validate_midi_88(midi)
+    """Convert a MIDI note number (21..108) to scientific pitch name."""
+    _validate_midi(midi)
     octave = (midi // 12) - 1
     pc = midi % 12
     return f"{_NOTE_NAMES_SHARP[pc]}{octave}"
 
 
 def note_name_to_midi(name: str) -> int:
-    """Parse a note name (e.g. 'C4', 'C#4', 'Bb3') into an 88-key MIDI number."""
+    """Parse a note name (e.g. 'C4', 'C#4', 'Bb3') into a MIDI number (21..108)."""
     if not isinstance(name, str):
         raise ValueError(f"Note name must be a str, got {type(name).__name__}")
     match = _NOTE_RE.match(name)
@@ -203,19 +198,13 @@ def note_name_to_midi(name: str) -> int:
 
     octave = int(octave_str)
     midi = (octave + 1) * 12 + _LETTER_TO_PC[letter.upper()] + _ACCIDENTAL_OFFSETS[acc_key]
-    _validate_midi_88(midi)
+    _validate_midi(midi)
     return midi
 
 
-def is_black_key(midi: int) -> bool:
-    """Return True if the given 88-key MIDI note is a black key."""
-    _validate_midi_88(midi)
-    return (midi % 12) in _BLACK_KEY_PCS
-
-
 def midi_to_freq(midi: int) -> float:
-    """Convert an 88-key MIDI note number to equal-temperament frequency in Hz."""
-    _validate_midi_88(midi)
+    """Convert a MIDI note number to equal-temperament frequency in Hz."""
+    _validate_midi(midi)
     return 440.0 * (2.0 ** ((midi - 69) / 12.0))
 
 
@@ -241,34 +230,23 @@ class ScrollNote:
     duration_ticks: int
     midi: int
     note_name: str
-    voice: str  # "V1" or "V2"
-    measure: int
+    voice: str = "V1"
+    measure: int = 1
     articulation: str = "legato"
-    rolled: bool = False
 
 
 @dataclass
 class ActiveNote:
-    """A single currently sounding or held composition note."""
+    """A single currently sounding monophonic brass note."""
 
     midi: int
     note_name: str
-    voice: str = "V1"  # "V1" or "V2"
+    voice: str = "V1"
     duration_beats: float = 0.25
     remaining_beats: float = 0.25
     velocity: int = 80  # 1..127
     articulation: str = "legato"
     tied: bool = False
-    sustained_by_pedal: bool = False
-    onset_offset_sec: float = 0.0
-
-
-@dataclass
-class PedalState:
-    """Current state of the damper (sustain) and una corda (soft) pedals."""
-
-    sustain: bool = False
-    soft: bool = False
 
 
 @dataclass
@@ -286,7 +264,7 @@ class DecisionTraceEntry:
 
 @dataclass
 class PianoStateSnapshot:
-    """Complete immutable-by-convention UI/observer snapshot of piano state."""
+    """Complete immutable-by-convention UI/observer snapshot of brass performance state."""
 
     status: str = "idle"
     instrument: str = DEFAULT_INSTRUMENT_ID
@@ -301,15 +279,10 @@ class PianoStateSnapshot:
     active_notes: list[ActiveNote] = field(default_factory=list)
     scroll_notes: list[ScrollNote] = field(default_factory=list)
     abc_score: str = ""
-    pedals: PedalState = field(default_factory=PedalState)
     v1_active_count: int = 0
-    v2_active_count: int = 0
     v1_max_notes: int = MAX_NOTES_PER_VOICE
-    v2_max_notes: int = MAX_NOTES_PER_VOICE
-    v1_clef: str = "Treble"
-    v2_clef: str = "Bass"
+    v1_clef: str = "Bass"
     v1_style: str = "idle"
-    v2_style: str = "idle"
     opening_dynamic: str = "mp"
     pickup_measure: bool = False
     queued_events: int = 0
@@ -334,8 +307,7 @@ class ScheduledEvent:
     key_signature: str = "C major"
     time_signature: str = "4/4"
     bpm: int = 100
-    v1_clef: str = "Treble"
-    v2_clef: str = "Bass"
+    v1_clef: str = "Bass"
     opening_dynamic: str = "mp"
     pickup_measure: bool = False
     measure: int = 1
@@ -349,15 +321,10 @@ class ScheduledEvent:
     newly_struck: list[ActiveNote] = field(default_factory=list)
     active_notes_on_strike: list[ActiveNote] = field(default_factory=list)
     active_notes_after_release: list[ActiveNote] = field(default_factory=list)
-    pedals: PedalState = field(default_factory=PedalState)
     v1_active_on_strike: int = 0
-    v2_active_on_strike: int = 0
     v1_active_after_release: int = 0
-    v2_active_after_release: int = 0
     is_ending: bool = False
     v1_style: str = "idle"
-    v2_style: str = "idle"
-    roll_frames: list[tuple[float, list[ActiveNote]]] = field(default_factory=list)
     superposition_score: float = 0.0
     composition_beats_count: int = 0
     unresolved_tension_beats: int = 0

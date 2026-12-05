@@ -373,14 +373,17 @@ class TestConfig(unittest.TestCase):
     def test_composition_principles_defaults_override_and_fallback(self) -> None:
         self.assertTrue(DEFAULT_COMPOSITION_PRINCIPLES.strip())
         for heading in (
+            "Featured Solo Performance",
             "Form & Phrase Arc",
             "Motif & Development",
-            "Harmony & Voice-Leading",
-            "Two-Voice Independence",
-            "Rhythmic & Durational Balance",
+            "Implied Harmony & Line",
+            "Breath & Phrasing",
             "Expression & Register",
         ):
             self.assertIn(heading, DEFAULT_COMPOSITION_PRINCIPLES)
+        self.assertNotIn("Ped.", DEFAULT_COMPOSITION_PRINCIPLES)
+        self.assertNotIn("una corda", DEFAULT_COMPOSITION_PRINCIPLES)
+        self.assertNotIn("V:2", DEFAULT_COMPOSITION_PRINCIPLES)
 
         default_cfg = AppConfig()
         self.assertEqual(default_cfg.composition_principles, DEFAULT_COMPOSITION_PRINCIPLES)
@@ -546,16 +549,19 @@ class TestConfig(unittest.TestCase):
             loaded = load_config(cfg_path)
             self.assertEqual(loaded.instrument, "trumpet")
 
-        client = SystemOneDecisionClient(AppConfig(instrument="baritone_euphonium"))
+        client = SystemOneDecisionClient(AppConfig(instrument="euphonium"))
         self.addCleanup(client.close)
-        self.assertIn("Baritone or Euphonium", client.instrument_prompt)
+        self.assertIn("Euphonium", client.instrument_prompt)
         self.assertIn("E2 to Bb4", client.instrument_prompt)
-        self.assertIn("pop of excitement", client.instrument_prompt)
+        self.assertIn("conical-bore", client.instrument_prompt)
+        self.assertIn("continuous", client.instrument_prompt)
         self.assertIn("32nd notes and triplets", client.instrument_prompt)
         self.assertIn("Tuba", build_instrument_prompt("tuba"))
         self.assertIn("E1 to F4", build_instrument_prompt("tuba"))
         self.assertIn("pop of excitement", build_instrument_prompt("tuba"))
         self.assertIn("agile, active, and florid", build_instrument_prompt("trumpet"))
+        with self.assertRaises(ValueError):
+            AppConfig(instrument="baritone_euphonium")
 
 
 class TestSystemOneDecisionClient(unittest.TestCase):

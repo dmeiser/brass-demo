@@ -27,20 +27,21 @@ DEFAULT_SAMPLING_TEMPERATURE = 0.0
 DEFAULT_SAMPLING_TOP_P = 0.92
 DEFAULT_SPECULATIVE_PREFETCH = True
 DEFAULT_COMPOSITION_PRINCIPLES = (
+    "Featured Solo Performance: This is an unaccompanied solo brass performance—always carry "
+    "the foreground melody continuously with active melodic phrases; use only brief natural "
+    "breathing pauses and avoid excessive rests or empty beats/bars.\n"
     "Form & Phrase Arc: Multi-measure phrases (e.g., 4- or 8-bar arcs) with exposition, "
     "variation, contrasting sections or modulations, climax, return, and cadential closure.\n"
     "Motif & Development: Establish a recognizable melodic/rhythmic motif early and develop "
-    "it through sequence, variation, fragmentation, inversion, and contrast rather than "
+    "it through sequence, variation, fragmentation, contour inversion, and contrast rather than "
     "wandering randomly or looping verbatim.\n"
-    "Harmony & Voice-Leading: Purposeful chord progressions and cadences (tonic, predominant, "
-    "dominant, secondary dominants, smooth bass inversions, resolving dissonance by step).\n"
-    "Two-Voice Independence (V:1 & V:2): Complementary voices using contrary or oblique motion, "
-    "interlocking rhythms (one voice sustaining while the other moves), and clear harmonic alignment.\n"
-    "Rhythmic & Durational Balance: Combine sustained notes (quarter, dotted quarter, half, "
-    "dotted half, whole) with active subdivisions (eighth, dotted eighth, sixteenth) and "
-    "intentional rests so phrases breathe.\n"
-    "Expression & Register: Shape musical arcs with register contrast across the keyboard, "
-    "dynamics (pp-ff), articulation (legato, staccato, tenuto, accent), and pedal markings (Ped., una corda)."
+    "Implied Harmony & Line: Outline clear harmonic progressions and cadences through arpeggiations, "
+    "guide tones, scalar passing motion, and step-wise tension resolution within a single monophonic line.\n"
+    "Breath & Phrasing: Shape natural brass phrases with brief intentional breath points, "
+    "balancing sustained tones (quarter, dotted quarter, half, dotted half, whole) with agile "
+    "subdivisions (eighth, dotted eighth, sixteenth, 32nd, triplets).\n"
+    "Expression & Register: Shape musical arcs using the instrument's idiomatic brass register, "
+    "dynamics (pp-ff), and brass articulations (legato, staccato, tenuto, accent, marcato)."
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -107,7 +108,7 @@ def _normalize_composition_principles(value: Any) -> str:
 
 @dataclass
 class AppConfig:
-    """Application configuration for the Piano Demo."""
+    """Application configuration for the Brass Demo."""
 
     provider: str = DEFAULT_PROVIDER
     model: str = DEFAULT_MODEL

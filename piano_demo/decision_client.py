@@ -19,11 +19,13 @@ from piano_demo.models import get_instrument_spec
 
 
 def build_instrument_prompt(instrument_id: str | None = None) -> str:
-    """Return a concise model-facing prompt describing the selected brass instrument, range, and musicality."""
+    """Return a concise model-facing prompt describing the selected solo brass instrument, range, and musicality."""
     spec = get_instrument_spec(instrument_id)
     guidance = f" Musicality: {spec.musicality_guidance}" if spec.musicality_guidance else ""
     return (
-        f"Selected brass instrument: {spec.display_name} (id={spec.id}). "
+        f"Selected solo brass instrument: {spec.display_name} (id={spec.id}). "
+        f"This is a featured unaccompanied monophonic solo performance—play continuous, active "
+        f"melodic phrases with only brief natural breathing pauses (avoid excessive rests or empty bars). "
         f"Expected concert pitch range: {spec.note_min} to {spec.note_max} "
         f"(MIDI {spec.midi_min}..{spec.midi_max}, ABC {spec.abc_min}..{spec.abc_max}), "
         f"default clef: {spec.default_clef}, {spec.transposition}."

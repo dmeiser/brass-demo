@@ -52,20 +52,16 @@ def _abc_lane_duration(lane: str) -> int:
 def _make_tick(
     measure: int,
     tick_in_measure: int,
-    lh_notes: list[dict] | None = None,
-    rh_notes: list[dict] | None = None,
-    lh_held: bool = False,
-    rh_held: bool = False,
+    v1_notes: list[dict] | None = None,
+    v1_held: bool = False,
 ) -> dict:
     beat = 1.0 + (tick_in_measure // 4) + (tick_in_measure % 4) * 0.25
     return {
         "measure": measure,
         "beat": beat,
         "subdivision_index": tick_in_measure % 4,
-        "lh_notes": lh_notes or [],
-        "rh_notes": rh_notes or [],
-        "lh_held": lh_held,
-        "rh_held": rh_held,
+        "v1_notes": list(v1_notes or []),
+        "v1_held": v1_held,
     }
 
 
@@ -243,34 +239,16 @@ class TestAbcNotation(unittest.TestCase):
 
     def test_format_candidate_abc_snippet(self) -> None:
         snippet = format_candidate_abc_snippet(
-            v1_notes=[
-                {"note_name": "C4", "duration_beats": 1.0},
-                {"note_name": "E4", "duration_beats": 1.0},
-                {"note_name": "G4", "duration_beats": 1.0},
-            ],
-            v2_notes=[
-                {"note_name": "C2", "duration_beats": 2.0},
-                {"note_name": "G2", "duration_beats": 2.0},
-            ],
+            v1_notes=[{"note_name": "C4", "duration_beats": 1.0}],
             key_signature="C major",
-            pedals={"sustain": True, "soft": False},
         )
-        self.assertEqual(snippet, "V:1: [CEG]4 | V:2: [C,,G,,]8 | Ped.")
+        self.assertEqual(snippet, "V:1: C4")
 
-        no_ped = format_candidate_abc_snippet(
-            v1_notes=[{"note_name": "D4", "duration_beats": 0.5}],
-            v2_notes=[],
-            pedals={"sustain": False, "soft": False},
+        rest_snippet = format_candidate_abc_snippet(
+            v1_notes=[],
+            key_signature="C major",
         )
-        self.assertEqual(no_ped, "V:1: D2 | V:2: z")
-
-        # Optional rh_notes/lh_notes fallback aliases still work
-        alias_snippet = format_candidate_abc_snippet(
-            lh_notes=[{"note_name": "C3", "duration_beats": 1.0}],
-            rh_notes=[{"note_name": "E4", "duration_beats": 1.0}],
-            pedals={"sustain": False, "soft": True},
-        )
-        self.assertEqual(alias_snippet, "V:1: E4 | V:2: C,4 | una corda")
+        self.assertEqual(rest_snippet, "V:1: z")
 
     def test_render_abc_score_empty_and_headers(self) -> None:
         header = {
@@ -278,7 +256,6 @@ class TestAbcNotation(unittest.TestCase):
             "time_signature": "3/4",
             "bpm": 120,
             "v1_clef": "Treble",
-            "v2_clef": "Bass",
             "musical_style": "classical_lyrical",
         }
         empty = render_abc_score(header, [])
@@ -292,51 +269,41 @@ class TestAbcNotation(unittest.TestCase):
         self.assertIn("Q:1/4=120", empty["abc"])
         self.assertIn("K:G", empty["abc"])
         self.assertIn('V:1 clef=treble name="V1"', empty["abc"])
-        self.assertIn('V:2 clef=bass name="V2"', empty["abc"])
+        self.assertNotIn("V:2", empty["abc"])
 
-        # Fallback rh_clef / lh_clef in header
-        fallback_clef = render_abc_score(
-            {"key_signature": "C major", "rh_clef": "Bass", "lh_clef": "Treble"}, []
+        # Instrument default clef is used when v1_clef is omitted
+        tuba_default = render_abc_score(
+            {"instrument": "tuba", "key_signature": "C major"}, []
         )
-        self.assertIn('V:1 clef=bass name="V1"', fallback_clef["abc"])
-        self.assertIn('V:2 clef=treble name="V2"', fallback_clef["abc"])
+        self.assertIn('V:1 clef=bass name="V1"', tuba_default["abc"])
 
         # bpm == 0 omits Q:
         no_bpm = render_abc_score({"key_signature": "C major", "bpm": 0}, [])
         self.assertNotIn("Q:", no_bpm["abc"])
 
-    def test_render_abc_score_barlines_rest_coalescing_and_polyphony(self) -> None:
+    def test_render_abc_score_barlines_rest_coalescing_and_monophony(self) -> None:
         # 2 measures of 4/4 (32 ticks)
         ticks: list[dict] = []
         for m in (1, 2):
             for t in range(16):
-                lh: list[dict] = []
-                rh: list[dict] = []
+                v1: list[dict] = []
                 if m == 1:
-                    # LH holds C2 for entire bar (16 units), while thumb strikes G3 at t=4, A3 at t=8, G3 at t=12!
+                    # V1 plays quarter C4 at t=0, rests t=4..7 (coalesced z4), 8th F#4 at t=8, 8th F4 at t=10, quarter G4 at t=12
                     if t == 0:
-                        lh = [{"note_name": "C2", "duration_beats": 4.0}]
-                    elif t in (4, 12):
-                        lh = [{"note_name": "G3", "duration_beats": 1.0}]
+                        v1 = [{"note_name": "C4", "duration_beats": 1.0}]
                     elif t == 8:
-                        lh = [{"note_name": "A3", "duration_beats": 1.0}]
-
-                    # RH plays quarter C4 at t=0, rests t=4..7 (coalesced z4), 8th F#4 at t=8, 8th F4 at t=10, quarter G4 at t=12
-                    if t == 0:
-                        rh = [{"note_name": "C4", "duration_beats": 1.0}]
-                    elif t == 8:
-                        rh = [{"note_name": "F#4", "duration_beats": 0.5}]
+                        v1 = [{"note_name": "F#4", "duration_beats": 0.5}]
                     elif t == 10:
-                        rh = [{"note_name": "F4", "duration_beats": 0.5}]
+                        v1 = [{"note_name": "F4", "duration_beats": 0.5}]
                     elif t == 12:
-                        rh = [{"note_name": "G4", "duration_beats": 1.0}]
+                        v1 = [{"note_name": "G4", "duration_beats": 1.0}]
                 else:
-                    # Measure 2: RH 1-tick rest at t=0, 16th E4 at t=1, 2-tick rest t=2..3, quarter C4 at t=4..7, half rest t=8..15
+                    # Measure 2: V1 1-tick rest at t=0, 16th E4 at t=1, 2-tick rest t=2..3, quarter C4 at t=4..7, half rest t=8..15
                     if t == 1:
-                        rh = [{"note_name": "E4", "duration_beats": 0.25}]
+                        v1 = [{"note_name": "E4", "duration_beats": 0.25}]
                     elif t == 4:
-                        rh = [{"note_name": "C4", "duration_beats": 1.0}]
-                ticks.append(_make_tick(m, t, lh_notes=lh, rh_notes=rh))
+                        v1 = [{"note_name": "C4", "duration_beats": 1.0}]
+                ticks.append(_make_tick(m, t, v1_notes=v1))
 
         res = render_abc_score(
             {"key_signature": "C major", "time_signature": "4/4", "bpm": 100},
@@ -348,40 +315,33 @@ class TestAbcNotation(unittest.TestCase):
         self.assertEqual(res["total_beats"], 8)
 
         abc = res["abc"]
-        # No blank lines inside tune body
         self.assertNotIn("\n\n", abc)
+        self.assertNotIn("[V:2]", abc)
+        self.assertNotIn("&", abc)
 
         v1_line = next(line for line in abc.splitlines() if line.startswith("[V:1] "))
-        v2_line = next(line for line in abc.splitlines() if line.startswith("[V:2] "))
 
         # Rest coalescing & bar accidental cancellation (^F2 followed by =F2)
         self.assertIn("C4 z4 ^F2 =F2 G4", v1_line)
         self.assertIn("z E z2 C4 z8", v1_line)
 
-        # Mid-hold independent-finger overlay (&) in LH bar 1, full-bar rest z16 in LH bar 2
-        self.assertIn("&", v2_line)
-        self.assertIn("z16", v2_line)
-
-        # Every bar and every overlay lane sums to exact 16 sixteenth units
-        for voice_line in (v1_line, v2_line):
-            bars = [b.strip() for b in voice_line[6:].split("|") if b.strip()]
-            self.assertEqual(len(bars), 2)
-            for bar in bars:
-                for lane in bar.split("&"):
-                    self.assertEqual(_abc_lane_duration(lane), 16)
+        bars = [b.strip() for b in v1_line[6:].split("|") if b.strip()]
+        self.assertEqual(len(bars), 2)
+        for bar in bars:
+            self.assertEqual(_abc_lane_duration(bar), 16)
 
     def test_render_abc_score_cross_barline_tie_and_pickup(self) -> None:
         # Measure 1: 4-tick pickup measure (1 beat) with a half note C4 (8 units -> 4 in pickup + 4 tied into bar 2)
         ticks = [
-            _make_tick(1, 0, rh_notes=[{"note_name": "C4", "duration_beats": 2.0}]),
-            _make_tick(1, 1, rh_held=True),
-            _make_tick(1, 2, rh_held=True),
-            _make_tick(1, 3, rh_held=True),
+            _make_tick(1, 0, v1_notes=[{"note_name": "C4", "duration_beats": 2.0}]),
+            _make_tick(1, 1, v1_held=True),
+            _make_tick(1, 2, v1_held=True),
+            _make_tick(1, 3, v1_held=True),
         ]
         # Measure 2: 16 ticks (4/4)
         for t in range(16):
-            rh = [{"note_name": "D4", "duration_beats": 3.0}] if t == 4 else []
-            ticks.append(_make_tick(2, t, rh_notes=rh, rh_held=(t < 4 or t > 4)))
+            v1 = [{"note_name": "D4", "duration_beats": 3.0}] if t == 4 else []
+            ticks.append(_make_tick(2, t, v1_notes=v1, v1_held=(t < 4 or t > 4)))
 
         res = render_abc_score(
             {"key_signature": "C major", "time_signature": "4/4", "bpm": 90},
@@ -400,17 +360,12 @@ class TestAbcNotation(unittest.TestCase):
         ticks: list[dict] = []
         for m in range(1, 21):
             for t in range(16):
-                rh = (
+                v1 = (
                     [{"note_name": "C5" if m == 1 else "G4", "duration_beats": 1.0}]
                     if t % 4 == 0
                     else []
                 )
-                lh = (
-                    [{"note_name": "C3", "duration_beats": 4.0}]
-                    if t == 0
-                    else []
-                )
-                ticks.append(_make_tick(m, t, lh_notes=lh, rh_notes=rh))
+                ticks.append(_make_tick(m, t, v1_notes=v1))
 
         # Test max_beats=64 (256 ticks): preserves opening 16 ticks + % ... + most recent 240 ticks
         res_beats = render_abc_score(
@@ -449,38 +404,32 @@ class TestAbcNotation(unittest.TestCase):
         self.assertTrue(res_tiny["truncated"])
         self.assertLessEqual(len(res_tiny["abc"]), 80)
 
-    def test_render_abc_score_time_signatures_and_mixed_duration_chords(self) -> None:
+    def test_render_abc_score_time_signatures_and_monophonic_truncation(self) -> None:
         # 3/4 (12 ticks/bar) and 6/8 (12 ticks/bar) and 2/4 (8 ticks/bar)
         for ts, expected_len in (("2/4", 8), ("3/4", 12), ("6/8", 12)):
             with self.subTest(time_signature=ts):
                 ticks = [_make_tick(1, t) for t in range(expected_len)]
-                ticks[0]["rh_notes"] = [
-                    {"note_name": "C4", "duration_beats": 1.0},
-                    {"note_name": "E4", "duration_beats": 0.5},
-                ]
+                ticks[0]["v1_notes"] = [{"note_name": "C4", "duration_beats": 1.0}]
                 res = render_abc_score(
                     {"key_signature": "D major", "time_signature": ts, "bpm": 96},
                     ticks,
                 )
                 v1_line = next(l for l in res["abc"].splitlines() if l.startswith("[V:1] "))
                 bar = v1_line[6:].split("|")[0].strip()
-                self.assertIn("[=C4E2]", bar)
+                self.assertIn("=C4", bar)
                 self.assertEqual(_abc_lane_duration(bar), expected_len)
 
-        # Mixed-duration chord where lowest note is shorter than upper held note
-        ticks_asc = [_make_tick(1, t) for t in range(16)]
-        ticks_asc[0]["rh_notes"] = [
-            {"note_name": "C4", "duration_beats": 0.5},
-            {"note_name": "E4", "duration_beats": 2.0},
-        ]
-        res_asc = render_abc_score({"key_signature": "C major"}, ticks_asc)
-        v1_asc = next(l for l in res_asc["abc"].splitlines() if l.startswith("[V:1] "))
-        bar_asc = v1_asc[6:].split("|")[0].strip()
-        self.assertIn("&", bar_asc)
-        for lane in bar_asc.split("&"):
-            self.assertEqual(_abc_lane_duration(lane), 16)
+        # New onset mid-hold cleanly truncates prior note duration instead of emitting '&' overlay
+        ticks_mono = [_make_tick(1, t) for t in range(16)]
+        ticks_mono[0]["v1_notes"] = [{"note_name": "C4", "duration_beats": 2.0}]
+        ticks_mono[4]["v1_notes"] = [{"note_name": "E4", "duration_beats": 1.0}]
+        res_mono = render_abc_score({"key_signature": "C major"}, ticks_mono)
+        v1_mono = next(l for l in res_mono["abc"].splitlines() if l.startswith("[V:1] "))
+        bar_mono = v1_mono[6:].split("|")[0].strip()
+        self.assertNotIn("&", bar_mono)
+        self.assertEqual(_abc_lane_duration(bar_mono), 16)
 
-    def test_render_abc_score_v1_v2_notes_and_dotted_durations(self) -> None:
+    def test_render_abc_score_v1_notes_and_dotted_durations(self) -> None:
         self.assertEqual(duration_beats_to_abc_units(1.5), 6)   # dotted_quarter
         self.assertEqual(duration_beats_to_abc_units(3.0), 12)  # dotted_half
 
@@ -498,27 +447,19 @@ class TestAbcNotation(unittest.TestCase):
                         else []
                     )
                 ),
-                "v2_notes": (
-                    [{"note_name": "C3", "duration_beats": 3.0}]
-                    if t == 0
-                    else []
-                ),
             }
             for t in range(16)
         ]
         res = render_abc_score(
-            {"key_signature": "C major", "time_signature": "4/4", "bpm": 100, "v1_clef": "Treble", "v2_clef": "Bass"},
+            {"key_signature": "C major", "time_signature": "4/4", "bpm": 100, "v1_clef": "Treble"},
             ticks,
         )
         abc = res["abc"]
         self.assertIn('V:1 clef=treble name="V1"', abc)
-        self.assertIn('V:2 clef=bass name="V2"', abc)
+        self.assertNotIn('V:2', abc)
         v1_line = next(l for l in abc.splitlines() if l.startswith("[V:1] "))
-        v2_line = next(l for l in abc.splitlines() if l.startswith("[V:2] "))
         self.assertIn("E6 G10", v1_line)
-        self.assertIn("C,12 z4", v2_line)
         self.assertEqual(_abc_lane_duration(v1_line[6:].rstrip(" |")), 16)
-        self.assertEqual(_abc_lane_duration(v2_line[6:].rstrip(" |")), 16)
 
     def test_render_abc_score_includes_brass_instrument_header(self) -> None:
         res = render_abc_score(
