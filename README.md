@@ -24,9 +24,9 @@ After a 4-layer setup phase (`key_signature` → `musical_style` → `[time_sign
 
 ### Selectable Brass Instruments
 
-- **Tuba** (`tuba`, default): `E1..F4` (MIDI `28..65`, Bass clef)
-- **Euphonium** (`euphonium`): `E2..Bb4` (MIDI `40..70`, Bass clef)
-- **Trumpet** (`trumpet`): `E3..C6` (MIDI `52..84`, Treble clef)
+- **Tuba** (`tuba`, default): `E1..C4` (MIDI `28..60`, Bass clef)
+- **Euphonium** (`euphonium`): `E2..Bb4` (MIDI `40..70`, Bass or Tenor clef)
+- **Trumpet** (`trumpet`): `E3..C6` concert / `F#3..D6` written in Bb (MIDI `52..84`, Treble clef)
 
 ### GTK4 Studio UI & Audio
 
@@ -40,7 +40,7 @@ After a 4-layer setup phase (`key_signature` → `musical_style` → `[time_sign
 ### Graphical Studio (GTK4)
 
 ```bash
-python3 main.py
+python3 main.py --instrument tuba
 # or directly via the system Python shebang:
 ./main.py
 ```

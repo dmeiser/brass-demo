@@ -10,6 +10,7 @@ from pathlib import Path
 import sys
 from typing import Any, List, Optional
 
+from piano_demo.abc_notation import render_abc_score
 from piano_demo.audio import PianoAudioSynth
 from piano_demo.config import load_config
 from piano_demo.decision_client import SystemOneDecisionClient
@@ -60,26 +61,75 @@ def build_sample_preview_snapshot(
 ) -> PianoStateSnapshot:
     """Create a monophonic solo brass composition + scroll snapshot for preview rendering."""
     spec = get_brass_instrument_spec(instrument or DEFAULT_BRASS_INSTRUMENT_ID)
-    base_midi = max(spec.midi_min + 4, min(spec.midi_max - 7, (spec.midi_min + spec.midi_max) // 2))
-    melody_offsets = [0, 4, 7, 5, 4, 2, 0, -2, 0, 4, 7, 9, 7, 5, 4, 0]
+    # Use idiomatic Bb major concert pitch anchored on each instrument's comfortable Bb
+    base_by_inst = {"tuba": 34, "euphonium": 46, "trumpet": 58}
+    base_midi = base_by_inst.get(
+        spec.id,
+        max(spec.midi_min + 4, min(spec.midi_max - 7, (spec.midi_min + spec.midi_max) // 2)),
+    )
+    # Flat-spelled note names for Bb major (Bb, C, D, Eb, F, G, A)
+    bb_flat_names = ("C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B")
+
+    def _spell_bb(midi_val: int) -> str:
+        return f"{bb_flat_names[midi_val % 12]}{(midi_val // 12) - 1}"
+
+    # Two 4/4 bars (16 ticks each) with a 2-tick breath rest at the end of each bar
+    phrase_events: list[tuple[int, int, str]] = [
+        # (semitone_offset, duration_ticks, articulation) -- M1: 4+2+2+4+2 = 14 ticks + 2 breath rest
+        (0, 4, "tenuto"),
+        (4, 2, "legato"),
+        (7, 2, "legato"),
+        (5, 4, "tenuto"),
+        (4, 2, "legato"),
+        (-1, 2, "rest"),  # breath rest ticks 14..15
+        # M2: 2+2+4+4+2 = 14 ticks + 2 breath rest
+        (2, 2, "legato"),
+        (0, 2, "legato"),
+        (4, 4, "tenuto"),
+        (7, 4, "marcato"),
+        (5, 2, "legato"),
+        (-1, 2, "rest"),  # breath rest ticks 30..31
+    ]
 
     scroll_notes: List[ScrollNote] = []
+    abc_ticks: list[dict[str, Any]] = []
     tick = 0
-    for idx, off in enumerate(melody_offsets):
-        dur = 4 if idx % 3 == 0 else 2
+    for off, dur, artic in phrase_events:
+        if artic == "rest":
+            for _ in range(dur):
+                abc_ticks.append({"measure": (tick // 16) + 1, "v1_notes": []})
+                tick += 1
+            continue
         midi_val = max(spec.midi_min, min(spec.midi_max, base_midi + off))
+        n_name = _spell_bb(midi_val)
         scroll_notes.append(
             ScrollNote(
                 start_tick=tick,
                 duration_ticks=dur,
                 midi=midi_val,
-                note_name=midi_to_note_name(midi_val),
+                note_name=n_name,
                 voice="V1",
                 measure=(tick // 16) + 1,
-                articulation="tenuto" if idx % 4 == 0 else "legato",
+                articulation=artic,
             )
         )
-        tick += dur
+        abc_ticks.append(
+            {
+                "measure": (tick // 16) + 1,
+                "v1_notes": [
+                    {
+                        "midi": midi_val,
+                        "note_name": n_name,
+                        "duration_beats": float(dur) * 0.25,
+                        "articulation": artic,
+                    }
+                ],
+            }
+        )
+        for _ in range(dur - 1):
+            tick += 1
+            abc_ticks.append({"measure": (tick // 16) + 1, "v1_notes": []})
+        tick += 1
 
     playhead_tick = 18
     active_sn = next(
@@ -98,22 +148,25 @@ def build_sample_preview_snapshot(
         )
     ]
 
-    abc_score = (
-        "X:1\n"
-        f"T:Solo {spec.display_name} Etude\n"
-        "M:4/4\n"
-        "L:1/16\n"
-        "Q:1/4=100\n"
-        "K:C\n"
-        f"V:1 clef={spec.default_clef.lower()} name=\"Solo\"\n"
-        "[V:1] C4 E2 G2 F4 E2 D2 | C4 B,2 C2 E4 G2 A2 |\n"
+    abc_result = render_abc_score(
+        header={
+            "title": f"Solo {spec.display_name} Etude",
+            "instrument": spec.id,
+            "key_signature": "Bb major",
+            "time_signature": "4/4",
+            "bpm": 100,
+            "v1_clef": spec.default_clef,
+            "opening_dynamic": "mp",
+        },
+        ticks=abc_ticks,
     )
+    abc_score = str(abc_result.get("abc") or "")
 
     return _make_dataclass_compat(
         PianoStateSnapshot,
         status="playing",
         instrument=spec.id,
-        key_signature="C major",
+        key_signature="Bb major",
         time_signature="4/4",
         bpm=100,
         measure=2,
@@ -128,6 +181,8 @@ def build_sample_preview_snapshot(
         v1_max_notes=1,
         v1_clef=spec.default_clef,
         v1_style="single_note",
+        beats_since_last_breath=0.5,
+        air_remaining=0.88,
         queued_events=14,
         prebuffer_target=8,
         current_stage="Playback",
@@ -327,7 +382,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             _maybe_reexec_system_python()
         raise
 
-    app = PianoDemoApp(config_path=args.config)
+    app = PianoDemoApp(config_path=args.config, instrument=args.instrument)
     return int(app.run(None))
 
 

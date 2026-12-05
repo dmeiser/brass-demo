@@ -48,7 +48,10 @@ class BrassInstrumentInfo:
     abc_min: str
     abc_max: str
     default_clef: str
-    transposition: str = "C"
+    transposition: str = "Concert pitch (C)"
+    tessitura_min: int = 0
+    tessitura_max: int = 0
+    transpose_semitones: int = 0
 
 
 DEFAULT_BRASS_INSTRUMENT_ID = _MODELS_DEFAULT_INSTRUMENT_ID
@@ -58,13 +61,16 @@ _FALLBACK_BRASS_LIST: Tuple[BrassInstrumentInfo, ...] = (
         id="tuba",
         display_name="Tuba",
         midi_min=28,
-        midi_max=65,
+        midi_max=60,
         note_min="E1",
-        note_max="F4",
+        note_max="C4",
         abc_min="E,,,",
-        abc_max="F",
+        abc_max="C",
         default_clef="Bass",
-        transposition="C",
+        transposition="Concert pitch (C)",
+        tessitura_min=34,
+        tessitura_max=55,
+        transpose_semitones=0,
     ),
     BrassInstrumentInfo(
         id="euphonium",
@@ -76,7 +82,10 @@ _FALLBACK_BRASS_LIST: Tuple[BrassInstrumentInfo, ...] = (
         abc_min="E,,",
         abc_max="_B",
         default_clef="Bass",
-        transposition="C",
+        transposition="Concert pitch (C)",
+        tessitura_min=46,
+        tessitura_max=65,
+        transpose_semitones=0,
     ),
     BrassInstrumentInfo(
         id="trumpet",
@@ -88,7 +97,10 @@ _FALLBACK_BRASS_LIST: Tuple[BrassInstrumentInfo, ...] = (
         abc_min="E,",
         abc_max="c'",
         default_clef="Treble",
-        transposition="Bb",
+        transposition="Bb transposing (+M2 written; ABC written pitch)",
+        tessitura_min=58,
+        tessitura_max=79,
+        transpose_semitones=-2,
     ),
 )
 
@@ -137,9 +149,6 @@ def format_instrument_range_text(instrument_id: Optional[str] = None) -> str:
 BG_COLOR = (0.067, 0.082, 0.114)
 CHASSIS_COLOR = (0.043, 0.051, 0.075)
 CHASSIS_BORDER = (0.153, 0.188, 0.263)
-FELT_DARK = (0.35, 0.05, 0.07)
-FELT_MAIN = (0.62, 0.11, 0.14)
-FELT_HIGHLIGHT = (0.85, 0.22, 0.24)
 
 # Solo voice: warm amber
 V1_LIGHT = (0.984, 0.573, 0.235)   # #fb923c
@@ -195,10 +204,54 @@ _SEMITONE_VALVE_COMBOS_4: Dict[int, Tuple[int, ...]] = {
 }
 
 _OPEN_HARMONICS: Dict[str, Tuple[int, ...]] = {
-    "tuba": (22, 34, 41, 46, 50, 53, 58, 62, 65, 70),
-    "euphonium": (34, 46, 53, 58, 62, 65, 68, 70, 74),
+    "tuba": (22, 34, 41, 46, 50, 53, 58, 62),
+    "euphonium": (34, 46, 53, 58, 62, 65, 70, 74),
     "trumpet": (58, 65, 70, 74, 77, 82, 86),  # Concert pitches for written Bb trumpet C4..E6
 }
+
+_NOTE_NAMES_FLAT = (
+    "C",
+    "Db",
+    "D",
+    "Eb",
+    "E",
+    "F",
+    "Gb",
+    "G",
+    "Ab",
+    "A",
+    "Bb",
+    "B",
+)
+
+
+def _midi_to_flat_note_name(midi: int) -> str:
+    octave = (midi // 12) - 1
+    return f"{_NOTE_NAMES_FLAT[midi % 12]}{octave}"
+
+
+def format_brass_pitch_label(
+    instrument_id: Optional[str],
+    midi: int,
+    note_name: Optional[str] = None,
+) -> str:
+    """Format pitch label, showing written + concert pitch for transposing brass (Bb Trumpet)."""
+    norm_id = normalize_brass_instrument_id(instrument_id)
+    spec = get_brass_instrument_spec(norm_id)
+    concert_name = (note_name or "").strip() or midi_to_note_name(midi)
+    transpose_semi = getattr(spec, "transpose_semitones", None)
+    if transpose_semi is None:
+        transpose_semi = -2 if norm_id == "trumpet" else 0
+    if transpose_semi != 0:
+        written_midi = midi - int(transpose_semi)
+        prefer_flats = "b" in concert_name or "♭" in concert_name
+        written_name = (
+            _midi_to_flat_note_name(written_midi)
+            if prefer_flats
+            else midi_to_note_name(written_midi)
+        )
+        return f"Written {written_name} (Concert {concert_name})"
+    return concert_name
 
 
 def get_brass_valve_fingering(
@@ -348,7 +401,8 @@ def _draw_solo_status_pill(
     """Draw a compact monophonic solo status pill right-aligned at `right_x`."""
     style_lbl = format_style_label(getattr(snapshot, "v1_style", "idle"), compact=True)
     if active_note is not None:
-        note_lbl = active_note.note_name or midi_to_note_name(active_note.midi)
+        inst_id = normalize_brass_instrument_id(getattr(snapshot, "instrument", DEFAULT_BRASS_INSTRUMENT_ID))
+        note_lbl = format_brass_pitch_label(inst_id, active_note.midi, active_note.note_name)
         text = f"SOLO · {note_lbl}"
         is_active = True
     else:
@@ -1198,7 +1252,7 @@ def _draw_telemetry_panel(
     if primary_note is not None:
         primary_valves, primary_combo = get_brass_valve_fingering(inst_id, primary_note.midi)
         primary_color = V1_LIGHT
-        primary_name = primary_note.note_name or midi_to_note_name(primary_note.midi)
+        primary_name = format_brass_pitch_label(inst_id, primary_note.midi, primary_note.note_name)
     else:
         primary_valves, primary_combo = (), "Idle"
         primary_color = (0.50, 0.56, 0.66)
@@ -1297,7 +1351,7 @@ def _draw_telemetry_panel(
             bold=False,
         )
     else:
-        n_name = primary_note.note_name or midi_to_note_name(primary_note.midi)
+        n_name = format_brass_pitch_label(inst_id, primary_note.midi, primary_note.note_name)
         _, combo = get_brass_valve_fingering(inst_id, primary_note.midi)
         artic = str(getattr(primary_note, "articulation", "") or "").strip()
         chip_txt = f"{n_name} ({combo})" + (f" · {artic}" if artic else "")
