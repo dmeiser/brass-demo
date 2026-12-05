@@ -1,4 +1,4 @@
-"""Thread-safety and staggered chord roll tests for piano_demo.audio."""
+"""Thread-safety and monophonic transition tests for piano_demo.audio."""
 
 from __future__ import annotations
 
@@ -11,22 +11,25 @@ import types
 import unittest
 from unittest import mock
 
-from piano_demo.audio import PianoAudioSynth, synthesize_chord_pcm
-from piano_demo.models import ActiveNote, PedalState, midi_to_freq, midi_to_note_name
+from piano_demo.audio import PianoAudioSynth, synthesize_brass_pcm, synthesize_chord_pcm
+from piano_demo.models import ActiveNote, midi_to_freq, midi_to_note_name
 
 
-def _make_note(midi: int, onset_offset_sec: float = 0.0, duration_beats: float = 1.0) -> ActiveNote:
-    note = ActiveNote(
+def _make_note(
+    midi: int,
+    duration_beats: float = 1.0,
+    velocity: int = 100,
+    articulation: str = "legato",
+) -> ActiveNote:
+    return ActiveNote(
         midi=midi,
         note_name=midi_to_note_name(midi),
         voice="V1",
         duration_beats=duration_beats,
         remaining_beats=duration_beats,
-        velocity=100,
-        articulation="legato",
+        velocity=velocity,
+        articulation=articulation,
     )
-    setattr(note, "onset_offset_sec", onset_offset_sec)
-    return note
 
 
 def _goertzel_power(samples: tuple[int, ...], freq_hz: float, sample_rate: int) -> float:
@@ -186,7 +189,7 @@ class TestAudioThreadSafety(unittest.TestCase):
         with mock.patch.dict(sys.modules, {"pyaudio": fake_pyaudio}):
             synth = PianoAudioSynth(enabled=True, sample_rate=22050)
             long_note = _make_note(60, duration_beats=4.0)
-            synth.play_notes([long_note], bpm=60, pedals=PedalState(sustain=True))
+            synth.play_notes([long_note], bpm=60)
 
             self.assertTrue(
                 tracker.first_write_event.wait(timeout=2.0),
@@ -201,13 +204,12 @@ class TestAudioThreadSafety(unittest.TestCase):
             # Wait briefly to confirm stream closes cleanly on worker without further writes.
             time.sleep(0.05)
             writes_after_stop = sum(len(s.write_sizes) for inst in tracker.instances for s in inst.streams)
-            # 2.5s @ 22050Hz 16-bit mono = 110250 bytes (~108 chunks of 1024); stop should halt very early.
             self.assertLess(writes_after_stop, 15)
 
             synth.close()
             # Idempotent second close and post-close play_notes should be safe no-ops.
             synth.close()
-            synth.play_notes([long_note], bpm=120, pedals=PedalState())
+            synth.play_notes([long_note], bpm=120)
 
         tracker.assert_single_worker_thread(self)
         self.assertEqual(len(tracker.instances), 1)
@@ -220,8 +222,8 @@ class TestAudioThreadSafety(unittest.TestCase):
         fake_pyaudio = _make_fake_pyaudio_module(tracker, write_delay_sec=0.002)
 
         errors: list[BaseException] = []
-        notes_c = [_make_note(60, duration_beats=1.0), _make_note(64, onset_offset_sec=0.04, duration_beats=1.0)]
-        notes_g = [_make_note(55, duration_beats=1.0), _make_note(67, duration_beats=1.0)]
+        notes_c = [_make_note(60, duration_beats=1.0)]
+        notes_g = [_make_note(55, duration_beats=1.0)]
 
         with mock.patch.dict(sys.modules, {"pyaudio": fake_pyaudio}):
             synth = PianoAudioSynth(enabled=True, sample_rate=22050)
@@ -232,7 +234,6 @@ class TestAudioThreadSafety(unittest.TestCase):
                         synth.play_notes(
                             notes_c if (i + idx) % 2 == 0 else notes_g,
                             bpm=120,
-                            pedals=PedalState(sustain=(i % 3 == 0), soft=(i % 5 == 0)),
                         )
                         time.sleep(0.001)
                 except BaseException as exc:  # pragma: no cover
@@ -267,7 +268,7 @@ class TestAudioThreadSafety(unittest.TestCase):
             # Trigger one clean final playback so at least one stream is guaranteed exercised.
             synth.set_enabled(True)
             tracker.first_write_event.clear()
-            synth.play_notes(notes_c, bpm=180, pedals=PedalState())
+            synth.play_notes(notes_c, bpm=180)
             self.assertTrue(tracker.first_write_event.wait(timeout=2.0))
 
             synth.close()
@@ -288,7 +289,7 @@ class TestAudioThreadSafety(unittest.TestCase):
         with mock.patch.dict(sys.modules, {"pyaudio": fake_pyaudio}):
             with mock.patch("piano_demo.audio.shutil.which", return_value=None):
                 synth = PianoAudioSynth(enabled=True, sample_rate=22050)
-                synth.play_notes([_make_note(60)], bpm=120, pedals=PedalState())
+                synth.play_notes([_make_note(60)], bpm=120)
                 deadline = time.monotonic() + 2.0
                 while time.monotonic() < deadline and not tracker.instances:
                     time.sleep(0.01)
@@ -298,7 +299,7 @@ class TestAudioThreadSafety(unittest.TestCase):
         tracker.assert_single_worker_thread(self)
         self.assertEqual(len(tracker.instances), 1)
 
-    def test_polyphonic_mixer_overlaps_16th_note_strikes_without_cutting_off_held_bass(self) -> None:
+    def test_monophonic_mixer_cuts_off_prior_note_cleanly_on_new_note(self) -> None:
         sr = 22050
         tracker = _StrictCallTracker()
         fake_pyaudio = _make_fake_pyaudio_module(
@@ -307,12 +308,13 @@ class TestAudioThreadSafety(unittest.TestCase):
             capture_pcm=True,
         )
 
-        c2 = _make_note(36, duration_beats=2.0)   # C2 (~65.41 Hz), 1.0s at 120 BPM
-        e5 = _make_note(76, duration_beats=0.25)  # E5 (~659.25 Hz), 16th note (clamped >= 0.15s)
+        # Use non-harmonic pitches (F2=41 ~87.31 Hz and E5=76 ~659.25 Hz) so harmonics don't collide.
+        f2 = _make_note(41, duration_beats=2.0)   # 1.0s at 120 BPM
+        e5 = _make_note(76, duration_beats=1.0)   # 0.5s at 120 BPM
 
         with mock.patch.dict(sys.modules, {"pyaudio": fake_pyaudio}):
-            synth = PianoAudioSynth(enabled=True, sample_rate=sr)
-            synth.play_notes([c2], bpm=120, pedals=PedalState(sustain=False, soft=False))
+            synth = PianoAudioSynth(enabled=True, sample_rate=sr, instrument="euphonium")
+            synth.play_notes([f2], bpm=120)
 
             self.assertTrue(
                 tracker.first_write_event.wait(timeout=2.0),
@@ -324,7 +326,7 @@ class TestAudioThreadSafety(unittest.TestCase):
             strike_frame_idx = len(stream.written_frames)
             self.assertGreaterEqual(strike_frame_idx, 2)
 
-            synth.play_notes([e5], bpm=120, pedals=PedalState(sustain=False, soft=False))
+            synth.play_notes([e5], bpm=120)
 
             deadline = time.monotonic() + 2.0
             while time.monotonic() < deadline and not stream._closed:
@@ -337,104 +339,51 @@ class TestAudioThreadSafety(unittest.TestCase):
         self.assertEqual(len(tracker.instances), 1)
         self.assertEqual(len(tracker.instances[0].streams), 1)
 
-        f_c2 = midi_to_freq(36)
-        f_e5 = midi_to_freq(76)
+        freq_f2 = midi_to_freq(41)
+        freq_e5 = midi_to_freq(76)
 
-        # Pre-strike frames: only C2 should be sounding.
+        # Pre-transition frames: only F2 should be sounding.
         pre_pcm = b"".join(stream.written_frames[:strike_frame_idx])
         pre_samples = struct.unpack(f"<{len(pre_pcm) // 2}h", pre_pcm)
-        p_pre_c2 = _goertzel_power(pre_samples, f_c2, sr)
-        p_pre_e5 = _goertzel_power(pre_samples, f_e5, sr)
-        self.assertGreater(p_pre_c2, 1e5)
-        self.assertGreater(p_pre_c2, p_pre_e5 * 20.0)
+        p_pre_f2 = _goertzel_power(pre_samples, freq_f2, sr)
+        p_pre_e5 = _goertzel_power(pre_samples, freq_e5, sr)
+        self.assertGreater(p_pre_f2, 1e5)
+        self.assertGreater(p_pre_f2, p_pre_e5 * 20.0)
 
-        # Overlapping frames right after E5 strike: BOTH C2 and E5 must sound simultaneously!
-        overlap_frames = stream.written_frames[strike_frame_idx + 1 : strike_frame_idx + 6]
-        self.assertEqual(len(overlap_frames), 5)
-        ov_pcm = b"".join(overlap_frames)
-        ov_samples = struct.unpack(f"<{len(ov_pcm) // 2}h", ov_pcm)
-        p_ov_c2 = _goertzel_power(ov_samples, f_c2, sr)
-        p_ov_e5 = _goertzel_power(ov_samples, f_e5, sr)
-        self.assertGreater(p_ov_c2, 1e4)
-        self.assertGreater(p_ov_e5, 1e4)
-
-        # Post-E5 tail frames: C2 must continue ringing after the short 16th-note E5 decays.
-        tail_frames = stream.written_frames[strike_frame_idx + 10 : strike_frame_idx + 20]
-        self.assertGreaterEqual(len(tail_frames), 5)
-        tail_pcm = b"".join(tail_frames)
-        tail_samples = struct.unpack(f"<{len(tail_pcm) // 2}h", tail_pcm)
-        p_tail_c2 = _goertzel_power(tail_samples, f_c2, sr)
-        p_tail_e5 = _goertzel_power(tail_samples, f_e5, sr)
-        self.assertGreater(p_tail_c2, 1e4)
-        self.assertGreater(p_tail_c2, p_tail_e5 * 20.0)
+        # Steady frames after the ~18ms transition fade-out: E5 dominates and F2 is silenced!
+        post_frames = stream.written_frames[strike_frame_idx + 3 : strike_frame_idx + 12]
+        self.assertGreaterEqual(len(post_frames), 5)
+        post_pcm = b"".join(post_frames)
+        post_samples = struct.unpack(f"<{len(post_pcm) // 2}h", post_pcm)
+        p_post_f2 = _goertzel_power(post_samples, freq_f2, sr)
+        p_post_e5 = _goertzel_power(post_samples, freq_e5, sr)
+        self.assertGreater(p_post_e5, 1e5)
+        self.assertGreater(p_post_e5, p_post_f2 * 25.0)
 
 
-class TestStaggeredChordRollSynthesis(unittest.TestCase):
-    def test_zero_onset_backward_compatible(self) -> None:
-        plain = [
-            ActiveNote(60, "C4", "V1", 1.0, 1.0, 100, "legato"),
-            ActiveNote(64, "E4", "V1", 1.0, 1.0, 100, "legato"),
-        ]
-        with_zero = [
-            _make_note(60, onset_offset_sec=0.0),
-            _make_note(64, onset_offset_sec=0.0),
-        ]
-        with_negative = [
-            _make_note(60, onset_offset_sec=-0.05),
-            _make_note(64, onset_offset_sec=-0.10),
-        ]
+class TestMonophonicBrassSynthesis(unittest.TestCase):
+    def test_synthesize_enforces_strict_monophony_and_clean_taper(self) -> None:
         sr = 22050
         dur = 0.25
-        pcm_plain = synthesize_chord_pcm(plain, dur, sample_rate=sr)
-        pcm_zero = synthesize_chord_pcm(with_zero, dur, sample_rate=sr)
-        pcm_neg = synthesize_chord_pcm(with_negative, dur, sample_rate=sr)
+        # Use non-harmonic pitches (C3=48 ~130.81Hz, F#4=66 ~369.99Hz)
+        n1 = _make_note(48)
+        n2 = _make_note(66)
+
+        pcm_single = synthesize_brass_pcm([n1], dur, sample_rate=sr, instrument="euphonium")
+        pcm_multi = synthesize_chord_pcm([n1, n2], dur, sample_rate=sr, instrument="euphonium")
 
         expected_bytes = int(round(dur * sr)) * 2
-        self.assertEqual(len(pcm_plain), expected_bytes)
-        self.assertEqual(pcm_plain, pcm_zero)
-        self.assertEqual(pcm_plain, pcm_neg)
+        self.assertEqual(len(pcm_single), expected_bytes)
+        self.assertEqual(pcm_single, pcm_multi)
 
-    def test_staggered_chord_roll_timing_and_spectrum(self) -> None:
-        sr = 22050
-        dur = 0.25
-        n1 = _make_note(48, onset_offset_sec=0.00)  # C3 ~130.81 Hz
-        n2 = _make_note(64, onset_offset_sec=0.05)  # E4 ~329.63 Hz
-        n3 = _make_note(79, onset_offset_sec=0.10)  # G5 ~783.99 Hz
+        samples = struct.unpack(f"<{len(pcm_single) // 2}h", pcm_single)
+        p_c3 = _goertzel_power(samples, midi_to_freq(48), sr)
+        p_fs4 = _goertzel_power(samples, midi_to_freq(66), sr)
+        self.assertGreater(p_c3, 1e5)
+        self.assertGreater(p_c3, p_fs4 * 25.0)
 
-        pcm = synthesize_chord_pcm([n1, n2, n3], dur, sample_rate=sr)
-        expected_samples = int(round(dur * sr)) + int(round(0.10 * sr))
-        self.assertEqual(len(pcm), expected_samples * 2)
-
-        samples = struct.unpack(f"<{len(pcm) // 2}h", pcm)
-
-        # Window 1: [0.00s .. 0.048s) -> ONLY C3 has struck; E4 & G5 must be absent.
-        w1 = samples[0 : int(0.048 * sr)]
-        p_w1_c3 = _goertzel_power(w1, midi_to_freq(48), sr)
-        p_w1_e4 = _goertzel_power(w1, midi_to_freq(64), sr)
-        p_w1_g5 = _goertzel_power(w1, midi_to_freq(79), sr)
-        self.assertGreater(p_w1_c3, 1e5)
-        self.assertGreater(p_w1_c3, p_w1_e4 * 25.0)
-        self.assertGreater(p_w1_c3, p_w1_g5 * 50.0)
-
-        # Window 2: [0.055s .. 0.098s) -> C3 and E4 sounding; G5 still absent.
-        w2 = samples[int(0.055 * sr) : int(0.098 * sr)]
-        p_w2_c3 = _goertzel_power(w2, midi_to_freq(48), sr)
-        p_w2_e4 = _goertzel_power(w2, midi_to_freq(64), sr)
-        p_w2_g5 = _goertzel_power(w2, midi_to_freq(79), sr)
-        self.assertGreater(p_w2_c3, 1e4)
-        self.assertGreater(p_w2_e4, 1e5)
-        self.assertGreater(p_w2_e4, p_w2_g5 * 25.0)
-
-        # Window 3: [0.105s .. 0.22s) -> All three notes (C3, E4, G5) sounding!
-        w3 = samples[int(0.105 * sr) : int(0.22 * sr)]
-        p_w3_c3 = _goertzel_power(w3, midi_to_freq(48), sr)
-        p_w3_e4 = _goertzel_power(w3, midi_to_freq(64), sr)
-        p_w3_g5 = _goertzel_power(w3, midi_to_freq(79), sr)
-        self.assertGreater(p_w3_c3, 1e4)
-        self.assertGreater(p_w3_e4, 1e4)
-        self.assertGreater(p_w3_g5, 1e5)
-
-        # Last staggered note (G5 at 0.10s) tapers cleanly to near-zero at the end.
+        # Clean attack from 0 and clean release taper to near-zero at the end.
+        self.assertLess(abs(samples[0]), 50)
         self.assertLess(max(abs(s) for s in samples[-16:]), 350)
 
 

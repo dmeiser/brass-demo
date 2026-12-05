@@ -1,4 +1,4 @@
-"""Pure-Python additive brass PCM synthesis and non-blocking polyphonic audio playback."""
+"""Pure-Python brass PCM synthesis and non-blocking monophonic audio playback."""
 
 from __future__ import annotations
 
@@ -16,8 +16,6 @@ import wave
 from piano_demo.models import (
     DEFAULT_INSTRUMENT_ID,
     ActiveNote,
-    BrassInstrumentId,
-    PedalState,
     midi_to_freq,
     normalize_instrument_id,
 )
@@ -27,87 +25,81 @@ from piano_demo.models import (
 class _BrassSynthProfile:
     harmonics: tuple[float, ...]
     attack_sec: float
-    soft_attack_sec: float
-    decay_base: float
-    bright_damp: float
-    soft_bright_damp: float
+    settle_sec: float
+    settle_level: float
+    sustain_decay_rate: float
+    bright_min: float
+    bright_max: float
+    vibrato_hz: float
+    vibrato_depth: float
+    vibrato_delay_sec: float
+    breath_attack_level: float
+    breath_sustain_level: float
+    breath_lp_alpha: float
 
 
 _BRASS_PROFILES: dict[str, _BrassSynthProfile] = {
-    BrassInstrumentId.TUBA.value: _BrassSynthProfile(
-        harmonics=(1.0, 0.65, 0.40, 0.22, 0.10, 0.04),
-        attack_sec=0.032,
-        soft_attack_sec=0.045,
-        decay_base=0.45,
-        bright_damp=0.86,
-        soft_bright_damp=0.68,
+    "tuba": _BrassSynthProfile(
+        harmonics=(1.0, 0.58, 0.34, 0.18, 0.09, 0.04, 0.015),
+        attack_sec=0.042,
+        settle_sec=0.055,
+        settle_level=0.92,
+        sustain_decay_rate=0.14,
+        bright_min=0.30,
+        bright_max=0.68,
+        vibrato_hz=4.2,
+        vibrato_depth=0.0018,
+        vibrato_delay_sec=0.15,
+        breath_attack_level=0.022,
+        breath_sustain_level=0.005,
+        breath_lp_alpha=0.08,
     ),
-    BrassInstrumentId.BARITONE_EUPHONIUM.value: _BrassSynthProfile(
-        harmonics=(1.0, 0.72, 0.48, 0.28, 0.14, 0.06),
-        attack_sec=0.024,
-        soft_attack_sec=0.036,
-        decay_base=0.55,
-        bright_damp=0.90,
-        soft_bright_damp=0.70,
+    "euphonium": _BrassSynthProfile(
+        # Smooth, warm, mellow conical-bore richness of a euphonium.
+        harmonics=(1.0, 0.72, 0.45, 0.24, 0.11, 0.045, 0.018),
+        attack_sec=0.030,
+        settle_sec=0.050,
+        settle_level=0.93,
+        sustain_decay_rate=0.12,
+        bright_min=0.34,
+        bright_max=0.76,
+        vibrato_hz=5.0,
+        vibrato_depth=0.0032,
+        vibrato_delay_sec=0.11,
+        breath_attack_level=0.020,
+        breath_sustain_level=0.005,
+        breath_lp_alpha=0.11,
     ),
-    BrassInstrumentId.TRUMPET.value: _BrassSynthProfile(
-        harmonics=(0.90, 1.0, 0.78, 0.52, 0.32, 0.18, 0.09),
-        attack_sec=0.014,
-        soft_attack_sec=0.024,
-        decay_base=0.65,
-        bright_damp=0.95,
-        soft_bright_damp=0.74,
+    "trumpet": _BrassSynthProfile(
+        # Bright, focused cylindrical-bore lead brass with strong upper harmonics.
+        harmonics=(0.82, 1.0, 0.84, 0.62, 0.42, 0.26, 0.15, 0.08, 0.04),
+        attack_sec=0.016,
+        settle_sec=0.040,
+        settle_level=0.90,
+        sustain_decay_rate=0.10,
+        bright_min=0.42,
+        bright_max=0.90,
+        vibrato_hz=5.5,
+        vibrato_depth=0.0035,
+        vibrato_delay_sec=0.10,
+        breath_attack_level=0.030,
+        breath_sustain_level=0.006,
+        breath_lp_alpha=0.18,
     ),
 }
 
 _FRAME_SAMPLES = 512
-_MAX_VOICES = 48
 _MAX_CLI_PROCS = 8
 _MAX_NOTE_DURATION_SEC = 3.5
+_TRANSITION_FADE_SEC = 0.018
 
 
-def _build_brass_voice_params(
-    note: ActiveNote,
-    sample_rate: int,
-    soft: bool,
-    poly_norm: float,
-    instrument: str,
-) -> tuple[int, float, float, list[list[float]]]:
-    """Compute attack samples, initial envelope, decay step, and harmonic oscillators."""
-    profile = _BRASS_PROFILES[normalize_instrument_id(instrument)]
-    attack_sec = profile.soft_attack_sec if soft else profile.attack_sec
-    attack_samples = max(1, int(attack_sec * sample_rate))
-
-    vel = max(1, min(127, int(note.velocity)))
-    soft_scale = 0.60 if soft else 1.0
-    env = ((vel / 127.0) ** 1.35) * soft_scale * poly_norm
-
-    # Brass sustains breath with gentle rolloff; staccato decays noticeably faster.
-    pitch_factor = max(0.5, min(1.8, (int(note.midi) / 60.0) ** 0.75))
-    artic_lower = (note.articulation or "").lower()
-    if "stacc" in artic_lower:
-        decay_rate = 5.2 * pitch_factor
-    elif "tenuto" in artic_lower or "legato" in artic_lower:
-        decay_rate = profile.decay_base * 0.75 * pitch_factor
-    else:
-        decay_rate = profile.decay_base * pitch_factor
-    decay_step = math.exp(-decay_rate / sample_rate)
-
-    nyquist = sample_rate * 0.48
-    freq = midi_to_freq(int(note.midi))
-    bright_base = profile.soft_bright_damp if soft else profile.bright_damp
-    harmonics: list[list[float]] = []
-    for h_idx, base_w in enumerate(profile.harmonics, start=1):
-        h_freq = freq * h_idx
-        if h_freq >= nyquist:
-            break
-        bright_damp = bright_base ** (h_idx - 1)
-        high_pitch_damp = 1.0 / (1.0 + max(0.0, (int(note.midi) - 72) * 0.03 * (h_idx - 1)))
-        amp = base_w * bright_damp * high_pitch_damp
-        omega = 2.0 * math.pi * h_freq / sample_rate
-        harmonics.append([amp, 2.0 * math.cos(omega), 0.0, math.sin(omega)])
-
-    return attack_samples, env, decay_step, harmonics
+def _resolve_brass_profile(instrument: str) -> _BrassSynthProfile:
+    key = (instrument or "").strip().lower()
+    if key in _BRASS_PROFILES:
+        return _BRASS_PROFILES[key]
+    norm = normalize_instrument_id(instrument)
+    return _BRASS_PROFILES.get(norm, _BRASS_PROFILES["tuba"])
 
 
 def _float_mix_to_pcm16(mix: list[float]) -> tuple[bytes, int]:
@@ -136,19 +128,44 @@ def _fade_out_pcm16(last_sample: int, fade_samples: int = 64) -> bytes:
     return pcm.tobytes()
 
 
-class _ActiveVoice:
-    """Single ringing piano partial bank rendered incrementally frame-by-frame."""
+class _BrassVoice:
+    """Single monophonic brass voice with dynamic brightness, breath envelope, and vibrato."""
 
     __slots__ = (
         "midi",
-        "delay_samples",
+        "sample_rate",
         "total_samples",
         "sample_idx",
         "attack_samples",
+        "settle_samples",
         "release_samples",
-        "env",
-        "decay_step",
+        "base_amp",
+        "settle_level",
+        "sustain_decay_step",
+        "sustain_env",
+        "base_omega",
+        "bright_min",
+        "bright_max",
+        "vibrato_omega",
+        "vibrato_depth",
+        "vibrato_delay_samples",
+        "vibrato_ramp_samples",
+        "breath_attack_level",
+        "breath_sustain_level",
+        "breath_lp_alpha",
         "harmonics",
+        "c1",
+        "s1",
+        "vib_c",
+        "vib_s",
+        "vib_dc",
+        "vib_ds",
+        "noise_state",
+        "noise_lp",
+        "accent_boost",
+        "fading_out",
+        "fade_remaining",
+        "fade_total",
         "finished",
     )
 
@@ -157,81 +174,251 @@ class _ActiveVoice:
         note: ActiveNote,
         duration_sec: float,
         sample_rate: int,
-        soft: bool,
-        poly_norm: float,
         instrument: str = DEFAULT_INSTRUMENT_ID,
     ) -> None:
         self.midi = int(note.midi)
-        onset_offset_sec = max(0.0, float(getattr(note, "onset_offset_sec", 0.0)))
-        self.delay_samples = int(round(onset_offset_sec * sample_rate))
-        self.total_samples = max(1, int(round(duration_sec * sample_rate)))
-        self.sample_idx = 0
-        self.release_samples = max(1, min(self.total_samples // 4, int(0.03 * sample_rate)))
+        self.sample_rate = max(1, int(sample_rate))
+        profile = _resolve_brass_profile(instrument)
 
-        self.attack_samples, self.env, self.decay_step, self.harmonics = _build_brass_voice_params(
-            note,
-            sample_rate=sample_rate,
-            soft=soft,
-            poly_norm=poly_norm,
-            instrument=instrument,
-        )
+        artic_lower = (note.articulation or "").lower()
+        is_staccato = "stacc" in artic_lower
+        is_accent = "accent" in artic_lower or "marc" in artic_lower
+        is_tenuto = "tenuto" in artic_lower or "legato" in artic_lower
+
+        raw_samples = max(1, int(round(duration_sec * self.sample_rate)))
+        if is_staccato:
+            self.total_samples = max(int(0.05 * self.sample_rate), min(raw_samples, int(0.22 * self.sample_rate)))
+        else:
+            self.total_samples = raw_samples
+        self.sample_idx = 0
+
+        vel = max(1, min(127, int(note.velocity)))
+        vel_norm = vel / 127.0
+
+        attack_scale = 0.78 if (is_accent or is_staccato) else (1.08 if is_tenuto else 1.0)
+        self.attack_samples = max(1, int(round(profile.attack_sec * attack_scale * self.sample_rate)))
+        self.settle_samples = max(1, int(round(profile.settle_sec * self.sample_rate)))
+        rel_sec = 0.025 if is_staccato else 0.038
+        self.release_samples = max(1, min(self.total_samples // 3, int(round(rel_sec * self.sample_rate))))
+
+        self.base_amp = (vel_norm ** 1.15) * 0.62
+        self.settle_level = 0.96 if is_tenuto else profile.settle_level
+        self.accent_boost = 1.12 if is_accent else 1.0
+
+        decay_rate = profile.sustain_decay_rate * (0.75 if is_tenuto else 1.0)
+        self.sustain_decay_step = math.exp(-decay_rate / self.sample_rate)
+        self.sustain_env = 1.0
+
+        freq = midi_to_freq(self.midi)
+        self.base_omega = 2.0 * math.pi * freq / self.sample_rate
+
+        # Non-linear brass brightness: louder velocity opens upper harmonics more.
+        vel_bright = 0.62 + 0.38 * (vel_norm ** 0.85)
+        artic_bright = 1.06 if is_accent else 1.0
+        self.bright_min = profile.bright_min * vel_bright
+        self.bright_max = min(0.98, profile.bright_max * vel_bright * artic_bright)
+
+        self.vibrato_omega = 2.0 * math.pi * profile.vibrato_hz / self.sample_rate
+        self.vibrato_depth = 0.0 if is_staccato else profile.vibrato_depth
+        self.vibrato_delay_samples = int(round(profile.vibrato_delay_sec * self.sample_rate))
+        self.vibrato_ramp_samples = max(1, int(round(0.12 * self.sample_rate)))
+
+        self.breath_attack_level = profile.breath_attack_level * (1.25 if is_accent else 1.0)
+        self.breath_sustain_level = profile.breath_sustain_level
+        self.breath_lp_alpha = profile.breath_lp_alpha
+
+        nyquist = self.sample_rate * 0.48
+        harmonics: list[float] = []
+        for h_idx, base_w in enumerate(profile.harmonics, start=1):
+            if freq * h_idx >= nyquist:
+                break
+            high_pitch_damp = 1.0 / (1.0 + max(0.0, (self.midi - 72) * 0.025 * max(0, h_idx - 2)))
+            harmonics.append(base_w * high_pitch_damp)
+        # Normalize harmonic sum roughly so perceived loudness stays balanced across instruments.
+        h_norm = max(1.0, sum(harmonics) * 0.52)
+        self.harmonics = tuple(w / h_norm for w in harmonics)
+
+        # Fundamental unit phasor (cos, sin) and vibrato LFO phasor.
+        self.c1 = 1.0
+        self.s1 = 0.0
+        self.vib_c = 1.0
+        self.vib_s = 0.0
+        self.vib_dc = math.cos(self.vibrato_omega)
+        self.vib_ds = math.sin(self.vibrato_omega)
+
+        self.noise_state = (self.midi * 747796405 + 2891336453) & 0xFFFFFFFF
+        self.noise_lp = 0.0
+
+        self.fading_out = False
+        self.fade_remaining = 0
+        self.fade_total = 1
         self.finished = not self.harmonics
+
+    def begin_fade_out(self, fade_samples: int) -> None:
+        """Initiate a short click-free fade-out when another monophonic note takes over."""
+        if self.finished or self.fading_out:
+            return
+        self.fading_out = True
+        self.fade_total = max(1, min(fade_samples, max(1, self.total_samples - self.sample_idx)))
+        self.fade_remaining = self.fade_total
 
     def render_into(self, mix: list[float], num_frames: int) -> bool:
         """Accumulate up to num_frames samples into mix; return True while still active."""
         if self.finished:
             return False
-        if self.delay_samples >= num_frames:
-            self.delay_samples -= num_frames
-            return True
 
-        start_pos = self.delay_samples
-        self.delay_samples = 0
         remaining = self.total_samples - self.sample_idx
-        frames_to_render = min(num_frames - start_pos, remaining)
+        if self.fading_out:
+            remaining = min(remaining, self.fade_remaining)
+        frames_to_render = min(num_frames, remaining)
         if frames_to_render <= 0:
             self.finished = True
             return False
 
         harmonics = self.harmonics
+        num_harmonics = len(harmonics)
         attack_samples = self.attack_samples
+        settle_samples = self.settle_samples
         release_samples = self.release_samples
         total_samples = self.total_samples
-        decay_step = self.decay_step
-        env = self.env
+        base_amp = self.base_amp
+        settle_level = self.settle_level
+        accent_boost = self.accent_boost
+        sustain_decay_step = self.sustain_decay_step
+        sustain_env = self.sustain_env
+        bright_min = self.bright_min
+        bright_max = self.bright_max
+        bright_span = bright_max - bright_min
+
+        base_omega = self.base_omega
+        vib_depth = self.vibrato_depth
+        vib_delay = self.vibrato_delay_samples
+        vib_ramp = self.vibrato_ramp_samples
+        vib_dc = self.vib_dc
+        vib_ds = self.vib_ds
+        vib_c = self.vib_c
+        vib_s = self.vib_s
+        c1 = self.c1
+        s1 = self.s1
+
+        breath_att = self.breath_attack_level
+        breath_sus = self.breath_sustain_level
+        breath_alpha = self.breath_lp_alpha
+        noise_state = self.noise_state
+        noise_lp = self.noise_lp
+
+        fading_out = self.fading_out
+        fade_remaining = self.fade_remaining
+        fade_total = self.fade_total
         sample_idx = self.sample_idx
 
-        for offset in range(frames_to_render):
-            val = 0.0
-            for osc in harmonics:
-                amp, k, y0, y1 = osc
-                val += amp * y0
-                osc[2] = y1
-                osc[3] = k * y1 - y0
+        dc = math.cos(base_omega)
+        ds = math.sin(base_omega)
 
-            att = (sample_idx + 1) / attack_samples if sample_idx < attack_samples else 1.0
+        for offset in range(frames_to_render):
+            # Update vibrato LFO and fundamental step at control rate (every 16 samples).
+            if (sample_idx & 15) == 0:
+                if vib_depth > 0.0 and sample_idx > vib_delay:
+                    ramp = min(1.0, (sample_idx - vib_delay) / vib_ramp)
+                    omega = base_omega * (1.0 + vib_depth * ramp * vib_s)
+                    dc = math.cos(omega)
+                    ds = math.sin(omega)
+                # Keep phasors on unit circle.
+                r1 = 0.5 * (3.0 - (c1 * c1 + s1 * s1))
+                c1 *= r1
+                s1 *= r1
+                rv = 0.5 * (3.0 - (vib_c * vib_c + vib_s * vib_s))
+                vib_c *= rv
+                vib_s *= rv
+
+            # Advance vibrato phasor.
+            vc_next = vib_c * vib_dc - vib_s * vib_ds
+            vs_next = vib_c * vib_ds + vib_s * vib_dc
+            vib_c = vc_next
+            vib_s = vs_next
+
+            # Advance fundamental phasor.
+            c1_next = c1 * dc - s1 * ds
+            s1_next = c1 * ds + s1 * dc
+            c1 = c1_next
+            s1 = s1_next
+
+            # Attack, settle, sustain, and release breath envelope.
+            if sample_idx < attack_samples:
+                # Smooth raised-cosine attack for lip-buzz onset without click.
+                t_att = (sample_idx + 1) / attack_samples
+                att_env = 0.5 * (1.0 - math.cos(math.pi * t_att)) * accent_boost
+                brightness = bright_min + bright_span * (t_att ** 1.35)
+                breath_lvl = breath_att * math.sin(math.pi * t_att) + breath_sus * t_att
+            elif sample_idx < attack_samples + settle_samples:
+                t_set = (sample_idx - attack_samples) / settle_samples
+                att_env = accent_boost + (settle_level - accent_boost) * t_set
+                brightness = bright_max - 0.06 * bright_span * t_set
+                breath_lvl = breath_sus
+            else:
+                att_env = settle_level * sustain_env
+                sustain_env *= sustain_decay_step
+                brightness = bright_max - 0.06 * bright_span
+                breath_lvl = breath_sus
+
             rel_rem = total_samples - sample_idx
-            rel = rel_rem / release_samples if rel_rem <= release_samples else 1.0
-            mix[start_pos + offset] += val * env * att * rel
-            env *= decay_step
+            rel_env = rel_rem / release_samples if rel_rem < release_samples else 1.0
+
+            fade_env = 1.0
+            if fading_out:
+                fade_env = fade_remaining / fade_total
+                fade_remaining -= 1
+
+            # Synthesize harmonics using angle-addition from fundamental phasor (c1, s1).
+            val = harmonics[0] * s1
+            if num_harmonics > 1:
+                ch = c1
+                sh = s1
+                # h = 2
+                ch_n = ch * c1 - sh * s1
+                sh_n = ch * s1 + sh * c1
+                ch, sh = ch_n, sh_n
+                val += harmonics[1] * sh * (0.72 + 0.28 * brightness)
+                b_pow = brightness
+                for h_i in range(2, num_harmonics):
+                    ch_n = ch * c1 - sh * s1
+                    sh_n = ch * s1 + sh * c1
+                    ch, sh = ch_n, sh_n
+                    val += harmonics[h_i] * sh * b_pow
+                    b_pow *= brightness
+
+            # Subtle low-passed breath/lip-buzz noise.
+            noise_state = (noise_state * 1664525 + 1013904223) & 0xFFFFFFFF
+            white = (noise_state / 2147483648.0) - 1.0
+            noise_lp += breath_alpha * (white - noise_lp)
+
+            total_env = base_amp * att_env * rel_env * fade_env
+            mix[offset] += (val + noise_lp * breath_lvl) * total_env
             sample_idx += 1
 
-        self.env = env
+        self.c1 = c1
+        self.s1 = s1
+        self.vib_c = vib_c
+        self.vib_s = vib_s
+        self.sustain_env = sustain_env
+        self.noise_state = noise_state
+        self.noise_lp = noise_lp
+        self.fade_remaining = fade_remaining
         self.sample_idx = sample_idx
-        if sample_idx >= total_samples or (sample_idx >= attack_samples and env < 1e-6):
+
+        if sample_idx >= total_samples or (fading_out and fade_remaining <= 0):
             self.finished = True
             return False
         return True
 
 
-def synthesize_chord_pcm(
+def synthesize_brass_pcm(
     notes: list[ActiveNote],
     duration_sec: float,
     sample_rate: int = 22050,
-    soft: bool = False,
     instrument: str = DEFAULT_INSTRUMENT_ID,
 ) -> bytes:
-    """Synthesize 16-bit signed mono PCM audio for a list of active notes."""
+    """Synthesize 16-bit signed mono PCM audio for a single monophonic brass note."""
     if sample_rate <= 0 or duration_sec <= 0.0:
         return b""
 
@@ -239,57 +426,36 @@ def synthesize_chord_pcm(
     if not notes:
         return b"\x00\x00" * base_samples
 
-    start_indices = [
-        int(round(max(0.0, float(getattr(note, "onset_offset_sec", 0.0))) * sample_rate))
-        for note in notes
-    ]
-    max_start_idx = max(start_indices, default=0)
-    total_samples = base_samples + max_start_idx
-
-    poly_norm = 1.0 / (max(1.0, len(notes) ** 0.55) * 1.55)
-    norm_instrument = normalize_instrument_id(instrument)
-
-    # Precompute per-note harmonic oscillators and brass breath envelopes.
-    mix = [0.0] * total_samples
-    for note, start_idx in zip(notes, start_indices):
-        note_samples = total_samples - start_idx
-        if note_samples <= 0:
-            continue
-        release_samples = max(1, min(note_samples // 4, int(0.03 * sample_rate)))
-        attack_samples, env, decay_step, harmonics = _build_brass_voice_params(
-            note,
-            sample_rate=sample_rate,
-            soft=soft,
-            poly_norm=poly_norm,
-            instrument=norm_instrument,
-        )
-        if not harmonics:
-            continue
-
-        for i in range(note_samples):
-            val = 0.0
-            for osc in harmonics:
-                amp, k, y0, y1 = osc
-                val += amp * y0
-                y2 = k * y1 - y0
-                osc[2] = y1
-                osc[3] = y2
-
-            att = (i + 1) / attack_samples if i < attack_samples else 1.0
-            rel = (
-                (note_samples - i) / release_samples
-                if i >= note_samples - release_samples
-                else 1.0
-            )
-            mix[start_idx + i] += val * env * att * rel
-            env *= decay_step
-
+    # Strict monophony: render only the primary note.
+    voice = _BrassVoice(
+        notes[0],
+        duration_sec=duration_sec,
+        sample_rate=sample_rate,
+        instrument=instrument,
+    )
+    mix = [0.0] * base_samples
+    voice.render_into(mix, base_samples)
     pcm_bytes, _ = _float_mix_to_pcm16(mix)
     return pcm_bytes
 
 
+def synthesize_chord_pcm(
+    notes: list[ActiveNote],
+    duration_sec: float,
+    sample_rate: int = 22050,
+    instrument: str = DEFAULT_INSTRUMENT_ID,
+) -> bytes:
+    """Backward-compatible alias for monophonic brass PCM synthesis."""
+    return synthesize_brass_pcm(
+        notes,
+        duration_sec=duration_sec,
+        sample_rate=sample_rate,
+        instrument=instrument,
+    )
+
+
 class PianoAudioSynth:
-    """Non-blocking polyphonic background audio mixer with single-thread PortAudio ownership."""
+    """Non-blocking monophonic brass audio synthesizer with single-thread PortAudio ownership."""
 
     def __init__(
         self,
@@ -304,7 +470,8 @@ class PianoAudioSynth:
         self._cond = threading.Condition(self._lock)
         self._play_gen = 0
         self._shutdown = False
-        self._voices: list[_ActiveVoice] = []
+        self._active_voice: _BrassVoice | None = None
+        self._fading_voice: _BrassVoice | None = None
         self._worker: threading.Thread | None = None
         # Each entry: (proc, cmd, tmp_path, gen)
         self._active_procs: list[tuple[subprocess.Popen[bytes], str, str, int]] = []
@@ -324,7 +491,8 @@ class PianoAudioSynth:
             return self._instrument
 
     def set_instrument(self, instrument: str) -> None:
-        normalized = normalize_instrument_id(instrument)
+        key = (instrument or "").strip().lower()
+        normalized = key if key in _BRASS_PROFILES else normalize_instrument_id(instrument)
         with self._lock:
             self._instrument = normalized
 
@@ -334,48 +502,33 @@ class PianoAudioSynth:
         if not enabled:
             self.stop_all()
 
-    def play_notes(self, notes: list[ActiveNote], bpm: int, pedals: PedalState) -> None:
-        """Append newly struck polyphonic voices without cutting off held ringing notes."""
+    def play_notes(self, notes: list[ActiveNote], bpm: int) -> None:
+        """Play a single monophonic brass note, smoothly fading out any prior sounding note."""
         if not notes:
             return
         safe_bpm = max(20, int(bpm))
         beat_sec = 60.0 / safe_bpm
-        sustain = bool(pedals.sustain)
-        soft = bool(pedals.soft)
-        poly_norm = 1.0 / (max(1.0, len(notes) ** 0.55) * 1.55)
-
-        with self._lock:
-            instrument = self._instrument
-        new_voices: list[_ActiveVoice] = []
-        for note in notes:
-            note_beats = max(0.0625, float(note.duration_beats))
-            duration_sec = note_beats * beat_sec * (1.35 if sustain else 1.0)
-            duration_sec = max(0.06, min(_MAX_NOTE_DURATION_SEC, duration_sec))
-            voice = _ActiveVoice(
-                note,
-                duration_sec=duration_sec,
-                sample_rate=self.sample_rate,
-                soft=soft,
-                poly_norm=poly_norm,
-                instrument=instrument,
-            )
-            if not voice.finished:
-                new_voices.append(voice)
-
-        if not new_voices:
-            return
+        note = notes[0]
+        note_beats = max(0.0625, float(note.duration_beats))
+        duration_sec = max(0.06, min(_MAX_NOTE_DURATION_SEC, note_beats * beat_sec))
 
         with self._lock:
             if self._shutdown or not self._enabled:
                 return
-            self._voices.extend(new_voices)
-            while len(self._voices) > _MAX_VOICES:
-                # Drop the quietest voice so newly struck or loud held notes keep ringing.
-                drop_idx = min(
-                    range(len(self._voices)),
-                    key=lambda idx: self._voices[idx].env,
-                )
-                self._voices.pop(drop_idx)
+            instrument = self._instrument
+            new_voice = _BrassVoice(
+                note,
+                duration_sec=duration_sec,
+                sample_rate=self.sample_rate,
+                instrument=instrument,
+            )
+            if new_voice.finished:
+                return
+            if self._active_voice is not None and not self._active_voice.finished:
+                fade_samples = max(1, int(round(_TRANSITION_FADE_SEC * self.sample_rate)))
+                self._active_voice.begin_fade_out(fade_samples)
+                self._fading_voice = self._active_voice
+            self._active_voice = new_voice
             self._ensure_worker_locked()
             self._cond.notify_all()
 
@@ -384,7 +537,8 @@ class PianoAudioSynth:
         procs: list[tuple[subprocess.Popen[bytes], str, str, int]]
         with self._lock:
             self._play_gen += 1
-            self._voices.clear()
+            self._active_voice = None
+            self._fading_voice = None
             procs = list(self._active_procs)
             self._active_procs.clear()
             self._cond.notify_all()
@@ -398,7 +552,8 @@ class PianoAudioSynth:
         with self._lock:
             self._shutdown = True
             self._play_gen += 1
-            self._voices.clear()
+            self._active_voice = None
+            self._fading_voice = None
             procs = list(self._active_procs)
             self._active_procs.clear()
             worker = self._worker
@@ -416,6 +571,12 @@ class PianoAudioSynth:
         with self._lock:
             if self._worker is worker and (worker is None or not worker.is_alive()):
                 self._worker = None
+
+    def _has_voices_locked(self) -> bool:
+        return (
+            (self._active_voice is not None and not self._active_voice.finished)
+            or (self._fading_voice is not None and not self._fading_voice.finished)
+        )
 
     def _ensure_worker_locked(self) -> None:
         if self._shutdown:
@@ -491,14 +652,14 @@ class PianoAudioSynth:
             while True:
                 self._reap_cli_procs()
                 with self._lock:
-                    while (not self._voices or not self._enabled) and not self._shutdown:
+                    while (not self._has_voices_locked() or not self._enabled) and not self._shutdown:
                         wait_timeout = 0.1 if self._active_procs else 0.5
                         self._cond.wait(timeout=wait_timeout)
                         if self._active_procs:
                             break
                     if self._shutdown:
                         break
-                    if not self._voices or not self._enabled:
+                    if not self._has_voices_locked() or not self._enabled:
                         continue
                     gen = self._play_gen
 
@@ -545,28 +706,32 @@ class PianoAudioSynth:
                         self._shutdown
                         or not self._enabled
                         or self._play_gen != start_gen
-                        or not self._voices
+                        or not self._has_voices_locked()
                     ):
                         break
-                    active_voices = list(self._voices)
+                    fading = self._fading_voice
+                    active = self._active_voice
 
                 mix = [0.0] * _FRAME_SAMPLES
-                for voice in active_voices:
-                    voice.render_into(mix, _FRAME_SAMPLES)
+                if fading is not None and not fading.finished:
+                    fading.render_into(mix, _FRAME_SAMPLES)
+                if active is not None and not active.finished:
+                    active.render_into(mix, _FRAME_SAMPLES)
 
                 frame_bytes, last_sample = _float_mix_to_pcm16(mix)
                 stream.write(frame_bytes)
                 wrote_any_frame = True
 
                 with self._lock:
-                    # Prune only finished voices; newly struck voices stay queued for next frame.
-                    if self._voices:
-                        self._voices = [v for v in self._voices if not v.finished]
+                    if self._fading_voice is not None and self._fading_voice.finished:
+                        self._fading_voice = None
+                    if self._active_voice is not None and self._active_voice.finished:
+                        self._active_voice = None
                     if (
                         self._shutdown
                         or not self._enabled
                         or self._play_gen != start_gen
-                        or not self._voices
+                        or not self._has_voices_locked()
                     ):
                         break
 
@@ -593,21 +758,22 @@ class PianoAudioSynth:
                 self._terminate_pyaudio()
 
     def _run_cli_fallback(self, gen: int) -> None:
-        """Render pending voices once and launch a non-blocking overlapping CLI player."""
+        """Render the current monophonic voice and launch a non-blocking CLI player."""
         with self._lock:
-            if self._shutdown or not self._enabled or self._play_gen != gen or not self._voices:
+            if self._shutdown or not self._enabled or self._play_gen != gen:
                 return
-            voices = list(self._voices)
-            self._voices.clear()
+            voice = self._active_voice
+            self._active_voice = None
+            self._fading_voice = None
+            if voice is None or voice.finished:
+                return
 
-        total_samples = max((v.delay_samples + v.total_samples for v in voices), default=0)
-        total_samples = min(total_samples, int(_MAX_NOTE_DURATION_SEC * self.sample_rate))
+        total_samples = min(voice.total_samples, int(_MAX_NOTE_DURATION_SEC * self.sample_rate))
         if total_samples <= 0:
             return
 
         mix = [0.0] * total_samples
-        for voice in voices:
-            voice.render_into(mix, total_samples)
+        voice.render_into(mix, total_samples)
         pcm, _ = _float_mix_to_pcm16(mix)
 
         for cmd in ("pw-play", "paplay", "aplay"):
