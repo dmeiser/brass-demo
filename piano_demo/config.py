@@ -8,8 +8,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from piano_demo.models import DEFAULT_INSTRUMENT_ID, normalize_instrument_id
+
 DEFAULT_PROVIDER = "opencode"
 DEFAULT_MODEL = "opencode/jev-1.13-free"
+DEFAULT_INSTRUMENT = DEFAULT_INSTRUMENT_ID
 DEFAULT_API_BASE_URL = "https://opencode.ai/inference/systemone/v1"
 DEFAULT_TIMEOUT_SECONDS = 30.0
 DEFAULT_AUDIO_ENABLED = True
@@ -125,6 +128,7 @@ class AppConfig:
     sampling_top_p: float = DEFAULT_SAMPLING_TOP_P
     speculative_prefetch: bool = DEFAULT_SPECULATIVE_PREFETCH
     composition_principles: str = DEFAULT_COMPOSITION_PRINCIPLES
+    instrument: str = DEFAULT_INSTRUMENT
 
     def __post_init__(self) -> None:
         self.provider = _normalize_provider(self.provider)
@@ -154,6 +158,7 @@ class AppConfig:
         self.composition_principles = _normalize_composition_principles(
             self.composition_principles
         )
+        self.instrument = normalize_instrument_id(self.instrument)
 
     def to_dict(self, include_api_key: bool = True) -> dict[str, Any]:
         """Serialize configuration to a JSON-compatible dictionary."""
@@ -180,6 +185,7 @@ class AppConfig:
             "sampling_top_p": self.sampling_top_p,
             "speculative_prefetch": self.speculative_prefetch,
             "composition_principles": self.composition_principles,
+            "instrument": self.instrument,
         }
 
     def __repr__(self) -> str:
@@ -206,7 +212,8 @@ class AppConfig:
             f"sampling_temperature={self.sampling_temperature!r}, "
             f"sampling_top_p={self.sampling_top_p!r}, "
             f"speculative_prefetch={self.speculative_prefetch!r}, "
-            f"composition_principles={principles_tag!r})"
+            f"composition_principles={principles_tag!r}, "
+            f"instrument={self.instrument!r})"
         )
 
 
@@ -281,6 +288,12 @@ def load_config(config_path: Path | str | None = None) -> AppConfig:
     composition_principles = _normalize_composition_principles(
         data.get("composition_principles")
     )
+    raw_instrument = data.get("instrument")
+    instrument = (
+        DEFAULT_INSTRUMENT
+        if raw_instrument is None
+        else normalize_instrument_id(str(raw_instrument))
+    )
 
     return AppConfig(
         provider=provider,
@@ -302,6 +315,7 @@ def load_config(config_path: Path | str | None = None) -> AppConfig:
         sampling_top_p=sampling_top_p,
         speculative_prefetch=speculative_prefetch,
         composition_principles=composition_principles,
+        instrument=instrument,
     )
 
 
@@ -370,6 +384,7 @@ def bootstrap_config_from_opencode(
         sampling_top_p=DEFAULT_SAMPLING_TOP_P,
         speculative_prefetch=DEFAULT_SPECULATIVE_PREFETCH,
         composition_principles=DEFAULT_COMPOSITION_PRINCIPLES,
+        instrument=DEFAULT_INSTRUMENT,
     )
 
     target_path.parent.mkdir(parents=True, exist_ok=True)

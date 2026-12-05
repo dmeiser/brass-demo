@@ -25,8 +25,10 @@ from piano_demo.decision_client import (
     DecisionModelError,
     DecisionQuestion,
     SystemOneDecisionClient,
+    build_instrument_prompt,
 )
 from piano_demo.models import (
+    DEFAULT_INSTRUMENT_ID,
     MAX_NOTES_PER_VOICE,
     MIDI_MAX,
     MIDI_MIN,
@@ -37,7 +39,9 @@ from piano_demo.models import (
     ScheduledEvent,
     ScrollNote,
     format_beat_subdivision,
+    get_instrument_spec,
     midi_to_note_name,
+    normalize_instrument_id,
     note_name_to_midi,
 )
 
@@ -367,6 +371,32 @@ _CHORD_INVERSION_CRITERIA: dict[str, str] = {
 }
 
 
+_CHORD_PITCH_NAMES = (
+    "C",
+    "C#",
+    "D",
+    "Eb",
+    "E",
+    "F",
+    "F#",
+    "G",
+    "Ab",
+    "A",
+    "Bb",
+    "B",
+)
+
+
+def _build_pitch_criteria_for_range(midi_min: int, midi_max: int) -> dict[str, str]:
+    """Build chromatic note criteria dict for `[midi_min, midi_max]`."""
+    criteria: dict[str, str] = {}
+    for midi in range(int(midi_min), int(midi_max) + 1):
+        octave = (midi // 12) - 1
+        name = f"{_CHORD_PITCH_NAMES[midi % 12]}{octave}"
+        criteria[name] = f"Note {name}"
+    return criteria
+
+
 def build_chord_pitches(
     root_midi: int,
     quality: str,
@@ -415,6 +445,11 @@ class PianoDecisionEngine:
         self._client = client
         self._audio = audio
         self._config = config or AppConfig()
+        self._instrument = normalize_instrument_id(
+            getattr(self._config, "instrument", DEFAULT_INSTRUMENT_ID)
+        )
+        if self._audio is not None and hasattr(self._audio, "set_instrument"):
+            self._audio.set_instrument(self._instrument)
         self._on_state = on_state
         self._on_decision = on_decision
 
@@ -494,13 +529,16 @@ class PianoDecisionEngine:
         self._producer_error: str | None = None
         self._setup_synced = False
 
+        default_clef = get_instrument_spec(self._instrument).default_clef
+
         # Planned state (mutated exclusively by the producer thread)
+        self._planned_instrument = self._instrument
         self._planned_key_signature = "C major"
         self._planned_time_signature = "4/4"
         self._planned_bpm = 0
         self._planned_musical_style = "classical_lyrical"
-        self._planned_v1_clef = "Treble"
-        self._planned_v2_clef = "Bass"
+        self._planned_v1_clef = default_clef
+        self._planned_v2_clef = default_clef
         self._planned_opening_dynamic = "mp"
         self._planned_pickup_measure = False
         self._planned_measure = 1
@@ -526,12 +564,13 @@ class PianoDecisionEngine:
         self._event_index = 0
 
         # Live playback state (protected by _live_lock, emitted by consumer / lifecycle)
+        self._live_instrument = self._instrument
         self._live_status = "idle"
         self._live_key_signature = "C major"
         self._live_time_signature = "4/4"
         self._live_bpm = 0
-        self._live_v1_clef = "Treble"
-        self._live_v2_clef = "Bass"
+        self._live_v1_clef = default_clef
+        self._live_v2_clef = default_clef
         self._live_opening_dynamic = "mp"
         self._live_pickup_measure = False
         self._live_measure = 1
@@ -554,6 +593,36 @@ class PianoDecisionEngine:
         self._live_current_stage = "Idle"
         self._live_last_decision: DecisionTraceEntry | None = None
         self._live_error_message: str | None = None
+
+    @property
+    def instrument(self) -> str:
+        """Return the canonical ID of the currently selected brass instrument."""
+        return self._instrument
+
+    def set_instrument(self, instrument: str) -> None:
+        """Select the active brass instrument, sync audio/config, and emit state when idle."""
+        normalized = normalize_instrument_id(instrument)
+        self._instrument = normalized
+        if hasattr(self._config, "instrument"):
+            try:
+                self._config.instrument = normalized
+            except Exception:
+                pass
+        if self._audio is not None and hasattr(self._audio, "set_instrument"):
+            self._audio.set_instrument(normalized)
+
+        spec = get_instrument_spec(normalized)
+        with self._run_lock:
+            is_running = self._is_alive_locked()
+        if not is_running:
+            self._planned_instrument = normalized
+            self._planned_v1_clef = spec.default_clef
+            self._planned_v2_clef = spec.default_clef
+            with self._live_lock:
+                self._live_instrument = normalized
+                self._live_v1_clef = spec.default_clef
+                self._live_v2_clef = spec.default_clef
+            self._emit_state()
 
     def _is_alive_locked(self) -> bool:
         prod_alive = self._producer_thread is not None and self._producer_thread.is_alive()
@@ -699,12 +768,14 @@ class PianoDecisionEngine:
 
     def _reset_musical_state(self) -> None:
         self._cancel_speculative_prefetch()
+        default_clef = get_instrument_spec(self._instrument).default_clef
+        self._planned_instrument = self._instrument
         self._planned_key_signature = "C major"
         self._planned_time_signature = "4/4"
         self._planned_bpm = 0
         self._planned_musical_style = "classical_lyrical"
-        self._planned_v1_clef = "Treble"
-        self._planned_v2_clef = "Bass"
+        self._planned_v1_clef = default_clef
+        self._planned_v2_clef = default_clef
         self._planned_opening_dynamic = "mp"
         self._planned_pickup_measure = False
         self._planned_measure = 1
@@ -731,11 +802,12 @@ class PianoDecisionEngine:
         self._event_index = 0
 
         with self._live_lock:
+            self._live_instrument = self._instrument
             self._live_key_signature = "C major"
             self._live_time_signature = "4/4"
             self._live_bpm = 0
-            self._live_v1_clef = "Treble"
-            self._live_v2_clef = "Bass"
+            self._live_v1_clef = default_clef
+            self._live_v2_clef = default_clef
             self._live_opening_dynamic = "mp"
             self._live_pickup_measure = False
             self._live_measure = 1
@@ -782,6 +854,7 @@ class PianoDecisionEngine:
             )
             return PianoStateSnapshot(
                 status=self._live_status,
+                instrument=self._live_instrument,
                 key_signature=self._live_key_signature,
                 time_signature=self._live_time_signature,
                 bpm=self._live_bpm,
@@ -841,6 +914,7 @@ class PianoDecisionEngine:
 
     def _sync_setup_to_live(self) -> None:
         with self._live_lock:
+            self._live_instrument = self._planned_instrument
             self._live_key_signature = self._planned_key_signature
             self._live_time_signature = self._planned_time_signature
             self._live_bpm = self._planned_bpm
@@ -945,6 +1019,7 @@ class PianoDecisionEngine:
 
     def _abc_header_dict(self) -> dict[str, Any]:
         return {
+            "instrument": self._planned_instrument,
             "key_signature": self._planned_key_signature,
             "time_signature": self._planned_time_signature,
             "bpm": self._planned_bpm,
@@ -1098,9 +1173,18 @@ class PianoDecisionEngine:
                 }
             ),
         )
+        spec = get_instrument_spec(self._planned_instrument)
         ctx: dict[str, Any] = {
             "composition_played_so_far": comp_played_so_far,
             "composition_principles": self._composition_principles,
+            "instrument": spec.id,
+            "instrument_display_name": spec.display_name,
+            "instrument_range": f"{spec.note_min}-{spec.note_max} (MIDI {spec.midi_min}..{spec.midi_max}, ABC {spec.abc_min}..{spec.abc_max})",
+            "instrument_midi_min": spec.midi_min,
+            "instrument_midi_max": spec.midi_max,
+            "instrument_abc_min": spec.abc_min,
+            "instrument_abc_max": spec.abc_max,
+            "instrument_prompt": build_instrument_prompt(spec.id),
             "key_signature": self._planned_key_signature,
             "time_signature": self._planned_time_signature,
             "bpm": self._planned_bpm,
@@ -1394,6 +1478,7 @@ class PianoDecisionEngine:
                 ScheduledEvent(
                     event_index=self._event_index,
                     tick_index=self._planned_tick_index,
+                    instrument=self._planned_instrument,
                     key_signature=self._planned_key_signature,
                     time_signature=self._planned_time_signature,
                     bpm=self._planned_bpm,
@@ -1483,13 +1568,26 @@ class PianoDecisionEngine:
 
     def _run_setup_stage(self) -> None:
         """Execute 4-layer top-down setup preserving parent->child dependencies."""
+        spec = get_instrument_spec(self._planned_instrument)
+        inst_context = f"for {spec.display_name} ({spec.note_min}-{spec.note_max}, ABC {spec.abc_min}..{spec.abc_max})"
+        clef_criteria = (
+            {
+                "Treble": f"Treble clef ({spec.note_min}-{spec.note_max})",
+                "Bass": f"Bass clef ({spec.note_min}-{spec.note_max})",
+            }
+            if spec.default_clef == "Treble"
+            else {
+                "Bass": f"Bass clef ({spec.note_min}-{spec.note_max})",
+                "Treble": f"Treble clef ({spec.note_min}-{spec.note_max})",
+            }
+        )
         setup_layers: list[list[DecisionQuestion]] = [
             # Layer 1: Key signature
             [
                 DecisionQuestion(
                     key="key_signature",
                     qtype="choice",
-                    instructions="What key should this musical composition use?",
+                    instructions=f"What key should this musical composition use {inst_context}?",
                     criteria=dict(_KEY_SIGNATURE_CRITERIA),
                 ),
             ],
@@ -1498,7 +1596,7 @@ class PianoDecisionEngine:
                 DecisionQuestion(
                     key="musical_style",
                     qtype="choice",
-                    instructions="What musical style should this musical composition use?",
+                    instructions=f"What musical style should this musical composition use {inst_context}?",
                     criteria={
                         "classical_lyrical": "Classical lyrical",
                         "romantic_expressive": "Romantic expressive",
@@ -1512,7 +1610,7 @@ class PianoDecisionEngine:
                 DecisionQuestion(
                     key="time_signature",
                     qtype="choice",
-                    instructions="What time signature should this musical composition use?",
+                    instructions=f"What time signature should this musical composition use {inst_context}?",
                     criteria={
                         "4/4": "4/4 time",
                         "3/4": "3/4 time",
@@ -1523,7 +1621,7 @@ class PianoDecisionEngine:
                 DecisionQuestion(
                     key="tempo_bpm",
                     qtype="choice",
-                    instructions="What tempo in BPM should this musical composition use?",
+                    instructions=f"What tempo in BPM should this musical composition use {inst_context}?",
                     criteria={
                         "72": "72 BPM",
                         "96": "96 BPM",
@@ -1537,20 +1635,14 @@ class PianoDecisionEngine:
                 DecisionQuestion(
                     key="v1_clef",
                     qtype="choice",
-                    instructions="What clef should Voice 1 (V:1) use?",
-                    criteria={
-                        "Treble": "Treble clef (G3-G6)",
-                        "Bass": "Bass clef (G1-G4)",
-                    },
+                    instructions=f"What clef should Voice 1 (V:1) use {inst_context}?",
+                    criteria=dict(clef_criteria),
                 ),
                 DecisionQuestion(
                     key="v2_clef",
                     qtype="choice",
-                    instructions="What clef should Voice 2 (V:2) use?",
-                    criteria={
-                        "Bass": "Bass clef (G1-G4)",
-                        "Treble": "Treble clef (G3-G6)",
-                    },
+                    instructions=f"What clef should Voice 2 (V:2) use {inst_context}?",
+                    criteria=dict(clef_criteria),
                 ),
                 DecisionQuestion(
                     key="pickup_measure",
@@ -1579,8 +1671,8 @@ class PianoDecisionEngine:
             "musical_style": "classical_lyrical",
             "time_signature": "4/4",
             "tempo_bpm": "96",
-            "v1_clef": "Treble",
-            "v2_clef": "Bass",
+            "v1_clef": spec.default_clef,
+            "v2_clef": spec.default_clef,
             "pickup_measure": "beat_1",
             "opening_dynamic": "mp",
         }
@@ -1597,8 +1689,9 @@ class PianoDecisionEngine:
                 self._apply_setup_choice(question.key, chosen, setup_decisions_so_far)
 
     def _pitch_criteria_for_voice(self, voice: str) -> dict[str, str]:
-        clef = self._planned_v1_clef if voice == "V1" else self._planned_v2_clef
-        return _TREBLE_PITCH_CRITERIA if clef == "Treble" else _BASS_PITCH_CRITERIA
+        del voice
+        spec = get_instrument_spec(self._planned_instrument)
+        return _build_pitch_criteria_for_range(spec.midi_min, spec.midi_max)
 
     @staticmethod
     def _valid_onset_mode_criteria(voice: str) -> dict[str, str]:
@@ -3433,6 +3526,7 @@ class PianoDecisionEngine:
                 ScheduledEvent(
                     event_index=self._event_index,
                     tick_index=tick_idx,
+                    instrument=self._planned_instrument,
                     key_signature=self._planned_key_signature,
                     time_signature=self._planned_time_signature,
                     bpm=self._planned_bpm,
@@ -4180,6 +4274,7 @@ class PianoDecisionEngine:
                     self._live_key_signature = event.key_signature
                     self._live_time_signature = event.time_signature
                     self._live_bpm = event.bpm
+                    self._live_instrument = event.instrument
                     self._live_v1_clef = event.v1_clef
                     self._live_v2_clef = event.v2_clef
                     self._live_opening_dynamic = event.opening_dynamic

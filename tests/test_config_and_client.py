@@ -531,6 +531,28 @@ class TestConfig(unittest.TestCase):
             )
             self.assertEqual(cfg.api_key, "")
 
+    def test_instrument_config_defaults_loading_and_prompt(self) -> None:
+        from piano_demo.config import DEFAULT_INSTRUMENT
+        from piano_demo.decision_client import build_instrument_prompt
+
+        self.assertEqual(DEFAULT_INSTRUMENT, "tuba")
+        default_cfg = AppConfig()
+        self.assertEqual(default_cfg.instrument, "tuba")
+        self.assertEqual(default_cfg.to_dict()["instrument"], "tuba")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg_path = Path(tmpdir) / ".config"
+            cfg_path.write_text(json.dumps({"instrument": "trumpet"}), encoding="utf-8")
+            loaded = load_config(cfg_path)
+            self.assertEqual(loaded.instrument, "trumpet")
+
+        client = SystemOneDecisionClient(AppConfig(instrument="baritone_euphonium"))
+        self.addCleanup(client.close)
+        self.assertIn("Baritone or Euphonium", client.instrument_prompt)
+        self.assertIn("E2 to Bb4", client.instrument_prompt)
+        self.assertIn("Tuba", build_instrument_prompt("tuba"))
+        self.assertIn("E1 to F4", build_instrument_prompt("tuba"))
+
 
 class TestSystemOneDecisionClient(unittest.TestCase):
     def _start_server(self, handler_cls: type[BaseHTTPRequestHandler]) -> ThreadingHTTPServer:

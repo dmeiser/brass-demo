@@ -520,6 +520,18 @@ class TestAbcNotation(unittest.TestCase):
         self.assertEqual(_abc_lane_duration(v1_line[6:].rstrip(" |")), 16)
         self.assertEqual(_abc_lane_duration(v2_line[6:].rstrip(" |")), 16)
 
+    def test_render_abc_score_includes_brass_instrument_header(self) -> None:
+        res = render_abc_score(
+            {"instrument": "tuba", "key_signature": "C major", "time_signature": "4/4"},
+            [],
+        )
+        self.assertIn("% Instrument: Tuba (E1-F4)", res["abc"])
+        res_tpt = render_abc_score(
+            {"instrument": "trumpet", "key_signature": "C major", "time_signature": "4/4"},
+            [],
+        )
+        self.assertIn("% Instrument: Trumpet (E3-C6)", res_tpt["abc"])
+
     def test_main_headless_prints_and_exports_abc_score(self) -> None:
         import main as app_main
         from piano_demo.models import PianoStateSnapshot

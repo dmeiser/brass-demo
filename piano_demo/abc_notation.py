@@ -9,6 +9,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from piano_demo.models import get_instrument_spec
+
 # Circle-of-fifths sharp/flat order
 _SHARP_ORDER = ("F", "C", "G", "D", "A", "E", "B")
 _FLAT_ORDER = ("B", "E", "A", "D", "G", "C", "F")
@@ -651,6 +653,9 @@ def _build_header_lines(header: dict[str, Any]) -> list[str]:
     musical_style = str(header.get("musical_style") or "").strip()
 
     lines = ["X:1"]
+    if header.get("instrument"):
+        spec = get_instrument_spec(str(header["instrument"]))
+        lines.append(f"% Instrument: {spec.display_name} ({spec.note_min}-{spec.note_max})")
     if musical_style:
         lines.append(f"% Style: {musical_style}")
     lines.append(f"M:{time_sig}")

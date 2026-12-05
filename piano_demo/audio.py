@@ -1,8 +1,9 @@
-"""Pure-Python additive piano PCM synthesis and non-blocking polyphonic audio playback."""
+"""Pure-Python additive brass PCM synthesis and non-blocking polyphonic audio playback."""
 
 from __future__ import annotations
 
 from array import array
+from dataclasses import dataclass
 import math
 import os
 import shutil
@@ -12,14 +13,101 @@ import tempfile
 import threading
 import wave
 
-from piano_demo.models import ActiveNote, PedalState, midi_to_freq
+from piano_demo.models import (
+    DEFAULT_INSTRUMENT_ID,
+    ActiveNote,
+    BrassInstrumentId,
+    PedalState,
+    midi_to_freq,
+    normalize_instrument_id,
+)
 
-# Relative amplitudes for piano-like partial series (fundamental + harmonics).
-_HARMONIC_WEIGHTS = (1.0, 0.50, 0.26, 0.14, 0.07, 0.03)
+
+@dataclass(frozen=True)
+class _BrassSynthProfile:
+    harmonics: tuple[float, ...]
+    attack_sec: float
+    soft_attack_sec: float
+    decay_base: float
+    bright_damp: float
+    soft_bright_damp: float
+
+
+_BRASS_PROFILES: dict[str, _BrassSynthProfile] = {
+    BrassInstrumentId.TUBA.value: _BrassSynthProfile(
+        harmonics=(1.0, 0.65, 0.40, 0.22, 0.10, 0.04),
+        attack_sec=0.032,
+        soft_attack_sec=0.045,
+        decay_base=0.45,
+        bright_damp=0.86,
+        soft_bright_damp=0.68,
+    ),
+    BrassInstrumentId.BARITONE_EUPHONIUM.value: _BrassSynthProfile(
+        harmonics=(1.0, 0.72, 0.48, 0.28, 0.14, 0.06),
+        attack_sec=0.024,
+        soft_attack_sec=0.036,
+        decay_base=0.55,
+        bright_damp=0.90,
+        soft_bright_damp=0.70,
+    ),
+    BrassInstrumentId.TRUMPET.value: _BrassSynthProfile(
+        harmonics=(0.90, 1.0, 0.78, 0.52, 0.32, 0.18, 0.09),
+        attack_sec=0.014,
+        soft_attack_sec=0.024,
+        decay_base=0.65,
+        bright_damp=0.95,
+        soft_bright_damp=0.74,
+    ),
+}
+
 _FRAME_SAMPLES = 512
 _MAX_VOICES = 48
 _MAX_CLI_PROCS = 8
 _MAX_NOTE_DURATION_SEC = 3.5
+
+
+def _build_brass_voice_params(
+    note: ActiveNote,
+    sample_rate: int,
+    soft: bool,
+    poly_norm: float,
+    instrument: str,
+) -> tuple[int, float, float, list[list[float]]]:
+    """Compute attack samples, initial envelope, decay step, and harmonic oscillators."""
+    profile = _BRASS_PROFILES[normalize_instrument_id(instrument)]
+    attack_sec = profile.soft_attack_sec if soft else profile.attack_sec
+    attack_samples = max(1, int(attack_sec * sample_rate))
+
+    vel = max(1, min(127, int(note.velocity)))
+    soft_scale = 0.60 if soft else 1.0
+    env = ((vel / 127.0) ** 1.35) * soft_scale * poly_norm
+
+    # Brass sustains breath with gentle rolloff; staccato decays noticeably faster.
+    pitch_factor = max(0.5, min(1.8, (int(note.midi) / 60.0) ** 0.75))
+    artic_lower = (note.articulation or "").lower()
+    if "stacc" in artic_lower:
+        decay_rate = 5.2 * pitch_factor
+    elif "tenuto" in artic_lower or "legato" in artic_lower:
+        decay_rate = profile.decay_base * 0.75 * pitch_factor
+    else:
+        decay_rate = profile.decay_base * pitch_factor
+    decay_step = math.exp(-decay_rate / sample_rate)
+
+    nyquist = sample_rate * 0.48
+    freq = midi_to_freq(int(note.midi))
+    bright_base = profile.soft_bright_damp if soft else profile.bright_damp
+    harmonics: list[list[float]] = []
+    for h_idx, base_w in enumerate(profile.harmonics, start=1):
+        h_freq = freq * h_idx
+        if h_freq >= nyquist:
+            break
+        bright_damp = bright_base ** (h_idx - 1)
+        high_pitch_damp = 1.0 / (1.0 + max(0.0, (int(note.midi) - 72) * 0.03 * (h_idx - 1)))
+        amp = base_w * bright_damp * high_pitch_damp
+        omega = 2.0 * math.pi * h_freq / sample_rate
+        harmonics.append([amp, 2.0 * math.cos(omega), 0.0, math.sin(omega)])
+
+    return attack_samples, env, decay_step, harmonics
 
 
 def _float_mix_to_pcm16(mix: list[float]) -> tuple[bytes, int]:
@@ -71,45 +159,22 @@ class _ActiveVoice:
         sample_rate: int,
         soft: bool,
         poly_norm: float,
+        instrument: str = DEFAULT_INSTRUMENT_ID,
     ) -> None:
         self.midi = int(note.midi)
         onset_offset_sec = max(0.0, float(getattr(note, "onset_offset_sec", 0.0)))
         self.delay_samples = int(round(onset_offset_sec * sample_rate))
         self.total_samples = max(1, int(round(duration_sec * sample_rate)))
         self.sample_idx = 0
-
-        attack_sec = 0.014 if soft else 0.006
-        self.attack_samples = max(1, int(attack_sec * sample_rate))
         self.release_samples = max(1, min(self.total_samples // 4, int(0.03 * sample_rate)))
 
-        vel = max(1, min(127, int(note.velocity)))
-        soft_scale = 0.60 if soft else 1.0
-        self.env = ((vel / 127.0) ** 1.35) * soft_scale * poly_norm
-
-        # Higher piano strings decay faster than bass strings; staccato decays faster.
-        pitch_factor = max(0.35, min(2.2, (self.midi / 60.0) ** 1.15))
-        artic_lower = (note.articulation or "").lower()
-        if "stacc" in artic_lower:
-            decay_rate = 5.5 * pitch_factor
-        elif "tenuto" in artic_lower or "legato" in artic_lower:
-            decay_rate = 1.8 * pitch_factor
-        else:
-            decay_rate = 2.6 * pitch_factor
-        self.decay_step = math.exp(-decay_rate / sample_rate)
-
-        nyquist = sample_rate * 0.48
-        freq = midi_to_freq(self.midi)
-        self.harmonics: list[list[float]] = []
-        for h_idx, base_w in enumerate(_HARMONIC_WEIGHTS, start=1):
-            h_freq = freq * h_idx
-            if h_freq >= nyquist:
-                break
-            bright_damp = (0.72 if soft else 0.92) ** (h_idx - 1)
-            high_pitch_damp = 1.0 / (1.0 + max(0.0, (self.midi - 72) * 0.04 * (h_idx - 1)))
-            amp = base_w * bright_damp * high_pitch_damp
-            omega = 2.0 * math.pi * h_freq / sample_rate
-            self.harmonics.append([amp, 2.0 * math.cos(omega), 0.0, math.sin(omega)])
-
+        self.attack_samples, self.env, self.decay_step, self.harmonics = _build_brass_voice_params(
+            note,
+            sample_rate=sample_rate,
+            soft=soft,
+            poly_norm=poly_norm,
+            instrument=instrument,
+        )
         self.finished = not self.harmonics
 
     def render_into(self, mix: list[float], num_frames: int) -> bool:
@@ -164,6 +229,7 @@ def synthesize_chord_pcm(
     duration_sec: float,
     sample_rate: int = 22050,
     soft: bool = False,
+    instrument: str = DEFAULT_INSTRUMENT_ID,
 ) -> bytes:
     """Synthesize 16-bit signed mono PCM audio for a list of active notes."""
     if sample_rate <= 0 or duration_sec <= 0.0:
@@ -180,52 +246,26 @@ def synthesize_chord_pcm(
     max_start_idx = max(start_indices, default=0)
     total_samples = base_samples + max_start_idx
 
-    nyquist = sample_rate * 0.48
-    attack_sec = 0.014 if soft else 0.006
-    attack_samples = max(1, int(attack_sec * sample_rate))
-    soft_scale = 0.60 if soft else 1.0
     poly_norm = 1.0 / (max(1.0, len(notes) ** 0.55) * 1.55)
+    norm_instrument = normalize_instrument_id(instrument)
 
-    # Precompute per-note harmonic oscillators and exponential decay rates.
+    # Precompute per-note harmonic oscillators and brass breath envelopes.
     mix = [0.0] * total_samples
     for note, start_idx in zip(notes, start_indices):
         note_samples = total_samples - start_idx
         if note_samples <= 0:
             continue
         release_samples = max(1, min(note_samples // 4, int(0.03 * sample_rate)))
-
-        freq = midi_to_freq(note.midi)
-        vel = max(1, min(127, int(note.velocity)))
-        vel_gain = ((vel / 127.0) ** 1.35) * soft_scale * poly_norm
-
-        # Higher piano strings decay faster than bass strings; staccato decays faster.
-        pitch_factor = max(0.35, min(2.2, (note.midi / 60.0) ** 1.15))
-        artic_lower = (note.articulation or "").lower()
-        if "stacc" in artic_lower:
-            decay_rate = 5.5 * pitch_factor
-        elif "tenuto" in artic_lower or "legato" in artic_lower:
-            decay_rate = 1.8 * pitch_factor
-        else:
-            decay_rate = 2.6 * pitch_factor
-        decay_step = math.exp(-decay_rate / sample_rate)
-
-        # Build active harmonic oscillators below Nyquist.
-        harmonics: list[list[float]] = []
-        for h_idx, base_w in enumerate(_HARMONIC_WEIGHTS, start=1):
-            h_freq = freq * h_idx
-            if h_freq >= nyquist:
-                break
-            # Soft pedal and higher MIDI notes roll off upper harmonics naturally.
-            bright_damp = (0.72 if soft else 0.92) ** (h_idx - 1)
-            high_pitch_damp = 1.0 / (1.0 + max(0.0, (note.midi - 72) * 0.04 * (h_idx - 1)))
-            amp = base_w * bright_damp * high_pitch_damp
-            omega = 2.0 * math.pi * h_freq / sample_rate
-            harmonics.append([amp, 2.0 * math.cos(omega), 0.0, math.sin(omega)])
-
+        attack_samples, env, decay_step, harmonics = _build_brass_voice_params(
+            note,
+            sample_rate=sample_rate,
+            soft=soft,
+            poly_norm=poly_norm,
+            instrument=norm_instrument,
+        )
         if not harmonics:
             continue
 
-        env = vel_gain
         for i in range(note_samples):
             val = 0.0
             for osc in harmonics:
@@ -235,7 +275,6 @@ def synthesize_chord_pcm(
                 osc[2] = y1
                 osc[3] = y2
 
-            # Fast attack ramp, exponential hammer decay, and click-free tail fade.
             att = (i + 1) / attack_samples if i < attack_samples else 1.0
             rel = (
                 (note_samples - i) / release_samples
@@ -252,9 +291,15 @@ def synthesize_chord_pcm(
 class PianoAudioSynth:
     """Non-blocking polyphonic background audio mixer with single-thread PortAudio ownership."""
 
-    def __init__(self, enabled: bool = True, sample_rate: int = 22050) -> None:
+    def __init__(
+        self,
+        enabled: bool = True,
+        sample_rate: int = 22050,
+        instrument: str = DEFAULT_INSTRUMENT_ID,
+    ) -> None:
         self._enabled = bool(enabled)
         self.sample_rate = int(sample_rate)
+        self._instrument = normalize_instrument_id(instrument)
         self._lock = threading.RLock()
         self._cond = threading.Condition(self._lock)
         self._play_gen = 0
@@ -273,6 +318,16 @@ class PianoAudioSynth:
         with self._lock:
             return self._enabled
 
+    @property
+    def instrument(self) -> str:
+        with self._lock:
+            return self._instrument
+
+    def set_instrument(self, instrument: str) -> None:
+        normalized = normalize_instrument_id(instrument)
+        with self._lock:
+            self._instrument = normalized
+
     def set_enabled(self, enabled: bool) -> None:
         with self._lock:
             self._enabled = bool(enabled)
@@ -289,6 +344,8 @@ class PianoAudioSynth:
         soft = bool(pedals.soft)
         poly_norm = 1.0 / (max(1.0, len(notes) ** 0.55) * 1.55)
 
+        with self._lock:
+            instrument = self._instrument
         new_voices: list[_ActiveVoice] = []
         for note in notes:
             note_beats = max(0.25, float(note.duration_beats))
@@ -300,6 +357,7 @@ class PianoAudioSynth:
                 sample_rate=self.sample_rate,
                 soft=soft,
                 poly_norm=poly_norm,
+                instrument=instrument,
             )
             if not voice.finished:
                 new_voices.append(voice)

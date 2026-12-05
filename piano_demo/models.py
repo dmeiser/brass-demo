@@ -1,13 +1,123 @@
-"""Core data models and 88-key piano pitch utilities for piano_demo."""
+"""Core data models, brass instrument specs, and pitch utilities for piano_demo."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from enum import StrEnum
 import re
 
 MIDI_MIN = 21  # A0
 MIDI_MAX = 108  # C8
 MAX_NOTES_PER_VOICE = 4
+
+
+class BrassInstrumentId(StrEnum):
+    """Canonical identifiers for supported brass instruments."""
+
+    TUBA = "tuba"
+    BARITONE_EUPHONIUM = "baritone_euphonium"
+    TRUMPET = "trumpet"
+
+
+DEFAULT_INSTRUMENT_ID = BrassInstrumentId.TUBA.value
+
+
+@dataclass(frozen=True)
+class InstrumentSpec:
+    """Immutable specification for a selectable brass instrument."""
+
+    id: str
+    display_name: str
+    midi_min: int
+    midi_max: int
+    note_min: str
+    note_max: str
+    abc_min: str
+    abc_max: str
+    default_clef: str
+    transposition: str
+
+
+BRASS_INSTRUMENTS: dict[str, InstrumentSpec] = {
+    BrassInstrumentId.TUBA.value: InstrumentSpec(
+        id=BrassInstrumentId.TUBA.value,
+        display_name="Tuba",
+        midi_min=28,
+        midi_max=65,
+        note_min="E1",
+        note_max="F4",
+        abc_min="E,,,",
+        abc_max="F",
+        default_clef="Bass",
+        transposition="Concert pitch (C)",
+    ),
+    BrassInstrumentId.BARITONE_EUPHONIUM.value: InstrumentSpec(
+        id=BrassInstrumentId.BARITONE_EUPHONIUM.value,
+        display_name="Baritone or Euphonium",
+        midi_min=40,
+        midi_max=70,
+        note_min="E2",
+        note_max="Bb4",
+        abc_min="E,,",
+        abc_max="_B",
+        default_clef="Bass",
+        transposition="Concert pitch (C)",
+    ),
+    BrassInstrumentId.TRUMPET.value: InstrumentSpec(
+        id=BrassInstrumentId.TRUMPET.value,
+        display_name="Trumpet",
+        midi_min=52,
+        midi_max=84,
+        note_min="E3",
+        note_max="C6",
+        abc_min="E,",
+        abc_max="c'",
+        default_clef="Treble",
+        transposition="Concert pitch (sounding E3-C6 / written F#3-D6 in Bb)",
+    ),
+}
+
+BRASS_INSTRUMENT_LIST: tuple[InstrumentSpec, ...] = tuple(BRASS_INSTRUMENTS.values())
+
+_INSTRUMENT_ALIASES: dict[str, str] = {
+    "tuba": BrassInstrumentId.TUBA.value,
+    "baritone_euphonium": BrassInstrumentId.BARITONE_EUPHONIUM.value,
+    "baritone": BrassInstrumentId.BARITONE_EUPHONIUM.value,
+    "euphonium": BrassInstrumentId.BARITONE_EUPHONIUM.value,
+    "baritone or euphonium": BrassInstrumentId.BARITONE_EUPHONIUM.value,
+    "baritone/euphonium": BrassInstrumentId.BARITONE_EUPHONIUM.value,
+    "trumpet": BrassInstrumentId.TRUMPET.value,
+}
+
+
+def normalize_instrument_id(
+    value: str | BrassInstrumentId | InstrumentSpec | None,
+) -> str:
+    """Normalize an instrument identifier, alias, or spec to a canonical ID."""
+    if value is None:
+        return DEFAULT_INSTRUMENT_ID
+    if isinstance(value, InstrumentSpec):
+        return value.id
+    if isinstance(value, BrassInstrumentId):
+        return value.value
+    if not isinstance(value, str):
+        raise ValueError(f"Instrument must be a str or InstrumentSpec, got {type(value).__name__}")
+    cleaned = value.strip().lower()
+    if not cleaned:
+        return DEFAULT_INSTRUMENT_ID
+    canonical = _INSTRUMENT_ALIASES.get(cleaned)
+    if canonical is not None:
+        return canonical
+    raise ValueError(
+        f"Unknown brass instrument {value!r}; expected one of {tuple(BRASS_INSTRUMENTS)}"
+    )
+
+
+def get_instrument_spec(
+    instrument_id: str | BrassInstrumentId | InstrumentSpec | None = None,
+) -> InstrumentSpec:
+    """Return the `InstrumentSpec` for the given instrument (defaults to Tuba)."""
+    return BRASS_INSTRUMENTS[normalize_instrument_id(instrument_id)]
 
 _NOTE_NAMES_SHARP = (
     "C",
@@ -164,6 +274,7 @@ class PianoStateSnapshot:
     """Complete immutable-by-convention UI/observer snapshot of piano state."""
 
     status: str = "idle"
+    instrument: str = DEFAULT_INSTRUMENT_ID
     key_signature: str = "C major"
     time_signature: str = "4/4"
     bpm: int = 0
@@ -204,6 +315,7 @@ class ScheduledEvent:
 
     event_index: int = 0
     tick_index: int = 0
+    instrument: str = DEFAULT_INSTRUMENT_ID
     key_signature: str = "C major"
     time_signature: str = "4/4"
     bpm: int = 100

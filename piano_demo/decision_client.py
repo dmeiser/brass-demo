@@ -15,6 +15,19 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from piano_demo.config import AppConfig
+from piano_demo.models import get_instrument_spec
+
+
+def build_instrument_prompt(instrument_id: str | None = None) -> str:
+    """Return a concise model-facing prompt describing the selected brass instrument and range."""
+    spec = get_instrument_spec(instrument_id)
+    return (
+        f"Selected brass instrument: {spec.display_name} (id={spec.id}). "
+        f"Expected concert pitch range: {spec.note_min} to {spec.note_max} "
+        f"(MIDI {spec.midi_min}..{spec.midi_max}, ABC {spec.abc_min}..{spec.abc_max}), "
+        f"default clef: {spec.default_clef}, {spec.transposition}. "
+        f"Keep melodies and harmonies idiomatic for {spec.display_name} within this range."
+    )
 
 try:
     import httpx
@@ -242,6 +255,11 @@ class SystemOneDecisionClient:
 
     def __enter__(self) -> SystemOneDecisionClient:
         return self
+
+    @property
+    def instrument_prompt(self) -> str:
+        """Model-facing prompt describing the configured brass instrument and range."""
+        return build_instrument_prompt(getattr(self.config, "instrument", None))
 
     def __exit__(self, *args: Any) -> None:
         self.close()
