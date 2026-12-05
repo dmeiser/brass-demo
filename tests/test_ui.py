@@ -527,7 +527,6 @@ class TestPianoUIController(unittest.TestCase):
                 status="buffering",
                 current_stage="Buffering",
                 v1_clef="Treble",
-                v2_clef="Treble",
                 queued_events=4,
                 prebuffer_target=8,
                 measure=1,
@@ -537,7 +536,7 @@ class TestPianoUIController(unittest.TestCase):
         self.assertFalse(controller.start_enabled)
         self.assertTrue(controller.stop_enabled)
         self.assertEqual(controller.snapshot.queued_events, 4)
-        self.assertEqual(controller.snapshot.v2_clef, "Treble")
+        self.assertEqual(controller.snapshot.v1_clef, "Treble")
 
         entry = DecisionTraceEntry(
             step_id=1,
@@ -619,8 +618,7 @@ class TestPianoUIController(unittest.TestCase):
             scroll_notes=[
                 ScrollNote(start_tick=48, duration_ticks=4, midi=60, note_name="C4", voice="V1", measure=4),
             ],
-            v1_style="chord_block",
-            v2_style="chord_roll",
+            v1_style="single_note",
             current_stage="Playing",
         )
         controller.on_engine_state(stale_snap)
@@ -644,7 +642,6 @@ class TestPianoUIController(unittest.TestCase):
         self.assertEqual(controller.snapshot.playhead_tick, 0)
         self.assertEqual(controller.snapshot.queued_events, 0)
         self.assertEqual(controller.snapshot.v1_style, "idle")
-        self.assertEqual(controller.snapshot.v2_style, "idle")
 
         for fn, args in queued:
             fn(*args)
@@ -706,7 +703,6 @@ class TestPianoUIController(unittest.TestCase):
         self.assertEqual(controller.snapshot.active_notes, [])
         self.assertEqual(controller.snapshot.queued_events, 0)
         self.assertEqual(controller.snapshot.v1_style, "idle")
-        self.assertEqual(controller.snapshot.v2_style, "idle")
         self.assertTrue(controller.start_enabled)
         self.assertFalse(controller.stop_enabled)
 
@@ -811,7 +807,6 @@ class TestLiveGtkWidgets(unittest.TestCase):
             time_signature="3/4",
             bpm=120,
             v1_clef="Treble",
-            v2_clef="Treble",
             queued_events=4,
             prebuffer_target=8,
             measure=1,
@@ -829,7 +824,7 @@ class TestLiveGtkWidgets(unittest.TestCase):
         self.assertTrue(win.status_badge.has_css_class("status-buffering"))
         self.assertFalse(win.start_button.get_sensitive())
         self.assertTrue(win.stop_button.get_sensitive())
-        self.assertEqual(win.clef_label.get_text(), "V1 Treble / V2 Treble")
+        self.assertEqual(win.clef_label.get_text(), "Treble")
         self.assertEqual(win.queue_label.get_text(), "Buffer: 4/8")
 
         playing_snap = PianoStateSnapshot(
@@ -838,7 +833,6 @@ class TestLiveGtkWidgets(unittest.TestCase):
             time_signature="3/4",
             bpm=120,
             v1_clef="Treble",
-            v2_clef="Bass",
             queued_events=8,
             prebuffer_target=8,
             measure=2,
@@ -860,13 +854,10 @@ class TestLiveGtkWidgets(unittest.TestCase):
             scroll_notes=[
                 ScrollNote(start_tick=12, duration_ticks=4, midi=62, note_name="D4", voice="V1", measure=2),
             ],
-            abc_score="[V:1] D4 F4 A4 |\n[V:2] D,12 |\n",
+            abc_score="[V:1] D4 F4 A4 |\n",
             v1_active_count=1,
-            v2_active_count=0,
-            v1_max_notes=MAX_NOTES_PER_VOICE,
-            v2_max_notes=MAX_NOTES_PER_VOICE,
-            v1_style="free_voicing",
-            v2_style="chord_roll",
+            v1_max_notes=1,
+            v1_style="single_note",
             superposition_score=0.91,
             unresolved_tension_beats=2,
             superposition_retries=1,
@@ -899,11 +890,11 @@ class TestLiveGtkWidgets(unittest.TestCase):
         self.assertFalse(win.status_badge.has_css_class("status-buffering"))
         self.assertEqual(win.key_label.get_text(), "D major")
         self.assertEqual(win.bpm_label.get_text(), "120 BPM")
-        self.assertEqual(win.clef_label.get_text(), "V1 Treble / V2 Bass")
+        self.assertEqual(win.clef_label.get_text(), "Treble")
         self.assertEqual(win.measure_label.get_text(), "M2 · 1&")
         self.assertEqual(win.queue_label.get_text(), "Queue: 8t (2.0b)")
-        self.assertEqual(win.voice_style_label.get_text(), "V1: Free Voicing · V2: Roll")
-        self.assertIn("V1: Free · V2: Roll · Fit: 91%", win.stage_detail_label.get_text())
+        self.assertEqual(win.voice_style_label.get_text(), "Solo: Melody")
+        self.assertIn("Solo: Note · Fit: 91%", win.stage_detail_label.get_text())
         self.assertIn("Tension: 2b", win.stage_detail_label.get_text())
         self.assertIn("Retries: 1", win.stage_detail_label.get_text())
         self.assertTrue(win._stage_labels["superposition"].has_css_class("stage-node-active"))
@@ -941,7 +932,7 @@ class TestLiveGtkWidgets(unittest.TestCase):
         self.assertEqual(win.controller.snapshot.active_notes, [])
         self.assertEqual(win.composition_scroll.snapshot.scroll_notes, [])
         self.assertEqual(win.status_badge.get_text(), "Idle")
-        self.assertEqual(win.voice_style_label.get_text(), "V1: Idle · V2: Idle")
+        self.assertEqual(win.voice_style_label.get_text(), "Solo: Idle")
         self.assertTrue(win.start_button.get_sensitive())
         self.assertFalse(win.stop_button.get_sensitive())
 
@@ -964,7 +955,7 @@ class TestLiveGtkWidgets(unittest.TestCase):
                 ActiveNote(
                     midi=53,
                     note_name="F3",
-                    voice="V2",
+                    voice="V1",
                     duration_beats=1.0,
                     remaining_beats=1.0,
                     velocity=82,
@@ -972,7 +963,6 @@ class TestLiveGtkWidgets(unittest.TestCase):
                 )
             ],
             v1_style="single_note",
-            v2_style="chord_block",
             current_stage="Playback",
         )
         win.controller.on_engine_state(second_play)
@@ -980,7 +970,7 @@ class TestLiveGtkWidgets(unittest.TestCase):
             if win.piano_canvas.snapshot.status == "playing":
                 break
             ctx.iteration(False)
-        self.assertEqual(win.voice_style_label.get_text(), "V1: Melody · V2: Block Chord")
+        self.assertEqual(win.voice_style_label.get_text(), "Solo: Melody")
 
         win.stop_button.emit("clicked")
         self.assertEqual(engine.stop_calls, 2)
@@ -1018,7 +1008,6 @@ class TestHeadlessCliOutput(unittest.TestCase):
                     PianoStateSnapshot(
                         status="buffering",
                         v1_clef="Treble",
-                        v2_clef="Bass",
                         queued_events=1,
                         prebuffer_target=8,
                     )
@@ -1027,7 +1016,6 @@ class TestHeadlessCliOutput(unittest.TestCase):
                     PianoStateSnapshot(
                         status="buffering",
                         v1_clef="Treble",
-                        v2_clef="Bass",
                         queued_events=1,
                         prebuffer_target=8,
                     )
@@ -1036,7 +1024,6 @@ class TestHeadlessCliOutput(unittest.TestCase):
                     PianoStateSnapshot(
                         status="buffering",
                         v1_clef="Treble",
-                        v2_clef="Bass",
                         queued_events=2,
                         prebuffer_target=8,
                     )
@@ -1047,15 +1034,13 @@ class TestHeadlessCliOutput(unittest.TestCase):
                     time_signature="4/4",
                     bpm=108,
                     v1_clef="Treble",
-                    v2_clef="Bass",
                     queued_events=8,
                     prebuffer_target=8,
                     measure=1,
                     beat=1.0,
                     subdivision_index=2,
                     subdivision_label="1&",
-                    v1_style="free_voicing",
-                    v2_style="chord_roll",
+                    v1_style="single_note",
                     superposition_score=0.91,
                     unresolved_tension_beats=2,
                     superposition_retries=1,

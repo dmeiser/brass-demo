@@ -849,7 +849,7 @@ class PianoDemoWindow(Gtk.ApplicationWindow):
         title_box.append(subtitle_lbl)
         header.append(title_box)
 
-        # Brass instrument selector (Tuba default, Baritone or Euphonium, Trumpet)
+        # Brass instrument selector (Tuba default, Euphonium, Trumpet)
         inst_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         inst_box.add_css_class("telemetry-pill")
         inst_lbl = Gtk.Label(label="INSTRUMENT")
