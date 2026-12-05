@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""CLI and GTK4 application entrypoint for the Real-Time Piano Composition Studio."""
+"""CLI and GTK4 application entrypoint for the Real-Time Brass Composition Studio."""
 
 from __future__ import annotations
 
@@ -22,6 +22,13 @@ from piano_demo.models import (
     PianoStateSnapshot,
     ScrollNote,
 )
+
+from piano_demo.piano_canvas import (
+    DEFAULT_BRASS_INSTRUMENT_ID,
+    get_brass_instrument_spec,
+    normalize_brass_instrument_id,
+)
+
 
 SYSTEM_PYTHON = "/usr/bin/python3"
 
@@ -49,8 +56,11 @@ def _make_dataclass_compat(cls: Any, **kwargs: Any) -> Any:
     return inst
 
 
-def build_sample_preview_snapshot() -> PianoStateSnapshot:
-    """Create a rich two-voice composition + scroll + sustain-pedal snapshot for preview rendering."""
+def build_sample_preview_snapshot(
+    instrument: Optional[str] = None,
+) -> PianoStateSnapshot:
+    """Create a rich two-voice brass composition + scroll snapshot for preview rendering."""
+    spec = get_brass_instrument_spec(instrument or DEFAULT_BRASS_INSTRUMENT_ID)
     notes = [
         ActiveNote(
             midi=36,
@@ -63,8 +73,8 @@ def build_sample_preview_snapshot() -> PianoStateSnapshot:
             sustained_by_pedal=True,
         ),
         ActiveNote(
-            midi=45,
-            note_name="A2",
+            midi=41,
+            note_name="F2",
             voice="V2",
             duration_beats=1.0,
             remaining_beats=1.0,
@@ -73,8 +83,8 @@ def build_sample_preview_snapshot() -> PianoStateSnapshot:
             onset_offset_sec=0.0,
         ),
         ActiveNote(
-            midi=52,
-            note_name="E3",
+            midi=45,
+            note_name="A2",
             voice="V2",
             duration_beats=1.0,
             remaining_beats=1.0,
@@ -83,8 +93,8 @@ def build_sample_preview_snapshot() -> PianoStateSnapshot:
             onset_offset_sec=0.035,
         ),
         ActiveNote(
-            midi=57,
-            note_name="A3",
+            midi=48,
+            note_name="C3",
             voice="V2",
             duration_beats=1.0,
             remaining_beats=1.0,
@@ -93,8 +103,8 @@ def build_sample_preview_snapshot() -> PianoStateSnapshot:
             onset_offset_sec=0.070,
         ),
         ActiveNote(
-            midi=64,
-            note_name="E4",
+            midi=53,
+            note_name="F3",
             voice="V1",
             duration_beats=1.0,
             remaining_beats=1.0,
@@ -103,8 +113,8 @@ def build_sample_preview_snapshot() -> PianoStateSnapshot:
             onset_offset_sec=0.0,
         ),
         ActiveNote(
-            midi=68,
-            note_name="G#4",
+            midi=57,
+            note_name="A3",
             voice="V1",
             duration_beats=0.5,
             remaining_beats=0.5,
@@ -113,8 +123,8 @@ def build_sample_preview_snapshot() -> PianoStateSnapshot:
             onset_offset_sec=0.0,
         ),
         ActiveNote(
-            midi=72,
-            note_name="C5",
+            midi=60,
+            note_name="C4",
             voice="V1",
             duration_beats=0.5,
             remaining_beats=0.5,
@@ -123,8 +133,8 @@ def build_sample_preview_snapshot() -> PianoStateSnapshot:
             onset_offset_sec=0.0,
         ),
         ActiveNote(
-            midi=76,
-            note_name="E5",
+            midi=65,
+            note_name="F4",
             voice="V1",
             duration_beats=0.25,
             remaining_beats=0.25,
@@ -178,6 +188,7 @@ def build_sample_preview_snapshot() -> PianoStateSnapshot:
     return _make_dataclass_compat(
         PianoStateSnapshot,
         status="playing",
+        instrument=spec.id,
         key_signature="A minor",
         time_signature="4/4",
         bpm=100,
@@ -191,11 +202,11 @@ def build_sample_preview_snapshot() -> PianoStateSnapshot:
         abc_score=abc_score,
         pedals=PedalState(sustain=True, soft=False),
         v1_active_count=4,
-        v2_active_count=3,
+        v2_active_count=4,
         v1_max_notes=MAX_NOTES_PER_VOICE,
         v2_max_notes=MAX_NOTES_PER_VOICE,
-        v1_clef="Treble",
-        v2_clef="Bass",
+        v1_clef=spec.default_clef,
+        v2_clef=spec.default_clef,
         v1_style="chord_block",
         v2_style="chord_roll",
         queued_events=14,
@@ -205,15 +216,20 @@ def build_sample_preview_snapshot() -> PianoStateSnapshot:
     )
 
 
-def render_preview_png(output_path: Path | str, width: int = 1280, height: int = 440) -> Path:
-    """Render combined Live Composition Scroll (top) and 88-Key Piano (bottom) PNG to disk."""
+def render_preview_png(
+    output_path: Path | str,
+    width: int = 1280,
+    height: int = 440,
+    instrument: Optional[str] = None,
+) -> Path:
+    """Render combined Live Composition Scroll (top) and Brass Range Keyboard (bottom) PNG to disk."""
     import cairo
     from piano_demo.composition_scroll import render_composition_scroll
     from piano_demo.piano_canvas import render_piano
 
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
-    snap = build_sample_preview_snapshot()
+    snap = build_sample_preview_snapshot(instrument=instrument)
 
     scroll_h = max(1, round(height * (160.0 / 440.0)))
     piano_h = max(1, height - scroll_h)
@@ -234,9 +250,14 @@ def run_headless(
     config_path: Optional[str],
     max_steps: int,
     export_abc_path: Optional[str] = None,
+    instrument: Optional[str] = None,
 ) -> int:
     """Run the decision tree synchronously in headless terminal mode."""
     cfg = load_config(config_path)
+    if instrument:
+        norm_inst = normalize_brass_instrument_id(instrument)
+        if hasattr(cfg, "instrument"):
+            cfg.instrument = norm_inst
     client = SystemOneDecisionClient(cfg)
     audio = PianoAudioSynth(enabled=False)
 
@@ -327,12 +348,19 @@ def run_headless(
 
 
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Real-Time Piano Composition Studio")
+    parser = argparse.ArgumentParser(description="Real-Time Brass Composition Studio")
     parser.add_argument(
         "--config",
         type=str,
         default=None,
         help="Path to alternate .config JSON file.",
+    )
+    parser.add_argument(
+        "--instrument",
+        type=str,
+        choices=("tuba", "baritone_euphonium", "trumpet"),
+        default=None,
+        help="Select brass instrument: tuba (default), baritone_euphonium, or trumpet.",
     )
     parser.add_argument(
         "--headless-steps",
@@ -344,7 +372,7 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
         "--render-preview",
         type=str,
         default=None,
-        help="Render a combined Composition Scroll + 88-key piano PNG to the given path and exit.",
+        help="Render a combined Brass Composition Scroll + Range Keyboard PNG to the given path and exit.",
     )
     parser.add_argument(
         "--export-abc",
@@ -365,7 +393,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.render_preview:
         try:
-            out = render_preview_png(args.render_preview)
+            out = render_preview_png(args.render_preview, instrument=args.instrument)
         except ModuleNotFoundError as exc:
             if _is_gui_dep_missing(exc):
                 _maybe_reexec_system_python()
@@ -374,7 +402,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     if args.headless_steps is not None:
-        return run_headless(args.config, args.headless_steps, export_abc_path=args.export_abc)
+        return run_headless(
+            args.config,
+            args.headless_steps,
+            export_abc_path=args.export_abc,
+            instrument=args.instrument,
+        )
 
     try:
         from piano_demo.ui import PianoDemoApp
