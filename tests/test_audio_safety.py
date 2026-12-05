@@ -11,7 +11,14 @@ import types
 import unittest
 from unittest import mock
 
-from piano_demo.audio import PianoAudioSynth, synthesize_brass_pcm, synthesize_chord_pcm
+from piano_demo.audio import (
+    _MAX_CLI_PROCS,
+    _MAX_NOTE_DURATION_SEC,
+    _TRANSITION_FADE_SEC,
+    PianoAudioSynth,
+    synthesize_brass_pcm,
+    synthesize_chord_pcm,
+)
 from piano_demo.models import ActiveNote, midi_to_freq, midi_to_note_name
 
 
@@ -359,6 +366,99 @@ class TestAudioThreadSafety(unittest.TestCase):
         p_post_e5 = _goertzel_power(post_samples, freq_e5, sr)
         self.assertGreater(p_post_e5, 1e5)
         self.assertGreater(p_post_e5, p_post_f2 * 25.0)
+
+    def test_legato_slur_continuous_air_and_rapid_retrigger_no_click(self) -> None:
+        sr = 22050
+        tracker = _StrictCallTracker()
+        fake_pyaudio = _make_fake_pyaudio_module(
+            tracker,
+            write_delay_sec=0.004,
+            capture_pcm=True,
+        )
+        self.assertLessEqual(_TRANSITION_FADE_SEC, 0.005)
+        self.assertGreaterEqual(_MAX_NOTE_DURATION_SEC, 8.0)
+
+        with mock.patch.dict(sys.modules, {"pyaudio": fake_pyaudio}):
+            synth = PianoAudioSynth(enabled=True, sample_rate=sr, instrument="euphonium")
+            synth.play_notes([_make_note(48, duration_beats=2.0, articulation="legato")], bpm=120)
+            self.assertTrue(tracker.first_write_event.wait(timeout=2.0))
+            time.sleep(0.03)
+
+            stream = tracker.instances[0].streams[0]
+            pre_slur_idx = len(stream.written_frames)
+
+            # Legato slur should reuse the active voice without creating fading voices.
+            synth.play_notes([_make_note(55, duration_beats=1.0, articulation="legato")], bpm=120)
+            time.sleep(0.03)
+
+            # Rapid retrigger with non-legato articulations within 2ms should not drop fading voices.
+            for midi in (57, 59, 60):
+                synth.play_notes([_make_note(midi, duration_beats=0.5, articulation="non_legato")], bpm=120)
+                time.sleep(0.001)
+
+            # Empty play_notes([]) on rest/end should stop playback cleanly.
+            synth.play_notes([], bpm=120)
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline and not stream._closed:
+                time.sleep(0.01)
+            self.assertTrue(stream._closed, "Stream did not stop cleanly on rest/empty play_notes")
+            synth.close()
+
+        tracker.assert_single_worker_thread(self)
+        # Verify slur transition frames have no abrupt full-scale click.
+        slur_pcm = b"".join(stream.written_frames[max(0, pre_slur_idx - 1) : pre_slur_idx + 3])
+        slur_samples = struct.unpack(f"<{len(slur_pcm) // 2}h", slur_pcm)
+        max_step = max(abs(slur_samples[i] - slur_samples[i - 1]) for i in range(1, len(slur_samples)))
+        self.assertLess(max_step, 6000)
+
+    def test_cli_fallback_enforces_single_proc_and_terminates_prior(self) -> None:
+        self.assertEqual(_MAX_CLI_PROCS, 1)
+        spawned: list[mock.MagicMock] = []
+        events: list[tuple[str, int]] = []
+
+        def fake_popen(cmd: list[str], **_kwargs: object) -> mock.MagicMock:
+            idx = len(spawned)
+            proc = mock.MagicMock()
+            proc.returncode = None
+            proc.poll.return_value = None
+
+            def _wait(timeout: float | None = None) -> int:
+                raise subprocess.TimeoutExpired(cmd, timeout or 0.04)
+
+            def _terminate() -> None:
+                events.append(("terminate", idx))
+                proc.returncode = 0
+                proc.poll.return_value = 0
+
+            proc.wait.side_effect = _wait
+            proc.terminate.side_effect = _terminate
+            events.append(("spawn", idx))
+            spawned.append(proc)
+            return proc
+
+        import subprocess
+
+        with mock.patch.dict(sys.modules, {"pyaudio": None}):
+            with mock.patch("piano_demo.audio.shutil.which", side_effect=lambda c: f"/usr/bin/{c}" if c == "aplay" else None):
+                with mock.patch("piano_demo.audio.subprocess.Popen", side_effect=fake_popen):
+                    synth = PianoAudioSynth(enabled=True, sample_rate=22050, instrument="tuba")
+                    synth.play_notes([_make_note(40, duration_beats=2.0)], bpm=120)
+                    deadline = time.monotonic() + 2.0
+                    while time.monotonic() < deadline and len(spawned) < 1:
+                        time.sleep(0.01)
+                    self.assertEqual(len(spawned), 1)
+
+                    synth.play_notes([_make_note(45, duration_beats=1.0)], bpm=120)
+                    deadline = time.monotonic() + 2.0
+                    while time.monotonic() < deadline and len(spawned) < 2:
+                        time.sleep(0.01)
+                    self.assertEqual(len(spawned), 2)
+                    synth.close()
+
+        # Prior CLI proc 0 must be terminated before proc 1 is spawned.
+        term0_idx = events.index(("terminate", 0))
+        spawn1_idx = events.index(("spawn", 1))
+        self.assertLess(term0_idx, spawn1_idx)
 
 
 class TestMonophonicBrassSynthesis(unittest.TestCase):

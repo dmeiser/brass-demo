@@ -753,6 +753,7 @@ class PianoDemoWindow(Gtk.ApplicationWindow):
         config_path: Optional[Path | str] = None,
         engine: Optional[PianoDecisionEngine] = None,
         audio: Optional[PianoAudioSynth] = None,
+        instrument: Optional[str] = None,
     ) -> None:
         super().__init__(application=application, title="Real-Time Brass Composition Studio")
         self.set_default_size(1340, 860)
@@ -760,6 +761,8 @@ class PianoDemoWindow(Gtk.ApplicationWindow):
         self._apply_css()
 
         self.config: AppConfig = config or load_config(config_path)
+        if instrument is not None and str(instrument).strip():
+            self.config.instrument = normalize_brass_instrument_id(instrument)
         init_inst = normalize_brass_instrument_id(
             getattr(self.config, "instrument", DEFAULT_BRASS_INSTRUMENT_ID)
         )
@@ -1186,17 +1189,26 @@ class PianoDemoWindow(Gtk.ApplicationWindow):
 class PianoDemoApp(Gtk.Application):
     """GTK4 Application entrypoint for the Real-Time Brass Composition Studio."""
 
-    def __init__(self, config_path: Optional[Path | str] = None) -> None:
+    def __init__(
+        self,
+        config_path: Optional[Path | str] = None,
+        instrument: Optional[str] = None,
+    ) -> None:
         super().__init__(
             application_id="ai.opencode.PianoDemo",
             flags=Gio.ApplicationFlags.FLAGS_NONE,
         )
         self.config_path = config_path
+        self.instrument = instrument
         self.window: Optional[PianoDemoWindow] = None
 
     def do_activate(self) -> None:
         win = self.get_active_window()
         if win is None:
-            win = PianoDemoWindow(application=self, config_path=self.config_path)
+            win = PianoDemoWindow(
+                application=self,
+                config_path=self.config_path,
+                instrument=self.instrument,
+            )
             self.window = win
         win.present()

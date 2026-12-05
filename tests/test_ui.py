@@ -26,6 +26,8 @@ from piano_demo.composition_scroll import (
     CompositionScrollCanvas,
     _extract_recent_abc_snippet,
     _ticks_per_bar_and_beat,
+    _trim_monophonic_scroll_notes,
+    compute_scroll_barlines,
     render_composition_scroll,
     render_composition_scroll_to_surface,
 )
@@ -36,8 +38,10 @@ from piano_demo.models import (
     PianoStateSnapshot,
     ScrollNote,
 )
+import piano_demo.piano_canvas as piano_canvas_mod
 from piano_demo.piano_canvas import (
     PianoCanvas,
+    format_brass_pitch_label,
     format_style_label,
     render_piano,
     render_piano_to_surface,
@@ -1167,6 +1171,70 @@ class TestHeadlessCliOutput(unittest.TestCase):
         self.assertEqual(engine.instrument, "trumpet")
         self.assertEqual(audio.instrument, "trumpet")
         self.assertEqual(controller.snapshot.v1_clef, "Treble")
+
+    def test_euphonium_valve_fingerings_and_trumpet_written_pitch_and_no_felt(self) -> None:
+        # #8: Flat 7th partial 68 (Ab4) removed from euphonium open harmonics
+        self.assertEqual(piano_canvas_mod.get_brass_valve_fingering("euphonium", 68), ((1,), "1"))
+        self.assertEqual(piano_canvas_mod.get_brass_valve_fingering("euphonium", 67), ((1, 2), "1+2"))
+        self.assertEqual(piano_canvas_mod.get_brass_valve_fingering("euphonium", 66), ((2, 3), "2+3"))
+        self.assertEqual(piano_canvas_mod.get_brass_valve_fingering("euphonium", 65), ((), "Open"))
+        self.assertEqual(piano_canvas_mod.get_brass_valve_fingering("euphonium", 70), ((), "Open"))
+
+        # #9: Bb Trumpet shows written + concert pitch
+        self.assertEqual(
+            format_brass_pitch_label("trumpet", 58, "Bb3"),
+            "Written C4 (Concert Bb3)",
+        )
+        self.assertEqual(format_brass_pitch_label("tuba", 34, "Bb1"), "Bb1")
+
+        # #15: Piano FELT_* colors removed
+        self.assertFalse(hasattr(piano_canvas_mod, "FELT_DARK"))
+        self.assertFalse(hasattr(piano_canvas_mod, "FELT_MAIN"))
+        self.assertFalse(hasattr(piano_canvas_mod, "FELT_HIGHLIGHT"))
+
+    def test_scroll_monophonic_trimming_6_8_and_pickup_barlines(self) -> None:
+        # #2: Overlapping ScrollNotes are trimmed to next_start_tick - start_tick
+        notes = [
+            ScrollNote(start_tick=0, duration_ticks=8, midi=46, note_name="Bb2", measure=1),
+            ScrollNote(start_tick=4, duration_ticks=8, midi=48, note_name="C3", measure=1),
+            ScrollNote(start_tick=10, duration_ticks=4, midi=50, note_name="D3", measure=1),
+        ]
+        trimmed = _trim_monophonic_scroll_notes(notes)
+        self.assertEqual([(sn.start_tick, dur) for sn, dur in trimmed], [(0, 4.0), (4, 6.0), (10, 4.0)])
+
+        # #14: 6/8 compound meter has 12 ticks/bar, 6 ticks/beat
+        self.assertEqual(_ticks_per_bar_and_beat("6/8"), (12, 6))
+
+        # #15: Pickup measure places Pickup at 0, M1 at 4, M2 at 20 in 4/4
+        barlines_4_4 = [
+            (t, lbl)
+            for t, lbl in compute_scroll_barlines("4/4", True, 0, 24)
+            if lbl is not None
+        ]
+        self.assertEqual(barlines_4_4, [(0, "Pickup"), (4, "M1"), (20, "M2")])
+
+        # 6/8 pickup places Pickup at 0, M1 at 6, M2 at 18
+        barlines_6_8 = [
+            (t, lbl)
+            for t, lbl in compute_scroll_barlines("6/8", True, 0, 20)
+            if lbl is not None
+        ]
+        self.assertEqual(barlines_6_8, [(0, "Pickup"), (6, "M1"), (18, "M2")])
+
+    def test_preview_snapshot_consistency_and_gui_instrument_flag(self) -> None:
+        # #15: Preview snapshot ABC matches scroll_notes key and includes breath rests
+        for inst_id in ("tuba", "euphonium", "trumpet"):
+            snap = build_sample_preview_snapshot(instrument=inst_id)
+            self.assertEqual(snap.key_signature, "Bb major")
+            self.assertIn("K:Bb", snap.abc_score)
+            self.assertIn("z2", snap.abc_score)
+
+        # #15: main() passes --instrument to PianoDemoApp in GUI mode
+        with mock.patch("piano_demo.ui.PianoDemoApp") as mock_app_cls:
+            mock_app_cls.return_value.run.return_value = 0
+            rc = main_mod.main(["--instrument", "trumpet"])
+            self.assertEqual(rc, 0)
+            mock_app_cls.assert_called_once_with(config_path=None, instrument="trumpet")
 
 
 if __name__ == "__main__":

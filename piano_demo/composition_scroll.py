@@ -58,6 +58,62 @@ def _ticks_per_bar_and_beat(time_signature: Optional[str]) -> Tuple[int, int]:
     return ticks_per_bar, max(1, ticks_per_beat)
 
 
+def _trim_monophonic_scroll_notes(
+    scroll_notes: List[ScrollNote],
+) -> List[Tuple[ScrollNote, float]]:
+    """Return `(ScrollNote, effective_duration_ticks)` sorted and strictly non-overlapping."""
+    if not scroll_notes:
+        return []
+    ordered = sorted(scroll_notes, key=lambda n: int(n.start_tick))
+    deduped: List[ScrollNote] = []
+    for sn in ordered:
+        if deduped and int(deduped[-1].start_tick) == int(sn.start_tick):
+            deduped[-1] = sn
+        else:
+            deduped.append(sn)
+
+    result: List[Tuple[ScrollNote, float]] = []
+    for idx, sn in enumerate(deduped):
+        dur_t = max(0.25, float(sn.duration_ticks))
+        if idx + 1 < len(deduped):
+            gap = float(int(deduped[idx + 1].start_tick) - int(sn.start_tick))
+            if gap > 0.0:
+                dur_t = min(dur_t, gap)
+        result.append((sn, max(0.25, dur_t)))
+    return result
+
+
+def compute_scroll_barlines(
+    time_signature: Optional[str],
+    pickup_measure: bool,
+    first_tick: int,
+    last_tick: int,
+) -> List[Tuple[int, Optional[str]]]:
+    """Return `(tick, bar_label_or_none)` for barlines (`'Pickup'`, `'M1'`, ...) and beat gridlines."""
+    ticks_per_bar, ticks_per_beat = _ticks_per_bar_and_beat(time_signature)
+    pickup_ticks = ticks_per_beat if pickup_measure else 0
+    lines: List[Tuple[int, Optional[str]]] = []
+    for tick in range(max(0, first_tick), last_tick + 1):
+        if pickup_ticks > 0:
+            if tick == 0:
+                lines.append((tick, "Pickup"))
+            elif tick < pickup_ticks:
+                if tick % ticks_per_beat == 0:
+                    lines.append((tick, None))
+            else:
+                rel_tick = tick - pickup_ticks
+                if rel_tick % ticks_per_bar == 0:
+                    lines.append((tick, f"M{(rel_tick // ticks_per_bar) + 1}"))
+                elif rel_tick % ticks_per_beat == 0:
+                    lines.append((tick, None))
+        else:
+            if tick % ticks_per_bar == 0:
+                lines.append((tick, f"M{(tick // ticks_per_bar) + 1}"))
+            elif tick % ticks_per_beat == 0:
+                lines.append((tick, None))
+    return lines
+
+
 def _extract_recent_abc_snippet(abc_score: Optional[str]) -> str:
     """Extract a compact recent-bars snippet showing latest [V:1] bars from ABC 2.1 score."""
     raw = (abc_score or "").strip()
@@ -262,10 +318,14 @@ def _draw_scroll_note(
     h: float,
     playhead_tick: float,
     timeline_right: float,
+    effective_duration_ticks: Optional[float] = None,
 ) -> None:
     """Render a single ScrollNote bar (past, active, or upcoming buffered)."""
     start_t = float(note.start_tick)
-    dur_t = max(0.25, float(note.duration_ticks))
+    dur_t = max(
+        0.25,
+        float(effective_duration_ticks if effective_duration_ticks is not None else note.duration_ticks),
+    )
     end_t = start_t + dur_t
 
     light_rgb, dark_rgb, border_rgb = V1_LIGHT, V1_DARK, V1_BORDER
@@ -463,13 +523,22 @@ def render_composition_scroll(
                 bold=True,
             )
 
-    # Measure barlines (M1, M2, M3, ...) & beat gridlines
+    scroll_notes = list(getattr(snapshot, "scroll_notes", []) or [])
+    has_pickup = bool(getattr(snapshot, "pickup_measure", False)) or any(
+        getattr(sn, "measure", 1) == 0 for sn in scroll_notes
+    )
+
+    # Measure barlines (Pickup, M1, M2, ...) & beat gridlines
     first_tick = max(0, int(math.floor(left_tick)))
     last_tick = int(math.ceil(right_tick))
-    for tick in range(first_tick, last_tick + 1):
+    for tick, bar_label in compute_scroll_barlines(
+        getattr(snapshot, "time_signature", "4/4"),
+        has_pickup,
+        first_tick,
+        last_tick,
+    ):
         gx = _tick_to_x(float(tick))
-        if tick % ticks_per_bar == 0:
-            measure_num = (tick // ticks_per_bar) + 1
+        if bar_label is not None:
             ctx.set_source_rgba(0.30, 0.37, 0.49, 0.85)
             ctx.set_line_width(1.1)
             ctx.move_to(gx, timeline_y)
@@ -477,29 +546,28 @@ def render_composition_scroll(
             ctx.stroke()
             _draw_left_text(
                 ctx,
-                f"M{measure_num}",
+                bar_label,
                 gx + 3.0,
                 timeline_y + 7.5,
                 8.2,
                 (0.68, 0.75, 0.86),
                 bold=True,
             )
-        elif tick % ticks_per_beat == 0:
+        else:
             ctx.set_source_rgba(0.18, 0.22, 0.31, 0.50)
             ctx.set_line_width(0.75)
             ctx.move_to(gx, content_top)
             ctx.line_to(gx, timeline_bot)
             ctx.stroke()
 
-    # Draw ScrollNote bars
-    scroll_notes = list(getattr(snapshot, "scroll_notes", []) or [])
+    # Draw ScrollNote bars (strictly non-overlapping monophonic)
     lane_h = lane_bot - lane_top
     bar_h = max(8.0, min(14.0, lane_h * 0.14))
+    trimmed_notes = _trim_monophonic_scroll_notes(scroll_notes)
 
-    if scroll_notes:
-        for sn in scroll_notes:
+    if trimmed_notes:
+        for sn, dur_t in trimmed_notes:
             start_t = float(sn.start_tick)
-            dur_t = max(0.25, float(sn.duration_ticks))
             end_t = start_t + dur_t
             if end_t < left_tick or start_t > right_tick:
                 continue
@@ -514,7 +582,17 @@ def render_composition_scroll(
             )
             ny = max(lane_top, min(lane_bot - bar_h, center_y - bar_h * 0.5))
 
-            _draw_scroll_note(ctx, sn, nx, ny, nw, bar_h, playhead_tick, timeline_right)
+            _draw_scroll_note(
+                ctx,
+                sn,
+                nx,
+                ny,
+                nw,
+                bar_h,
+                playhead_tick,
+                timeline_right,
+                effective_duration_ticks=dur_t,
+            )
     else:
         _draw_centered_text(
             ctx,

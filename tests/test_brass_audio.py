@@ -6,7 +6,7 @@ import math
 import struct
 import unittest
 
-from piano_demo.audio import PianoAudioSynth, synthesize_brass_pcm
+from piano_demo.audio import _BRASS_PROFILES, PianoAudioSynth, synthesize_brass_pcm
 from piano_demo.models import ActiveNote, midi_to_freq, midi_to_note_name
 
 
@@ -155,6 +155,40 @@ class TestBrassAcousticProfiles(unittest.TestCase):
         synth.play_notes([_note(67)], bpm=120)
         synth.stop_all()
         synth.close()
+
+    def test_steady_wind_sustain_no_piano_decay(self) -> None:
+        for profile in _BRASS_PROFILES.values():
+            self.assertFalse(hasattr(profile, "sustain_decay_rate"))
+
+        sr = 22050
+        held = _note(58, duration_beats=4.0, velocity=100, articulation="legato")
+        samples = _unpack(synthesize_brass_pcm([held], 2.0, sample_rate=sr, instrument="tuba"))
+        early_rms = _rms(samples[int(0.20 * sr) : int(0.50 * sr)])
+        late_rms = _rms(samples[int(1.30 * sr) : int(1.80 * sr)])
+        self.assertGreater(early_rms, 1500.0)
+        # Steady wind-supported sustain should not decay exponentially like a struck piano string.
+        self.assertGreater(late_rms, early_rms * 0.95)
+
+    def test_articulations_non_legato_gate_and_marcato_punch(self) -> None:
+        sr = 22050
+        dur = 1.0
+        non_leg = _unpack(
+            synthesize_brass_pcm([_note(60, velocity=100, articulation="non_legato")], dur, sample_rate=sr, instrument="trumpet")
+        )
+        # ~80% gate: strong in middle, silent in final 15%.
+        self.assertGreater(_rms(non_leg[int(0.15 * sr) : int(0.65 * sr)]), 1500.0)
+        self.assertLess(_rms(non_leg[int(0.86 * sr) : int(0.98 * sr)]), 50.0)
+
+        marc = _unpack(
+            synthesize_brass_pcm([_note(60, velocity=100, articulation="marcato")], 0.50, sample_rate=sr, instrument="trumpet")
+        )
+        leg = _unpack(
+            synthesize_brass_pcm([_note(60, velocity=100, articulation="legato")], 0.50, sample_rate=sr, instrument="trumpet")
+        )
+        # Marcato has a punchier, higher-energy attack window than legato.
+        marc_attack_rms = _rms(marc[0 : int(0.045 * sr)])
+        leg_attack_rms = _rms(leg[0 : int(0.045 * sr)])
+        self.assertGreater(marc_attack_rms, leg_attack_rms * 1.15)
 
 
 if __name__ == "__main__":
