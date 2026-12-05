@@ -20,17 +20,10 @@ from piano_demo.piano_canvas import (
     V1_BORDER,
     V1_DARK,
     V1_LIGHT,
-    V2_BORDER,
-    V2_DARK,
-    V2_LIGHT,
     _draw_centered_text,
+    _draw_solo_status_pill,
     _draw_subdivision_grid_pill,
-    _draw_voice_polyphony_pill,
-    _normalize_voice,
     _rounded_rect,
-    _voice_counts_from_snapshot,
-    _voice_palette,
-    format_style_label,
     get_brass_instrument_spec,
 )
 
@@ -66,64 +59,34 @@ def _ticks_per_bar_and_beat(time_signature: Optional[str]) -> Tuple[int, int]:
 
 
 def _extract_recent_abc_snippet(abc_score: Optional[str]) -> str:
-    """Extract a compact recent-bars snippet showing latest [V:1] / [V:2] from ABC 2.1 score."""
+    """Extract a compact recent-bars snippet showing latest [V:1] bars from ABC 2.1 score."""
     raw = (abc_score or "").strip()
     if not raw:
         return ""
 
     v1_chunks: List[str] = []
-    v2_chunks: List[str] = []
-    active_voice: Optional[str] = None
 
     for raw_line in raw.splitlines():
         line = raw_line.strip()
         if not line or line.startswith("%"):
             continue
-        if line.startswith(("X:", "T:", "C:", "M:", "L:", "Q:", "K:")):
-            continue
-        if line.startswith("V:1"):
-            active_voice = "V1"
-            continue
-        if line.startswith("V:2"):
-            active_voice = "V2"
+        if line.startswith(("X:", "T:", "C:", "M:", "L:", "Q:", "K:", "V:1")):
             continue
         if line.startswith("[V:1]"):
-            active_voice = "V1"
             content = line[len("[V:1]") :].strip()
             if content:
                 v1_chunks.append(content)
             continue
-        if line.startswith("[V:2]"):
-            active_voice = "V2"
-            content = line[len("[V:2]") :].strip()
-            if content:
-                v2_chunks.append(content)
-            continue
         if len(line) >= 2 and line[1] == ":" and line[0].isalpha():
             continue
+        v1_chunks.append(line)
 
-        if active_voice == "V2":
-            v2_chunks.append(line)
-        else:
-            v1_chunks.append(line)
-
-    def _tail_bars(chunks: List[str], max_bars: int = 2) -> str:
-        joined = " ".join(chunks).strip()
-        if not joined:
-            return ""
-        bars = [b.strip() for b in joined.split("|") if b.strip()]
-        if not bars:
-            return joined
-        return " | ".join(bars[-max_bars:])
-
-    v1_tail = _tail_bars(v1_chunks)
-    v2_tail = _tail_bars(v2_chunks)
-    parts: List[str] = []
-    if v1_tail:
-        parts.append(f"[V:1] {v1_tail}")
-    if v2_tail:
-        parts.append(f"[V:2] {v2_tail}")
-    return "   ".join(parts)
+    joined = " ".join(v1_chunks).strip()
+    if not joined:
+        return ""
+    bars = [b.strip() for b in joined.split("|") if b.strip()]
+    tail = " | ".join(bars[-3:]) if bars else joined
+    return f"[V:1] {tail}" if tail else ""
 
 
 def _truncate_text_to_width(ctx: cairo.Context, text: str, max_width: float) -> str:
@@ -177,27 +140,17 @@ def _draw_left_text(
 
 def _midi_to_lane_y(
     midi: int,
-    voice: str,
-    v1_top: float,
-    v1_bot: float,
-    v2_top: float,
-    v2_bot: float,
+    lane_top: float,
+    lane_bot: float,
     instrument_id: Optional[str] = None,
 ) -> float:
-    """Map MIDI pitch to vertical center inside the V1 or V2 lane for the active brass instrument."""
+    """Map MIDI pitch to vertical center inside the monophonic brass pitch lane."""
     spec = get_brass_instrument_spec(instrument_id)
     lo = float(spec.midi_min) - 1.0
     hi = float(spec.midi_max) + 1.0
-    mid = (lo + hi) * 0.5
-    if _normalize_voice(voice) == "V2":
-        lo_midi, hi_midi = lo, max(lo + 12.0, mid + 4.0)
-        clamped = max(lo_midi, min(hi_midi, float(midi)))
-        norm = (clamped - lo_midi) / (hi_midi - lo_midi)
-        return v2_bot - norm * (v2_bot - v2_top)
-    lo_midi, hi_midi = min(hi - 12.0, mid - 4.0), hi
-    clamped = max(lo_midi, min(hi_midi, float(midi)))
-    norm = (clamped - lo_midi) / (hi_midi - lo_midi)
-    return v1_bot - norm * (v1_bot - v1_top)
+    clamped = max(lo, min(hi, float(midi)))
+    norm = (clamped - lo) / max(1.0, hi - lo)
+    return lane_bot - norm * (lane_bot - lane_top)
 
 
 def _draw_scroll_header(
@@ -206,7 +159,7 @@ def _draw_scroll_header(
     header_h: float,
     snapshot: PianoStateSnapshot,
 ) -> None:
-    """Render the ~28px top bar: badge + live ABC snippet, 16TH pips, V1/V2 voice pills."""
+    """Render the ~28px top bar: badge + live ABC snippet, 16TH pips, and solo status pill."""
     ctx.set_source_rgb(*HEADER_BG)
     ctx.rectangle(0.0, 0.0, width, header_h)
     ctx.fill()
@@ -250,33 +203,18 @@ def _draw_scroll_header(
 
     left_cursor = badge_x + badge_w + 10.0
 
-    # Right side: V2 and V1 pills (`V1 N/4 · <style>`, `V2 N/4 · <style>`)
-    v1_count, v1_max, v2_count, v2_max = _voice_counts_from_snapshot(snapshot)
-    v1_style = format_style_label(getattr(snapshot, "v1_style", "idle"), compact=True)
-    v2_style = format_style_label(getattr(snapshot, "v2_style", "idle"), compact=True)
-
+    # Right side: monophonic solo status pill (`SOLO · <note/style>`)
     right_x = width - 10.0
-    right_x = _draw_voice_polyphony_pill(
+    active_notes = list(getattr(snapshot, "active_notes", []) or [])
+    primary_note = active_notes[0] if active_notes else None
+    pills_left_edge = _draw_solo_status_pill(
         ctx=ctx,
         right_x=right_x,
         min_left_x=left_cursor + 20.0,
         cy=cy,
         pill_h=pill_h,
-        voice="V2",
-        active_count=v2_count,
-        max_notes=v2_max,
-        style_text=v2_style,
-    )
-    pills_left_edge = _draw_voice_polyphony_pill(
-        ctx=ctx,
-        right_x=right_x,
-        min_left_x=left_cursor + 20.0,
-        cy=cy,
-        pill_h=pill_h,
-        voice="V1",
-        active_count=v1_count,
-        max_notes=v1_max,
-        style_text=v1_style,
+        snapshot=snapshot,
+        active_note=primary_note,
     )
 
     # Center: 16TH [1][e][&][a] subdivision pulse pips around horizontal center
@@ -315,30 +253,6 @@ def _draw_scroll_header(
         ctx.restore()
 
 
-def _draw_rolled_wave(
-    ctx: cairo.Context,
-    x: float,
-    y: float,
-    h: float,
-    color: Tuple[float, float, float],
-) -> None:
-    """Draw a subtle vertical arpeggio wave accent on rolled notes."""
-    ctx.save()
-    ctx.set_source_rgba(color[0], color[1], color[2], 0.92)
-    ctx.set_line_width(1.25)
-    wx = max(x - 3.0, 2.0)
-    steps = 4
-    step_h = h / float(steps)
-    ctx.move_to(wx, y + 1.0)
-    for idx in range(steps):
-        mid_y = y + (idx + 0.5) * step_h
-        end_y = y + (idx + 1.0) * step_h
-        dx = -2.0 if idx % 2 == 0 else 2.0
-        ctx.curve_to(wx + dx, mid_y, wx - dx, mid_y, wx, end_y - (0.5 if idx == steps - 1 else 0.0))
-    ctx.stroke()
-    ctx.restore()
-
-
 def _draw_scroll_note(
     ctx: cairo.Context,
     note: ScrollNote,
@@ -354,8 +268,7 @@ def _draw_scroll_note(
     dur_t = max(0.25, float(note.duration_ticks))
     end_t = start_t + dur_t
 
-    voice = _normalize_voice(getattr(note, "voice", "V1"))
-    light_rgb, dark_rgb, border_rgb, _bg_rgb = _voice_palette(voice)
+    light_rgb, dark_rgb, border_rgb = V1_LIGHT, V1_DARK, V1_BORDER
 
     is_active = start_t <= playhead_tick < end_t
     is_past = end_t <= playhead_tick
@@ -395,9 +308,6 @@ def _draw_scroll_note(
         ctx.stroke()
         text_color = (border_rgb[0], border_rgb[1], border_rgb[2], 0.92)
 
-    if getattr(note, "rolled", False):
-        _draw_rolled_wave(ctx, x, y, h, border_rgb if is_active else light_rgb)
-
     label = (getattr(note, "note_name", "") or "").strip()
     if label:
         font_sz = max(7.0, min(9.2, h - 2.0))
@@ -428,7 +338,7 @@ def render_composition_scroll(
     height: float,
     snapshot: Optional[PianoStateSnapshot] = None,
 ) -> None:
-    """Render the live two-lane horizontal composition scroll widget."""
+    """Render the live single-lane horizontal monophonic brass composition scroll widget."""
     if width <= 0 or height <= 0:
         return
 
@@ -467,23 +377,18 @@ def render_composition_scroll(
     ctx.line_to(timeline_x, timeline_bot)
     ctx.stroke()
 
-    # Two lanes (V1 Upper, V2 Lower) separated at grand-staff divider mid_y
+    # Single monophonic brass pitch lane
     top_bar_lbl_h = 13.0
     content_top = timeline_y + top_bar_lbl_h
     content_h = max(24.0, timeline_bot - content_top - 3.0)
     mid_y = content_top + content_h * 0.5
 
-    v1_top = content_top + 4.0
-    v1_bot = max(v1_top + 10.0, mid_y - 5.0)
-    v2_top = mid_y + 5.0
-    v2_bot = max(v2_top + 10.0, timeline_bot - 5.0)
+    lane_top = content_top + 4.0
+    lane_bot = max(lane_top + 16.0, timeline_bot - 5.0)
 
     # Subtle lane tinting
     ctx.set_source_rgba(V1_LIGHT[0], V1_LIGHT[1], V1_LIGHT[2], 0.03)
-    ctx.rectangle(timeline_x, content_top, timeline_w, mid_y - content_top)
-    ctx.fill()
-    ctx.set_source_rgba(V2_LIGHT[0], V2_LIGHT[1], V2_LIGHT[2], 0.03)
-    ctx.rectangle(timeline_x, mid_y, timeline_w, timeline_bot - mid_y)
+    ctx.rectangle(timeline_x, content_top, timeline_w, timeline_bot - content_top)
     ctx.fill()
 
     # Pitch gutter labels & subtle horizontal guides tailored to the active brass instrument
@@ -494,9 +399,9 @@ def render_composition_scroll(
 
     mid_note = midi_to_note_name(mid_midi)
     octave_guides = [
-        (inst_spec.note_max, _midi_to_lane_y(inst_spec.midi_max, "V1", v1_top, v1_bot, v2_top, v2_bot, instrument_id), False),
-        (mid_note, mid_y, True),
-        (inst_spec.note_min, _midi_to_lane_y(inst_spec.midi_min, "V2", v1_top, v1_bot, v2_top, v2_bot, instrument_id), False),
+        (inst_spec.note_max, _midi_to_lane_y(inst_spec.midi_max, lane_top, lane_bot, instrument_id), False),
+        (mid_note, _midi_to_lane_y(mid_midi, lane_top, lane_bot, instrument_id), True),
+        (inst_spec.note_min, _midi_to_lane_y(inst_spec.midi_min, lane_top, lane_bot, instrument_id), False),
     ]
     for lbl, gy, is_divider in octave_guides:
         if is_divider:
@@ -520,9 +425,8 @@ def render_composition_scroll(
             bold=is_divider,
         )
 
-    # Subtle V1 / V2 corner tags inside timeline
-    _draw_left_text(ctx, "V1", timeline_x + 4.0, v1_top + 3.0, 7.5, (V1_LIGHT[0], V1_LIGHT[1], V1_LIGHT[2], 0.45), bold=True)
-    _draw_left_text(ctx, "V2", timeline_x + 4.0, v2_bot - 3.0, 7.5, (V2_LIGHT[0], V2_LIGHT[1], V2_LIGHT[2], 0.45), bold=True)
+    # Subtle SOLO tag inside timeline
+    _draw_left_text(ctx, "SOLO", timeline_x + 4.0, lane_top + 3.0, 7.5, (V1_LIGHT[0], V1_LIGHT[1], V1_LIGHT[2], 0.45), bold=True)
 
     # Compute horizontal scroll window anchored at ~62% width
     ticks_per_bar, ticks_per_beat = _ticks_per_bar_and_beat(getattr(snapshot, "time_signature", "4/4"))
@@ -589,8 +493,8 @@ def render_composition_scroll(
 
     # Draw ScrollNote bars
     scroll_notes = list(getattr(snapshot, "scroll_notes", []) or [])
-    lane_h = min(v1_bot - v1_top, v2_bot - v2_top)
-    bar_h = max(6.5, min(9.2, lane_h * 0.20))
+    lane_h = lane_bot - lane_top
+    bar_h = max(8.0, min(14.0, lane_h * 0.14))
 
     if scroll_notes:
         for sn in scroll_notes:
@@ -602,21 +506,13 @@ def render_composition_scroll(
 
             nx = _tick_to_x(start_t) + 0.5
             nw = max(3.0, (dur_t / visible_ticks) * timeline_w - 1.0)
-            voice = _normalize_voice(getattr(sn, "voice", "V1"))
             center_y = _midi_to_lane_y(
                 int(sn.midi),
-                voice,
-                v1_top,
-                v1_bot,
-                v2_top,
-                v2_bot,
+                lane_top,
+                lane_bot,
                 instrument_id,
             )
-
-            if voice == "V2":
-                ny = max(v2_top, min(v2_bot - bar_h, center_y - bar_h * 0.5))
-            else:
-                ny = max(v1_top, min(v1_bot - bar_h, center_y - bar_h * 0.5))
+            ny = max(lane_top, min(lane_bot - bar_h, center_y - bar_h * 0.5))
 
             _draw_scroll_note(ctx, sn, nx, ny, nw, bar_h, playhead_tick, timeline_right)
     else:
@@ -668,7 +564,7 @@ def render_composition_scroll_to_surface(
 
 
 class CompositionScrollCanvas(Gtk.DrawingArea):
-    """GTK4 DrawingArea displaying the live scrolling two-voice composition timeline."""
+    """GTK4 DrawingArea displaying the live scrolling monophonic brass composition timeline."""
 
     def __init__(self, snapshot: Optional[PianoStateSnapshot] = None) -> None:
         super().__init__()
