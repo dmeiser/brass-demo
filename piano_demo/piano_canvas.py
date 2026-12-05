@@ -14,8 +14,6 @@ from gi.repository import Gtk
 
 from piano_demo.models import (
     ActiveNote,
-    MAX_NOTES_PER_VOICE,
-    PedalState,
     PianoStateSnapshot,
     midi_to_note_name,
 )
@@ -69,8 +67,8 @@ _FALLBACK_BRASS_LIST: Tuple[BrassInstrumentInfo, ...] = (
         transposition="C",
     ),
     BrassInstrumentInfo(
-        id="baritone_euphonium",
-        display_name="Baritone or Euphonium",
+        id="euphonium",
+        display_name="Euphonium",
         midi_min=40,
         midi_max=70,
         note_min="E2",
@@ -115,8 +113,8 @@ def normalize_brass_instrument_id(value: Optional[str]) -> str:
         return raw
     if "tuba" in raw:
         return "tuba"
-    if "baritone" in raw or "euphonium" in raw:
-        return "baritone_euphonium"
+    if "euphonium" in raw:
+        return "euphonium"
     if "trumpet" in raw:
         return "trumpet"
     return DEFAULT_BRASS_INSTRUMENT_ID
@@ -143,21 +141,12 @@ FELT_DARK = (0.35, 0.05, 0.07)
 FELT_MAIN = (0.62, 0.11, 0.14)
 FELT_HIGHLIGHT = (0.85, 0.22, 0.24)
 
-# V1 (Lead voice): warm amber
+# Solo voice: warm amber
 V1_LIGHT = (0.984, 0.573, 0.235)   # #fb923c
 V1_DARK = (0.918, 0.345, 0.047)    # #ea580c
 V1_BORDER = (0.996, 0.843, 0.667)  # #fed7aa
 V1_BG = (0.20, 0.11, 0.06)
 
-# V2 (Harmony/Bass voice): cool blue
-V2_LIGHT = (0.376, 0.647, 0.980)   # #60a5fa
-V2_DARK = (0.145, 0.388, 0.922)    # #2563eb
-V2_BORDER = (0.576, 0.773, 0.992)  # #93c5fd
-V2_BG = (0.07, 0.13, 0.25)
-
-SUSTAIN_TEAL = (0.176, 0.831, 0.749)       # #2dd4bf
-SUSTAIN_TEAL_DARK = (0.059, 0.463, 0.431)  # #0f766e
-SOFT_VIOLET = (0.506, 0.549, 0.973)        # #818cf8
 BRASS_GOLD = (0.961, 0.741, 0.259)         # #f5bd42
 BRASS_GOLD_DARK = (0.659, 0.447, 0.094)    # #a87218
 BRASS_BG = (0.19, 0.14, 0.05)
@@ -174,10 +163,6 @@ SILVER_DARK = (0.340, 0.380, 0.450)
 
 _STYLE_LABELS: Dict[str, Tuple[str, str]] = {
     "single_note": ("Melody", "Note"),
-    "chord_block": ("Block Chord", "Chord"),
-    "chord_roll": ("Roll", "Roll"),
-    "chord": ("Chord", "Chord"),
-    "free_voicing": ("Free Voicing", "Free"),
     "holding": ("Hold", "Hold"),
     "hold_or_rest": ("Hold/Rest", "Hold/Rest"),
     "rest": ("Rest", "Rest"),
@@ -211,7 +196,7 @@ _SEMITONE_VALVE_COMBOS_4: Dict[int, Tuple[int, ...]] = {
 
 _OPEN_HARMONICS: Dict[str, Tuple[int, ...]] = {
     "tuba": (22, 34, 41, 46, 50, 53, 58, 62, 65, 70),
-    "baritone_euphonium": (34, 46, 53, 58, 62, 65, 68, 70, 74),
+    "euphonium": (34, 46, 53, 58, 62, 65, 68, 70, 74),
     "trumpet": (58, 65, 70, 74, 77, 82, 86),  # Concert pitches for written Bb trumpet C4..E6
 }
 
@@ -223,7 +208,7 @@ def get_brass_valve_fingering(
     """Return `(pressed_valves, label)` for `midi` on the selected brass instrument."""
     norm_id = normalize_brass_instrument_id(instrument_id)
     harmonics = _OPEN_HARMONICS.get(norm_id, _OPEN_HARMONICS["tuba"])
-    use_4_valves = norm_id in {"tuba", "baritone_euphonium"}
+    use_4_valves = norm_id in {"tuba", "euphonium"}
     combo_map = _SEMITONE_VALVE_COMBOS_4 if use_4_valves else _SEMITONE_VALVE_COMBOS_3
     max_drop = 11 if use_4_valves else 6
 
@@ -254,20 +239,15 @@ def format_style_label(style: Optional[str], compact: bool = False) -> str:
     return norm.replace("_", " ").title()
 
 
-def _normalize_voice(voice: Optional[str]) -> str:
-    return "V2" if (voice or "V1").strip().upper() == "V2" else "V1"
-
-
 def _voice_palette(
-    voice: str,
+    voice: str = "V1",
 ) -> Tuple[
     Tuple[float, float, float],
     Tuple[float, float, float],
     Tuple[float, float, float],
     Tuple[float, float, float],
 ]:
-    if _normalize_voice(voice) == "V2":
-        return V2_LIGHT, V2_DARK, V2_BORDER, V2_BG
+    del voice
     return V1_LIGHT, V1_DARK, V1_BORDER, V1_BG
 
 
@@ -348,53 +328,32 @@ def _draw_left_text(
 
 
 def _collect_active_notes(snapshot: PianoStateSnapshot) -> Dict[int, ActiveNote]:
-    """Map MIDI pitch to the highest-priority ActiveNote (struck beats pedal-only)."""
+    """Map MIDI pitch to the active monophonic note."""
     active: Dict[int, ActiveNote] = {}
     for note in snapshot.active_notes:
-        existing = active.get(note.midi)
-        if existing is None or (existing.sustained_by_pedal and not note.sustained_by_pedal):
+        if note.midi not in active:
             active[note.midi] = note
     return active
 
 
-def _voice_counts_from_snapshot(snapshot: PianoStateSnapshot) -> Tuple[int, int, int, int]:
-    """Return `(v1_count, v1_max, v2_count, v2_max)` cleanly from snapshot or active notes."""
-    v1_struck = sum(
-        1
-        for n in snapshot.active_notes
-        if not n.sustained_by_pedal and _normalize_voice(getattr(n, "voice", "V1")) == "V1"
-    )
-    v2_struck = sum(
-        1
-        for n in snapshot.active_notes
-        if not n.sustained_by_pedal and _normalize_voice(getattr(n, "voice", "V1")) == "V2"
-    )
-    raw_v1 = getattr(snapshot, "v1_active_count", 0)
-    raw_v2 = getattr(snapshot, "v2_active_count", 0)
-    v1_count = max(0 if raw_v1 is None else int(raw_v1), v1_struck)
-    v2_count = max(0 if raw_v2 is None else int(raw_v2), v2_struck)
-    v1_max = max(1, int(getattr(snapshot, "v1_max_notes", MAX_NOTES_PER_VOICE) or MAX_NOTES_PER_VOICE))
-    v2_max = max(1, int(getattr(snapshot, "v2_max_notes", MAX_NOTES_PER_VOICE) or MAX_NOTES_PER_VOICE))
-    return v1_count, v1_max, v2_count, v2_max
-
-
-def _draw_voice_polyphony_pill(
+def _draw_solo_status_pill(
     ctx: cairo.Context,
     right_x: float,
     min_left_x: float,
     cy: float,
     pill_h: float,
-    voice: str,
-    active_count: int,
-    max_notes: int,
-    style_text: Optional[str] = None,
+    snapshot: PianoStateSnapshot,
+    active_note: Optional[ActiveNote],
 ) -> float:
-    """Draw a compact `V1 N/4` (or `V1 N/4 · Style`) voice badge right-aligned at `right_x`."""
-    norm_v = _normalize_voice(voice)
-    light_rgb, _dark_rgb, border_rgb, bg_rgb = _voice_palette(norm_v)
-    count_str = f"{norm_v} {max(0, active_count)}/{max(1, max_notes)}"
-    text = f"{count_str} · {style_text}" if style_text else count_str
-    is_active = active_count > 0 or bool(style_text and style_text.lower() not in {"idle", "rest"})
+    """Draw a compact monophonic solo status pill right-aligned at `right_x`."""
+    style_lbl = format_style_label(getattr(snapshot, "v1_style", "idle"), compact=True)
+    if active_note is not None:
+        note_lbl = active_note.note_name or midi_to_note_name(active_note.midi)
+        text = f"SOLO · {note_lbl}"
+        is_active = True
+    else:
+        text = f"SOLO · {style_lbl}"
+        is_active = style_lbl.lower() not in {"idle", "rest"}
 
     font_sz = max(8.2, min(10.2, pill_h * 0.40))
     ctx.save()
@@ -411,12 +370,12 @@ def _draw_voice_polyphony_pill(
     pill_y = cy - pill_h / 2.0
     _rounded_rect(ctx, pill_x, pill_y, pill_w, pill_h, 5.0)
     if is_active:
-        ctx.set_source_rgb(*bg_rgb)
+        ctx.set_source_rgb(*V1_BG)
         ctx.fill_preserve()
-        ctx.set_source_rgba(light_rgb[0], light_rgb[1], light_rgb[2], 0.85)
+        ctx.set_source_rgba(V1_LIGHT[0], V1_LIGHT[1], V1_LIGHT[2], 0.85)
         ctx.set_line_width(1.1)
         ctx.stroke()
-        fg = border_rgb if active_count > 0 else light_rgb
+        fg = V1_BORDER if active_note is not None else V1_LIGHT
     else:
         ctx.set_source_rgb(0.09, 0.11, 0.16)
         ctx.fill_preserve()
@@ -604,9 +563,7 @@ def _draw_top_hud(
     x += inst_w + (8.0 if compact_legend else 12.0)
 
     legend_items = [
-        (V1_LIGHT, False, "V1" if compact_legend else "V1 Lead"),
-        (V2_LIGHT, False, "V2" if compact_legend else "V2 Harmony"),
-        (SUSTAIN_TEAL, True, "Hold" if compact_legend else "Phrase Hold"),
+        (V1_LIGHT, False, "Solo" if compact_legend else "Solo Brass"),
     ]
     ctx.save()
     ctx.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
@@ -631,74 +588,18 @@ def _draw_top_hud(
         x += ext.width + (8.0 if compact_legend else 12.0)
     ctx.restore()
 
-    pedals = snapshot.pedals or PedalState()
     right_x = width - 14.0
     min_left_x = x + 6.0
 
-    pedal_badges = []
-    if pedals.sustain:
-        pedal_badges.append(("HOLD ON", True, SUSTAIN_TEAL, (0.05, 0.25, 0.24)))
-    if pedals.soft:
-        pedal_badges.append(("SOFT ON", True, SOFT_VIOLET, (0.14, 0.16, 0.32)))
-
-    badge_font = max(8.2, min(10.2, font_sz - 0.5))
-    ctx.save()
-    ctx.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
-    ctx.set_font_size(badge_font)
-    for text, is_active, accent, active_bg in pedal_badges:
-        ext = ctx.text_extents(text)
-        pill_w = ext.width + 14.0
-        right_x -= pill_w
-        if right_x < min_left_x:
-            right_x += pill_w
-            break
-        _rounded_rect(ctx, right_x, pill_y, pill_w, pill_h, 5.0)
-        if is_active:
-            ctx.set_source_rgb(*active_bg)
-            ctx.fill_preserve()
-            ctx.set_source_rgb(*accent)
-            ctx.set_line_width(1.2)
-            ctx.stroke()
-            txt_color = (0.95, 0.97, 1.0)
-        else:
-            ctx.set_source_rgb(0.11, 0.13, 0.18)
-            ctx.fill_preserve()
-            ctx.set_source_rgb(0.23, 0.27, 0.35)
-            ctx.set_line_width(1.0)
-            ctx.stroke()
-            txt_color = (0.50, 0.56, 0.65)
-        _draw_centered_text(
-            ctx,
-            text,
-            right_x + pill_w / 2.0,
-            cy,
-            badge_font,
-            txt_color,
-            bold=True,
-        )
-        right_x -= 6.0
-    ctx.restore()
-
-    v1_count, v1_max, v2_count, v2_max = _voice_counts_from_snapshot(snapshot)
-    right_x = _draw_voice_polyphony_pill(
+    primary_note = snapshot.active_notes[0] if snapshot.active_notes else None
+    pills_left_edge = _draw_solo_status_pill(
         ctx=ctx,
         right_x=right_x,
         min_left_x=min_left_x,
         cy=cy,
         pill_h=pill_h,
-        voice="V2",
-        active_count=v2_count,
-        max_notes=v2_max,
-    )
-    pills_left_edge = _draw_voice_polyphony_pill(
-        ctx=ctx,
-        right_x=right_x,
-        min_left_x=min_left_x,
-        cy=cy,
-        pill_h=pill_h,
-        voice="V1",
-        active_count=v1_count,
-        max_notes=v1_max,
+        snapshot=snapshot,
+        active_note=primary_note,
     )
 
     _draw_subdivision_grid_pill(
@@ -999,7 +900,7 @@ def _draw_euphonium_graphic(
     valve_colors: Dict[int, Tuple[float, float, float]],
     glow_rgb: Optional[Tuple[float, float, float]],
 ) -> None:
-    """Draw a recognizable Baritone / Euphonium with medium upright bell, compact wrap, and 4 valves."""
+    """Draw a recognizable Euphonium with medium upright bell, compact wrap, and 4 valves."""
     ctx.save()
     scale = min(w / 300.0, h / 190.0)
     cx = x + w * 0.50
@@ -1280,7 +1181,7 @@ def _draw_telemetry_panel(
     inst_spec: Any,
     active_notes: List[ActiveNote],
 ) -> None:
-    """Draw valve fingering readout, active V1/V2 note chips, and brass pitch-register bar."""
+    """Draw valve fingering readout, active solo note chip, and brass pitch-register bar."""
     inst_id = normalize_brass_instrument_id(getattr(inst_spec, "id", DEFAULT_BRASS_INSTRUMENT_ID))
     num_valves = 3 if inst_id == "trumpet" else 4
 
@@ -1293,26 +1194,13 @@ def _draw_telemetry_panel(
     ctx.stroke()
     ctx.restore()
 
-    v1_notes = sorted(
-        [n for n in active_notes if _normalize_voice(getattr(n, "voice", "V1")) == "V1"],
-        key=lambda n: n.midi,
-        reverse=True,
-    )
-    v2_notes = sorted(
-        [n for n in active_notes if _normalize_voice(getattr(n, "voice", "V1")) == "V2"],
-        key=lambda n: n.midi,
-        reverse=True,
-    )
-
-    primary_note = v1_notes[0] if v1_notes else (v2_notes[0] if v2_notes else None)
+    primary_note = active_notes[0] if active_notes else None
     if primary_note is not None:
         primary_valves, primary_combo = get_brass_valve_fingering(inst_id, primary_note.midi)
-        primary_voice = _normalize_voice(getattr(primary_note, "voice", "V1"))
-        primary_color = V2_LIGHT if primary_voice == "V2" else V1_LIGHT
+        primary_color = V1_LIGHT
         primary_name = primary_note.note_name or midi_to_note_name(primary_note.midi)
     else:
         primary_valves, primary_combo = (), "Idle"
-        primary_voice = "V1"
         primary_color = (0.50, 0.56, 0.66)
         primary_name = "—"
 
@@ -1374,7 +1262,7 @@ def _draw_telemetry_panel(
         _draw_centered_text(ctx, str(v_idx), bx, by, btn_r * 0.95, txt_rgb, bold=True)
         btns_right -= (btn_r * 2.0 + btn_gap)
 
-    # Row 2: Active V1 & V2 Note Chips
+    # Row 2: Active Solo Note Chip
     row2_y = row1_y + row1_h + 8.0
     row2_h = max(44.0, h - (row1_h + 52.0))
     _rounded_rect(ctx, x, row2_y, w, row2_h, 6.0)
@@ -1384,65 +1272,49 @@ def _draw_telemetry_panel(
     ctx.set_line_width(1.0)
     ctx.stroke()
 
-    lane_h = row2_h * 0.5
-    for lane_idx, (voice_tag, notes_list) in enumerate((("V1", v1_notes), ("V2", v2_notes))):
-        ly = row2_y + lane_idx * lane_h + lane_h * 0.5
-        light_rgb, _dark_rgb, border_rgb, bg_rgb = _voice_palette(voice_tag)
+    ly = row2_y + row2_h * 0.5
+    light_rgb, _dark_rgb, border_rgb, bg_rgb = _voice_palette("V1")
 
-        # Voice badge
-        badge_w = 28.0
-        badge_h = min(19.0, lane_h - 6.0)
-        _rounded_rect(ctx, x + 8.0, ly - badge_h * 0.5, badge_w, badge_h, 4.0)
+    badge_w = 42.0
+    badge_h = min(22.0, row2_h - 10.0)
+    _rounded_rect(ctx, x + 8.0, ly - badge_h * 0.5, badge_w, badge_h, 4.0)
+    ctx.set_source_rgb(*bg_rgb)
+    ctx.fill_preserve()
+    ctx.set_source_rgb(*light_rgb)
+    ctx.set_line_width(1.0)
+    ctx.stroke()
+    _draw_centered_text(ctx, "SOLO", x + 8.0 + badge_w * 0.5, ly, 9.2, border_rgb, bold=True)
+
+    chip_x = x + 58.0
+    if primary_note is None:
+        _draw_left_text(
+            ctx,
+            "Rest / Idle",
+            chip_x,
+            ly,
+            9.5,
+            (0.42, 0.48, 0.58),
+            bold=False,
+        )
+    else:
+        n_name = primary_note.note_name or midi_to_note_name(primary_note.midi)
+        _, combo = get_brass_valve_fingering(inst_id, primary_note.midi)
+        artic = str(getattr(primary_note, "articulation", "") or "").strip()
+        chip_txt = f"{n_name} ({combo})" + (f" · {artic}" if artic else "")
+        chip_font = 9.4 if w >= 420 else 8.6
+        ctx.save()
+        ctx.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+        ctx.set_font_size(chip_font)
+        ext = ctx.text_extents(chip_txt)
+        ctx.restore()
+        chip_w = min(ext.width + 16.0, max(40.0, x + w - 8.0 - chip_x))
+        _rounded_rect(ctx, chip_x, ly - badge_h * 0.5, chip_w, badge_h, 4.0)
         ctx.set_source_rgb(*bg_rgb)
         ctx.fill_preserve()
         ctx.set_source_rgb(*light_rgb)
-        ctx.set_line_width(1.0)
+        ctx.set_line_width(1.1)
         ctx.stroke()
-        _draw_centered_text(ctx, voice_tag, x + 8.0 + badge_w * 0.5, ly, 9.2, border_rgb, bold=True)
-
-        chip_x = x + 42.0
-        if not notes_list:
-            _draw_left_text(
-                ctx,
-                "Rest / Idle",
-                chip_x,
-                ly,
-                9.2,
-                (0.42, 0.48, 0.58),
-                bold=False,
-            )
-            continue
-
-        for note in notes_list[:4]:
-            n_name = note.note_name or midi_to_note_name(note.midi)
-            _, combo = get_brass_valve_fingering(inst_id, note.midi)
-            chip_txt = f"{n_name} ({combo})"
-            chip_font = 8.8 if w >= 420 else 8.0
-            ctx.save()
-            ctx.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
-            ctx.set_font_size(chip_font)
-            ext = ctx.text_extents(chip_txt)
-            ctx.restore()
-            chip_w = ext.width + 12.0
-            if chip_x + chip_w > x + w - 8.0:
-                break
-            _rounded_rect(ctx, chip_x, ly - badge_h * 0.5, chip_w, badge_h, 4.0)
-            if note.sustained_by_pedal:
-                ctx.set_source_rgba(SUSTAIN_TEAL[0], SUSTAIN_TEAL[1], SUSTAIN_TEAL[2], 0.16)
-                ctx.fill_preserve()
-                ctx.set_source_rgb(*SUSTAIN_TEAL)
-                ctx.set_line_width(1.2)
-                ctx.stroke()
-                fg = (0.70, 0.98, 0.94)
-            else:
-                ctx.set_source_rgb(*bg_rgb)
-                ctx.fill_preserve()
-                ctx.set_source_rgb(*light_rgb)
-                ctx.set_line_width(1.1)
-                ctx.stroke()
-                fg = (1.0, 1.0, 1.0)
-            _draw_centered_text(ctx, chip_txt, chip_x + chip_w * 0.5, ly, chip_font, fg, bold=True)
-            chip_x += chip_w + 5.0
+        _draw_centered_text(ctx, chip_txt, chip_x + chip_w * 0.5, ly, chip_font, (1.0, 1.0, 1.0), bold=True)
 
     # Row 3: Brass Register / Pitch Span Bar
     bar_y = y + h - 24.0
@@ -1465,12 +1337,11 @@ def _draw_telemetry_panel(
     ctx.stroke()
 
     span = max(1, int(inst_spec.midi_max) - int(inst_spec.midi_min))
-    for note in active_notes:
+    for note in active_notes[:1]:
         t = max(0.0, min(1.0, (note.midi - int(inst_spec.midi_min)) / float(span)))
         px = bar_x + t * bar_w
         py = bar_y + bar_h * 0.5
-        v_norm = _normalize_voice(getattr(note, "voice", "V1"))
-        dot_rgb = SUSTAIN_TEAL if note.sustained_by_pedal else (V2_LIGHT if v_norm == "V2" else V1_LIGHT)
+        dot_rgb = V1_LIGHT
         ctx.save()
         ctx.new_sub_path()
         ctx.arc(px, py, 5.2, 0.0, 2.0 * math.pi)
@@ -1488,7 +1359,7 @@ def render_piano(
     height: float,
     snapshot: Optional[PianoStateSnapshot] = None,
 ) -> None:
-    """Render the selected brass instrument (Tuba, Baritone/Euphonium, or Trumpet) + live valves & pitches."""
+    """Render the selected brass instrument (Tuba, Euphonium, or Trumpet) + live valves & pitch."""
     if width <= 0 or height <= 0:
         return
 
@@ -1523,31 +1394,15 @@ def render_piano(
     active_by_midi = _collect_active_notes(snapshot)
     active_notes = list(active_by_midi.values())
 
-    # Determine valve highlights from primary active note (V1 preferred over V2)
-    v1_active = sorted(
-        [n for n in active_notes if _normalize_voice(getattr(n, "voice", "V1")) == "V1"],
-        key=lambda n: n.midi,
-        reverse=True,
-    )
-    v2_active = sorted(
-        [n for n in active_notes if _normalize_voice(getattr(n, "voice", "V1")) == "V2"],
-        key=lambda n: n.midi,
-        reverse=True,
-    )
+    # Determine valve highlights from primary active monophonic note
     valve_colors: Dict[int, Tuple[float, float, float]] = {}
-    for note in v2_active[:1]:
-        valves, _ = get_brass_valve_fingering(inst_id, note.midi)
+    if active_notes:
+        valves, _ = get_brass_valve_fingering(inst_id, active_notes[0].midi)
         for v in valves:
-            valve_colors[v] = SUSTAIN_TEAL if note.sustained_by_pedal else V2_LIGHT
-    for note in v1_active[:1]:
-        valves, _ = get_brass_valve_fingering(inst_id, note.midi)
-        for v in valves:
-            valve_colors[v] = SUSTAIN_TEAL if note.sustained_by_pedal else V1_LIGHT
+            valve_colors[v] = V1_LIGHT
 
     is_playing = str(getattr(snapshot, "status", "idle") or "idle").strip().lower() == "playing"
-    glow_rgb: Optional[Tuple[float, float, float]] = None
-    if is_playing and active_notes:
-        glow_rgb = V1_LIGHT if v1_active else V2_LIGHT
+    glow_rgb: Optional[Tuple[float, float, float]] = V1_LIGHT if (is_playing and active_notes) else None
 
     # Split stage into Left (Brass Instrument Vector) and Right (Valve & Pitch Telemetry)
     if stage_w >= 540.0:
@@ -1569,7 +1424,7 @@ def render_piano(
 
         if inst_id == "trumpet":
             _draw_trumpet_graphic(ctx, inst_x, stage_y + 14.0, inst_w, stage_h - 18.0, valve_colors, glow_rgb)
-        elif inst_id == "baritone_euphonium":
+        elif inst_id == "euphonium":
             _draw_euphonium_graphic(ctx, inst_x, stage_y + 10.0, inst_w, stage_h - 14.0, valve_colors, glow_rgb)
         else:
             _draw_tuba_graphic(ctx, inst_x, stage_y + 10.0, inst_w, stage_h - 14.0, valve_colors, glow_rgb)
@@ -1587,7 +1442,7 @@ def render_piano(
     else:
         if inst_id == "trumpet":
             _draw_trumpet_graphic(ctx, stage_x + 6.0, stage_y + 6.0, stage_w - 12.0, stage_h - 12.0, valve_colors, glow_rgb)
-        elif inst_id == "baritone_euphonium":
+        elif inst_id == "euphonium":
             _draw_euphonium_graphic(ctx, stage_x + 6.0, stage_y + 6.0, stage_w - 12.0, stage_h - 12.0, valve_colors, glow_rgb)
         else:
             _draw_tuba_graphic(ctx, stage_x + 6.0, stage_y + 6.0, stage_w - 12.0, stage_h - 12.0, valve_colors, glow_rgb)

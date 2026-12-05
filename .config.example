@@ -4,6 +4,7 @@
   "api_base_url": "https://opencode.ai/inference/systemone/v1",
   "api_key": "YOUR_OPENCODE_API_KEY",
   "timeout_seconds": 30.0,
+  "instrument": "tuba",
   "audio_enabled": true,
   "prebuffer_events": 8,
   "queue_maxsize": 32,
@@ -15,5 +16,5 @@
   "sampling_temperature": 0.0,
   "sampling_top_p": 0.92,
   "speculative_prefetch": true,
-  "composition_principles": "Form & Phrase Arc: Multi-measure phrases (e.g., 4- or 8-bar arcs) with exposition, variation, contrasting sections or modulations, climax, return, and cadential closure.\nMotif & Development: Establish a recognizable melodic/rhythmic motif early and develop it through sequence, variation, fragmentation, inversion, and contrast rather than wandering randomly or looping verbatim.\nHarmony & Voice-Leading: Purposeful chord progressions and cadences (tonic, predominant, dominant, secondary dominants, smooth bass inversions, resolving dissonance by step).\nTwo-Voice Independence (V:1 & V:2): Complementary voices using contrary or oblique motion, interlocking rhythms (one voice sustaining while the other moves), and clear harmonic alignment.\nRhythmic & Durational Balance: Combine sustained notes (quarter, dotted quarter, half, dotted half, whole) with active subdivisions (eighth, dotted eighth, sixteenth) and intentional rests so phrases breathe.\nExpression & Register: Shape musical arcs with register contrast across the keyboard, dynamics (pp-ff), articulation (legato, staccato, tenuto, accent), and pedal markings (Ped., una corda)."
+  "composition_principles": "Featured Solo Performance: This is an unaccompanied solo brass performance—always carry the foreground melody continuously with active melodic phrases; use only brief natural breathing pauses and avoid excessive rests or empty beats/bars.\nForm & Phrase Arc: Multi-measure phrases (e.g., 4- or 8-bar arcs) with exposition, variation, contrasting sections or modulations, climax, return, and cadential closure.\nMotif & Development: Establish a recognizable melodic/rhythmic motif early and develop it through sequence, variation, fragmentation, contour inversion, and contrast rather than wandering randomly or looping verbatim.\nImplied Harmony & Line: Outline clear harmonic progressions and cadences through arpeggiations, guide tones, scalar passing motion, and step-wise tension resolution within a single monophonic line.\nBreath & Phrasing: Shape natural brass phrases with brief intentional breath points, balancing sustained tones (quarter, dotted quarter, half, dotted half, whole) with agile subdivisions (eighth, dotted eighth, sixteenth, 32nd, triplets).\nExpression & Register: Shape musical arcs using the instrument's idiomatic brass register, dynamics (pp-ff), and brass articulations (legato, staccato, tenuto, accent, marcato)."
 }
