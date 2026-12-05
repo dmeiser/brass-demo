@@ -272,7 +272,7 @@ class TestDecisionEngine(unittest.TestCase):
     ) -> dict[str, DecisionAnswer]:
         ans: dict[str, DecisionAnswer] = {}
         keys = {q.key for q in questions}
-        if "v1_has_onsets" in keys:
+        if "v1_has_onsets" in keys or "v1_beat_skeleton" in keys:
             if isinstance(v1_masks, dict):
                 active_beats = sorted(b for b, m in v1_masks.items() if m != "....")
                 has_onsets = 0.95 if active_beats else 0.05
@@ -280,9 +280,13 @@ class TestDecisionEngine(unittest.TestCase):
             else:
                 has_onsets = 0.05 if v1_masks == "...." else 0.95
                 skel_q = next((q for q in questions if q.key == "v1_beat_skeleton"), None)
-                skel = list(skel_q.criteria.keys())[-1] if skel_q is not None else "1"
-            ans["v1_has_onsets"] = _noul("v1_has_onsets", has_onsets)
+                skel = list(skel_q.criteria.keys())[0] if skel_q is not None else "1"
+            if "v1_has_onsets" in keys or "v1_beat_skeleton" in keys:
+                ans["v1_has_onsets"] = _noul("v1_has_onsets", has_onsets)
             if "v1_beat_skeleton" in keys:
+                skel_q = next((q for q in questions if q.key == "v1_beat_skeleton"), None)
+                if skel_q is not None and skel not in skel_q.criteria:
+                    skel = next(iter(skel_q.criteria.keys()))
                 ans["v1_beat_skeleton"] = _choice("v1_beat_skeleton", skel)
         for q in questions:
             if q.key.startswith("v1_b") and q.key.endswith("_mask"):
@@ -501,7 +505,7 @@ class TestDecisionEngine(unittest.TestCase):
                 return setup_ans
 
             keys = {q.key for q in questions}
-            if "v1_has_onsets" in keys or all(k.startswith("v1_b") and k.endswith("_mask") for k in keys):
+            if "v1_has_onsets" in keys or "v1_beat_skeleton" in keys or all(k.startswith("v1_b") and k.endswith("_mask") for k in keys):
                 return self._answer_v1_rhythm_and_pedals(questions, v1_masks="x...")
             if keys == {"v1_t0_pitch"}:
                 return {"v1_t0_pitch": _choice("v1_t0_pitch", "D4")}
@@ -562,7 +566,7 @@ class TestDecisionEngine(unittest.TestCase):
                 call_stages.append("setup")
                 return setup_ans
             keys = {q.key for q in questions}
-            if "v1_has_onsets" in keys:
+            if "v1_has_onsets" in keys or "v1_beat_skeleton" in keys:
                 call_stages.append("v1_rhythm_stage1")
                 return self._answer_v1_rhythm_and_pedals(
                     questions,
@@ -656,7 +660,7 @@ class TestDecisionEngine(unittest.TestCase):
             if setup_ans is not None:
                 return setup_ans
             keys = {q.key for q in questions}
-            if "v1_has_onsets" in keys:
+            if "v1_has_onsets" in keys or "v1_beat_skeleton" in keys:
                 v1_stage1_qs.extend(questions)
                 return self._answer_v1_rhythm_and_pedals(
                     questions,
@@ -709,7 +713,7 @@ class TestDecisionEngine(unittest.TestCase):
 
         self.assertEqual(
             [q.key for q in v1_stage1_qs],
-            ["v1_has_onsets", "v1_beat_skeleton"],
+            ["v1_beat_skeleton"],
         )
         self.assertEqual(
             [q.key for q in v1_mask_qs],
@@ -743,7 +747,7 @@ class TestDecisionEngine(unittest.TestCase):
             keys = {q.key for q in questions}
             measure = int(state["measure"])
 
-            if "v1_has_onsets" in keys or all(k.startswith("v1_b") and k.endswith("_mask") for k in keys):
+            if "v1_has_onsets" in keys or "v1_beat_skeleton" in keys or all(k.startswith("v1_b") and k.endswith("_mask") for k in keys):
                 if measure == 1:
                     return self._answer_v1_rhythm_and_pedals(
                         questions,
@@ -751,7 +755,7 @@ class TestDecisionEngine(unittest.TestCase):
                     )
                 return self._answer_v1_rhythm_and_pedals(
                     questions,
-                    v1_masks={1: "....", 2: "x...", 3: "....", 4: "...."},
+                    v1_masks={1: "....", 2: "x...", 3: "....", 4: "x..."},
                 )
             if keys == {"v1_t0_pitch"}:
                 return {"v1_t0_pitch": _choice("v1_t0_pitch", "E3")}
@@ -761,6 +765,8 @@ class TestDecisionEngine(unittest.TestCase):
                 if measure == 2:
                     m2_v1_pitch_state.update(state)
                 return {"v1_t4_pitch": _choice("v1_t4_pitch", "A3")}
+            if keys == {"v1_t12_pitch"}:
+                return {"v1_t12_pitch": _choice("v1_t12_pitch", "B3")}
             if "v1_articulation" in keys:
                 return self._answer_call_c(
                     questions,
@@ -824,19 +830,20 @@ class TestDecisionEngine(unittest.TestCase):
                 return setup_ans
             keys = {q.key for q in questions}
             measure = int(state["measure"])
-            if measure >= 2:
+            if measure >= 4:
                 m2_call_keys.append([q.key for q in questions])
 
-            if "v1_has_onsets" in keys or all(k.startswith("v1_b") and k.endswith("_mask") for k in keys):
-                if measure == 1:
+            if "v1_has_onsets" in keys or "v1_beat_skeleton" in keys or all(k.startswith("v1_b") and k.endswith("_mask") for k in keys):
+                if measure <= 3:
                     return self._answer_v1_rhythm_and_pedals(
-                        questions, v1_masks={1: "x...", 2: "....", 3: "....", 4: "...."}
+                        questions, v1_masks={1: "x...", 2: "x...", 3: "x...", 4: "x..."}
                     )
                 return self._answer_v1_rhythm_and_pedals(questions, v1_masks="....")
-            if keys == {"v1_t0_pitch"}:
-                return {"v1_t0_pitch": _choice("v1_t0_pitch", "C4")}
+            if len(questions) == 1 and questions[0].key.endswith("_pitch"):
+                return {questions[0].key: _choice(questions[0].key, "C2")}
             if "v1_articulation" in keys:
-                return self._answer_call_c(questions, durations="half")
+                dyn = "ff" if measure <= 2 else "pp"
+                return self._answer_call_c(questions, durations="quarter", dynamics=dyn)
             if "superposition_choice" in keys:
                 return self._superposition_answers(winner=1, is_song_done=0.1)
             if keys == {"is_song_done"}:
@@ -844,13 +851,14 @@ class TestDecisionEngine(unittest.TestCase):
             raise AssertionError(f"Unexpected batch at M{measure}: {keys}")
 
         cfg = self._fast_config()
+        cfg.instrument = "tuba"
         cfg.speculative_prefetch = False
         engine = PianoDecisionEngine(client=FakeDecisionClient(resolver), config=cfg)
         engine._sleep_until = lambda _end: None  # type: ignore[method-assign]
         final_snap = engine.run_sync()
 
         self.assertEqual(final_snap.status, "done")
-        # M2 made ONLY 2 HTTP calls: Step 1A V1 Rhythm -> Ending Check
+        # M4 (after air depleted below 0.15) made ONLY 2 HTTP calls: Step 1A V1 Rhythm -> Ending Check
         self.assertEqual(len(m2_call_keys), 2)
         self.assertEqual(m2_call_keys[0], ["v1_has_onsets", "v1_beat_skeleton"])
         self.assertEqual(m2_call_keys[1], ["is_song_done"])
@@ -866,7 +874,7 @@ class TestDecisionEngine(unittest.TestCase):
             if setup_ans is not None:
                 return setup_ans
             keys = {q.key for q in questions}
-            if "v1_has_onsets" in keys:
+            if "v1_has_onsets" in keys or "v1_beat_skeleton" in keys:
                 return {"v1_has_onsets": _noul("v1_has_onsets", 0.40)}
             if keys == {"v1_b4_mask"}:
                 self.assertNotIn("....", questions[0].criteria)
@@ -912,7 +920,7 @@ class TestDecisionEngine(unittest.TestCase):
             if setup_ans is not None:
                 return setup_ans
             keys = {q.key for q in questions}
-            if "v1_has_onsets" in keys or all(k.startswith("v1_b") and k.endswith("_mask") for k in keys):
+            if "v1_has_onsets" in keys or "v1_beat_skeleton" in keys or all(k.startswith("v1_b") and k.endswith("_mask") for k in keys):
                 grid_keys_seen.extend(q.key for q in questions)
                 return self._answer_v1_rhythm_and_pedals(questions, v1_masks="x...")
             if len(questions) == 1 and questions[0].key.endswith("_pitch"):
@@ -947,7 +955,7 @@ class TestDecisionEngine(unittest.TestCase):
             keys = {q.key for q in questions}
             decs = [dict(d) for d in state.get("current_measure_decisions", [])]
 
-            if "v1_has_onsets" in keys or all(k.startswith("v1_b") and k.endswith("_mask") for k in keys):
+            if "v1_has_onsets" in keys or "v1_beat_skeleton" in keys or all(k.startswith("v1_b") and k.endswith("_mask") for k in keys):
                 return self._answer_v1_rhythm_and_pedals(
                     questions,
                     v1_masks={1: "x...", 2: "x...", 3: "x...", 4: "...."},
@@ -999,7 +1007,7 @@ class TestDecisionEngine(unittest.TestCase):
             if setup_ans is not None:
                 return setup_ans
             keys = {q.key for q in questions}
-            if "v1_has_onsets" in keys or all(k.startswith("v1_b") and k.endswith("_mask") for k in keys):
+            if "v1_has_onsets" in keys or "v1_beat_skeleton" in keys or all(k.startswith("v1_b") and k.endswith("_mask") for k in keys):
                 return self._answer_v1_rhythm_and_pedals(questions, v1_masks={1: "x...", 2: "x..."})
             if keys == {"v1_t0_pitch"}:
                 return {"v1_t0_pitch": _choice("v1_t0_pitch", "C3")}
@@ -1039,7 +1047,7 @@ class TestDecisionEngine(unittest.TestCase):
             keys = {q.key for q in questions}
             measure = int(state["measure"])
 
-            if "v1_has_onsets" in keys:
+            if "v1_has_onsets" in keys or "v1_beat_skeleton" in keys:
                 if measure == 1:
                     m1_grid_states.append(dict(state))
                 else:
@@ -1162,7 +1170,7 @@ class TestDecisionEngine(unittest.TestCase):
             if setup_ans is not None:
                 return setup_ans
             keys = {q.key for q in questions}
-            if "v1_has_onsets" in keys or all(k.startswith("v1_b") and k.endswith("_mask") for k in keys):
+            if "v1_has_onsets" in keys or "v1_beat_skeleton" in keys or all(k.startswith("v1_b") and k.endswith("_mask") for k in keys):
                 return self._answer_v1_rhythm_and_pedals(
                     questions, v1_masks={1: "x...", 2: "...."}
                 )
@@ -1234,7 +1242,7 @@ class TestDecisionEngine(unittest.TestCase):
             keys = {q.key for q in questions}
             measure = int(state["measure"])
 
-            if "v1_has_onsets" in keys:
+            if "v1_has_onsets" in keys or "v1_beat_skeleton" in keys:
                 with lock:
                     grid_calls.append(measure)
                     grid_threads.append(threading.current_thread().name)
@@ -1295,7 +1303,7 @@ class TestDecisionEngine(unittest.TestCase):
             keys = {q.key for q in questions}
             measure = int(state["measure"])
 
-            if "v1_has_onsets" in keys:
+            if "v1_has_onsets" in keys or "v1_beat_skeleton" in keys:
                 if measure == 2:
                     if threading.current_thread().name.startswith("piano-decider"):
                         if cancel_event is not None:
@@ -1372,7 +1380,7 @@ class TestDecisionEngine(unittest.TestCase):
             keys = {q.key for q in questions}
             measure = int(state["measure"])
 
-            if "v1_has_onsets" in keys:
+            if "v1_has_onsets" in keys or "v1_beat_skeleton" in keys:
                 with lock:
                     if not threading.current_thread().name.startswith("piano-decider"):
                         measures_seen.append(measure)
@@ -1422,7 +1430,7 @@ class TestDecisionEngine(unittest.TestCase):
             keys = {q.key for q in questions}
             measure = int(state["measure"])
 
-            if "v1_has_onsets" in keys:
+            if "v1_has_onsets" in keys or "v1_beat_skeleton" in keys:
                 if measure == 1:
                     time.sleep(0.04)
                 else:
@@ -1481,7 +1489,7 @@ class TestDecisionEngine(unittest.TestCase):
             if setup_ans is not None:
                 return setup_ans
             keys = {q.key for q in questions}
-            if "v1_has_onsets" in keys or all(k.startswith("v1_b") and k.endswith("_mask") for k in keys):
+            if "v1_has_onsets" in keys or "v1_beat_skeleton" in keys or all(k.startswith("v1_b") and k.endswith("_mask") for k in keys):
                 return self._answer_v1_rhythm_and_pedals(
                     questions, v1_masks={1: "x...", 2: "x..."}
                 )
@@ -1546,18 +1554,18 @@ class TestDecisionEngine(unittest.TestCase):
             if setup_ans is not None:
                 return setup_ans
             keys = {q.key for q in questions}
-            if "v1_has_onsets" in keys or all(k.startswith("v1_b") and k.endswith("_mask") for k in keys):
+            if "v1_has_onsets" in keys or "v1_beat_skeleton" in keys or all(k.startswith("v1_b") and k.endswith("_mask") for k in keys):
                 return self._answer_v1_rhythm_and_pedals(
-                    questions, v1_masks={1: "x...", 2: "....", 3: "....", 4: "...."}
+                    questions, v1_masks={1: "x...", 2: "x...", 3: "x...", 4: "...."}
                 )
             if "v2_has_onsets" in keys or all(k.startswith("v2_b") and k.endswith("_mask") for k in keys):
                 return self._answer_v2_rhythm(questions, v2_masks="....")
             if keys == {"v1_t0_mode"}:
                 return {"v1_t0_mode": _choice("v1_t0_mode", "single_note")}
-            if keys == {"v1_t0_pitch"}:
-                return {"v1_t0_pitch": _choice("v1_t0_pitch", "C4")}
+            if len(questions) == 1 and questions[0].key.endswith("_pitch"):
+                return {questions[0].key: _choice(questions[0].key, "C4")}
             if "v1_articulation" in keys:
-                return self._answer_call_c(questions, durations="half")
+                return self._answer_call_c(questions, durations="quarter")
             if "superposition_choice" in keys:
                 return self._superposition_answers(winner=1, is_song_done=0.0)
             raise AssertionError(f"Unexpected batch: {keys}")
@@ -1621,14 +1629,14 @@ class TestDecisionEngine(unittest.TestCase):
             if setup_ans is not None:
                 return setup_ans
             keys = {q.key for q in questions}
-            if "v1_has_onsets" in keys or all(k.startswith("v1_b") and k.endswith("_mask") for k in keys):
+            if "v1_has_onsets" in keys or "v1_beat_skeleton" in keys or all(k.startswith("v1_b") and k.endswith("_mask") for k in keys):
                 return self._answer_v1_rhythm_and_pedals(
-                    questions, v1_masks={1: "x...", 2: "....", 3: "....", 4: "...."}
+                    questions, v1_masks={1: "x...", 2: "x...", 3: "x...", 4: "...."}
                 )
-            if keys == {"v1_t0_pitch"}:
-                return {"v1_t0_pitch": _choice("v1_t0_pitch", "E4")}
+            if len(questions) == 1 and questions[0].key.endswith("_pitch"):
+                return {questions[0].key: _choice(questions[0].key, "E4")}
             if "v1_articulation" in keys:
-                return self._answer_call_c(questions, durations="half")
+                return self._answer_call_c(questions, durations="quarter")
             if "superposition_choice" in keys:
                 return self._superposition_answers(winner=1, is_song_done=0.95)
             raise AssertionError(f"Unexpected batch: {keys}")
@@ -1776,7 +1784,7 @@ class TestDecisionEngine(unittest.TestCase):
                     with lock:
                         observed_by_stage.append(("Setup", dict(state)))
                     return setup_ans
-                if "v1_has_onsets" in keys:
+                if "v1_has_onsets" in keys or "v1_beat_skeleton" in keys:
                     if threading.current_thread().name.startswith("piano-decider"):
                         with lock:
                             spec_states.append(dict(state))
@@ -1884,7 +1892,7 @@ class TestDecisionEngine(unittest.TestCase):
             keys = {q.key for q in questions}
             measure = int(state["measure"])
 
-            if "v1_has_onsets" in keys:
+            if "v1_has_onsets" in keys or "v1_beat_skeleton" in keys:
                 with lock:
                     if threading.current_thread().name.startswith("piano-decider"):
                         if measure == 2:
@@ -1892,21 +1900,21 @@ class TestDecisionEngine(unittest.TestCase):
                     else:
                         measure_states.setdefault(measure, dict(state))
                 return self._answer_v1_rhythm_and_pedals(
-                    questions, v1_masks={1: "x...", 2: "....", 3: "....", 4: "...."}
+                    questions, v1_masks={1: "x...", 2: "x...", 3: "x...", 4: "...."}
                 )
             if all(k.startswith("v1_b") and k.endswith("_mask") for k in keys):
                 with lock:
                     measure_states[measure] = dict(state)
-                return self._answer_v1_rhythm_and_pedals(questions, v1_masks={1: "x..."})
+                return self._answer_v1_rhythm_and_pedals(questions, v1_masks="x...")
             if "v2_has_onsets" in keys:
                 return self._answer_v2_rhythm(questions, v2_masks="....")
             if keys == {"v1_t0_mode"}:
                 return {"v1_t0_mode": _choice("v1_t0_mode", "single_note")}
-            if keys == {"v1_t0_pitch"}:
+            if len(questions) == 1 and questions[0].key.endswith("_pitch"):
                 pitch = "C5" if measure == 1 else ("D5" if measure == 2 else "G4")
-                return {"v1_t0_pitch": _choice("v1_t0_pitch", pitch)}
+                return {questions[0].key: _choice(questions[0].key, pitch)}
             if "v1_articulation" in keys:
-                return self._answer_call_c(questions, durations="half")
+                return self._answer_call_c(questions, durations="quarter")
             if "superposition_choice" in keys:
                 return self._superposition_answers(
                     winner=1, is_song_done=0.95 if measure >= 10 else 0.10
@@ -1940,17 +1948,17 @@ class TestDecisionEngine(unittest.TestCase):
 
         # M2 prefetch AND M2 real state both have M1's opening_motif_abc
         self.assertIn("opening_motif_abc", spec_m2_state)
-        self.assertIn("!mf!d8 z8", spec_m2_state["opening_motif_abc"])
+        self.assertIn("(!mf!d4 d4 d4) z4", spec_m2_state["opening_motif_abc"])
         self.assertEqual(spec_m2_state["measure_in_phrase"], 2)
         self.assertEqual(spec_m2_state["total_measures_composed"], 1)
 
         self.assertEqual(measure_states[2]["measure_in_phrase"], 2)
         self.assertEqual(measure_states[2]["total_measures_composed"], 1)
-        self.assertIn("!mf!d8 z8", measure_states[2]["opening_motif_abc"])
+        self.assertIn("(!mf!d4 d4 d4) z4", measure_states[2]["opening_motif_abc"])
 
         # After 2 measures (32 ticks in 4/4), opening_motif_abc pins M1+M2 verbatim across M3..M10
         pinned_motif = measure_states[3]["opening_motif_abc"]
-        self.assertIn("!mf!d8 z8 | e8 z8", pinned_motif)
+        self.assertIn("(!mf!d4 d4 d4) z4 | (e4 e4 e4) z4", pinned_motif)
         for m in range(3, 11):
             self.assertEqual(measure_states[m]["opening_motif_abc"], pinned_motif)
             self.assertEqual(measure_states[m]["measure_in_phrase"], ((m - 1) % 4) + 1)
@@ -2018,7 +2026,7 @@ class TestDecisionEngine(unittest.TestCase):
             if setup_ans is not None:
                 return setup_ans
             keys = {q.key for q in questions}
-            if "v1_has_onsets" in keys:
+            if "v1_has_onsets" in keys or "v1_beat_skeleton" in keys:
                 return {
                     "v1_has_onsets": _noul("v1_has_onsets", 0.35),
                     "v1_beat_skeleton": _choice("v1_beat_skeleton", "1,3"),
@@ -2085,7 +2093,7 @@ class TestDecisionEngine(unittest.TestCase):
                 if setup_ans is not None:
                     return setup_ans
                 keys = {q.key for q in questions}
-                if "v1_has_onsets" in keys or all(k.startswith("v1_b") and k.endswith("_mask") for k in keys):
+                if "v1_has_onsets" in keys or "v1_beat_skeleton" in keys or all(k.startswith("v1_b") and k.endswith("_mask") for k in keys):
                     return self._answer_v1_rhythm_and_pedals(questions, v1_masks={1: "x...", 2: "...."})
                 if "v2_has_onsets" in keys or all(k.startswith("v2_b") and k.endswith("_mask") for k in keys):
                     return self._answer_v2_rhythm(questions, v2_masks={1: "x...", 2: "...."})
@@ -2207,7 +2215,7 @@ class TestBrassDomainFixes(unittest.TestCase):
             if setup_ans is not None:
                 return setup_ans
             keys = {q.key for q in questions}
-            if "v1_has_onsets" in keys:
+            if "v1_has_onsets" in keys or "v1_beat_skeleton" in keys:
                 return TestDecisionEngine._answer_v1_rhythm_and_pedals(
                     questions, v1_masks={1: "x...", 2: "x...", 3: "x...", 4: "x..."}
                 )
@@ -2256,7 +2264,7 @@ class TestBrassDomainFixes(unittest.TestCase):
             if setup_ans is not None:
                 return setup_ans
             keys = {q.key for q in questions}
-            if "v1_has_onsets" in keys:
+            if "v1_has_onsets" in keys or "v1_beat_skeleton" in keys:
                 if threading.current_thread().name.startswith("piano-decider"):
                     projected_states_seen.append(dict(state))
                 return TestDecisionEngine._answer_v1_rhythm_and_pedals(
@@ -2323,7 +2331,7 @@ class TestBrassDomainFixes(unittest.TestCase):
                 if setup_ans is not None:
                     return setup_ans
                 keys = {q.key for q in questions}
-                if "v1_has_onsets" in keys:
+                if "v1_has_onsets" in keys or "v1_beat_skeleton" in keys:
                     return TestDecisionEngine._answer_v1_rhythm_and_pedals(questions, v1_masks="x...")
                 if all(k.startswith("v1_b") and k.endswith("_mask") for k in keys):
                     return TestDecisionEngine._answer_v1_rhythm_and_pedals(questions, v1_masks="x...")
@@ -2380,7 +2388,7 @@ class TestBrassDomainFixes(unittest.TestCase):
                 if setup_ans is not None:
                     return setup_ans
                 keys = {q.key for q in questions}
-                if "v1_has_onsets" in keys:
+                if "v1_has_onsets" in keys or "v1_beat_skeleton" in keys:
                     return TestDecisionEngine._answer_v1_rhythm_and_pedals(questions, v1_masks=_mask)
                 if all(k.startswith("v1_b") and k.endswith("_mask") for k in keys):
                     return TestDecisionEngine._answer_v1_rhythm_and_pedals(questions, v1_masks=_mask)
@@ -2448,6 +2456,87 @@ class TestBrassDomainFixes(unittest.TestCase):
         self.assertEqual(api_calls[0], [("big_opt", 255)])
         self.assertEqual(res2.answers["single_opt"].choice, "legato")
         self.assertEqual(res2.answers["big_opt"].choice, "opt_0")
+
+    def test_no_silent_bar_or_sparse_skeleton_when_air_healthy(self) -> None:
+        """Active bars must not offer full silent bars or 1-beat sparse skeletons unless air is low."""
+        qs_healthy = PianoDecisionEngine._build_v1_rhythm_stage1_questions(
+            1, [1, 2, 3, 4], air_remaining=1.0
+        )
+        self.assertEqual([q.key for q in qs_healthy], ["v1_beat_skeleton"])
+        skel_keys = list(qs_healthy[0].criteria.keys())
+        self.assertNotIn("1", skel_keys)
+        self.assertNotIn("2", skel_keys)
+        self.assertNotIn("3", skel_keys)
+        self.assertNotIn("4", skel_keys)
+        self.assertEqual(skel_keys[0], "1,2,3,4")
+
+        qs_catch = PianoDecisionEngine._build_v1_rhythm_stage1_questions(
+            4, [1, 2, 3, 4], air_remaining=0.25
+        )
+        self.assertEqual([q.key for q in qs_catch], ["v1_beat_skeleton"])
+        self.assertIn("1", qs_catch[0].criteria)
+
+        qs_empty = PianoDecisionEngine._build_v1_rhythm_stage1_questions(
+            5, [1, 2, 3, 4], air_remaining=0.10
+        )
+        self.assertEqual([q.key for q in qs_empty], ["v1_has_onsets", "v1_beat_skeleton"])
+
+    def test_connected_durations_and_breath_cadence_per_instrument(self) -> None:
+        """Durations avoid isolated 16th blips when air is healthy, and breath cadence matches brass range."""
+        dur_criteria_seen: dict[str, list[str]] = {}
+
+        def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
+            setup_ans = TestDecisionEngine._answer_setup_if_applicable(
+                questions, {"time_signature": "4/4", "tempo_bpm": "96"}
+            )
+            if setup_ans is not None:
+                return setup_ans
+            keys = {q.key for q in questions}
+            if "v1_beat_skeleton" in keys or "v1_has_onsets" in keys:
+                return TestDecisionEngine._answer_v1_rhythm_and_pedals(
+                    questions, v1_masks={1: "x...", 2: "x...", 3: "x...", 4: "x..."}
+                )
+            if all(k.startswith("v1_b") and k.endswith("_mask") for k in keys):
+                return TestDecisionEngine._answer_v1_rhythm_and_pedals(questions, v1_masks="x...")
+            if len(questions) == 1 and questions[0].key.endswith("_pitch"):
+                first_p = next(iter(questions[0].criteria.keys()))
+                return {questions[0].key: _choice(questions[0].key, first_p)}
+            if "v1_articulation" in keys:
+                for q in questions:
+                    if q.key.endswith("_duration"):
+                        dur_criteria_seen[q.key] = list(q.criteria.keys())
+                return TestDecisionEngine._answer_call_c(questions, durations="quarter")
+            if "superposition_choice" in keys:
+                return TestDecisionEngine._superposition_answers(winner=1, is_song_done=0.95)
+            raise AssertionError(f"Unexpected batch: {keys}")
+
+        cfg = TestDecisionEngine._fast_config(None)
+        cfg.instrument = "euphonium"
+        cfg.speculative_prefetch = False
+        engine = PianoDecisionEngine(client=FakeDecisionClient(resolver), config=cfg)
+        engine._sleep_until = lambda _end: None  # type: ignore[method-assign]
+        snap = engine.run_sync()
+        self.assertEqual(snap.status, "done")
+        self.assertIn("v1_t0_duration", dur_criteria_seen)
+        self.assertNotIn("sixteenth", dur_criteria_seen["v1_t0_duration"])
+        self.assertEqual(dur_criteria_seen["v1_t0_duration"][0], "quarter")
+
+        from piano_demo.decision_tree import _BREATH_CATCH_THRESHOLD, _compute_air_burn_per_tick
+
+        expected_bars = {
+            "tuba": (2, 4, 48),
+            "euphonium": (3, 6, 55),
+            "trumpet": (4, 8, 67),
+        }
+        for inst, (min_bars, max_bars, midi) in expected_bars.items():
+            air = 1.0
+            bars = 0
+            burn_per_bar = 16 * _compute_air_burn_per_tick(inst, midi, 88)
+            while air > _BREATH_CATCH_THRESHOLD and bars < 20:
+                air -= burn_per_bar
+                bars += 1
+            self.assertGreaterEqual(bars, min_bars, f"{inst} ran out too fast: {bars} bars")
+            self.assertLessEqual(bars, max_bars, f"{inst} lasted too long: {bars} bars")
 
 
 if __name__ == "__main__":

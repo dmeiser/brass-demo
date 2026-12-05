@@ -107,8 +107,26 @@ _ACTIVE_16TH_MASKS: tuple[str, ...] = tuple(
     mask for mask in _BEAT_16TH_MASKS if mask != "...."
 )
 
+_ACTIVE_16TH_MASK_ORDER: tuple[str, ...] = (
+    "x...",
+    "x.x.",
+    "xx..",
+    "xxx.",
+    "xxxx",
+    "x..x",
+    "xx.x",
+    "x.xx",
+    "..x.",
+    "..xx",
+    ".xx.",
+    ".x.x",
+    ".xxx",
+    ".x..",
+    "...x",
+)
+
 _ACTIVE_16TH_MASK_CRITERIA: dict[str, str] = {
-    mask: _BEAT_16TH_MASK_CRITERIA[mask] for mask in _ACTIVE_16TH_MASKS
+    mask: _BEAT_16TH_MASK_CRITERIA[mask] for mask in _ACTIVE_16TH_MASK_ORDER
 }
 
 _COMPOUND_6_8_MASK_CRITERIA: dict[str, str] = {
@@ -244,10 +262,13 @@ _CHORD_PITCH_NAMES = (
 
 
 _INSTRUMENT_BREATH_BEATS: dict[str, float] = {
-    "tuba": 12.0,
-    "euphonium": 16.0,
-    "trumpet": 20.0,
+    "tuba": 14.0,
+    "euphonium": 20.0,
+    "trumpet": 26.0,
 }
+
+_BREATH_SILENT_BAR_THRESHOLD = 0.15
+_BREATH_CATCH_THRESHOLD = 0.30
 
 
 def _compute_air_burn_per_tick(
@@ -1590,14 +1611,21 @@ class PianoDecisionEngine:
         )
 
     @staticmethod
-    def _build_active_beat_skeleton_criteria(beat_nums: list[int]) -> dict[str, str]:
-        """Build all 2^N - 1 non-empty beat subsets in ascending beat order."""
+    def _build_active_beat_skeleton_criteria(
+        beat_nums: list[int],
+        allow_sparse: bool = True,
+    ) -> dict[str, str]:
+        """Build non-empty beat subsets; omit 1-beat sparse subsets in >=3-beat bars unless catching a breath."""
         ordered = sorted(dict.fromkeys(int(b) for b in beat_nums))
         if not ordered:
             return {}
         criteria: dict[str, str] = {}
         total_beats = len(ordered)
-        for size in range(1, total_beats + 1):
+        if allow_sparse or total_beats < 3:
+            sizes = range(1, total_beats + 1)
+        else:
+            sizes = range(total_beats, 1, -1)
+        for size in sizes:
             for subset in combinations(ordered, size):
                 key = ",".join(str(b) for b in subset)
                 if size == total_beats and total_beats > 1:
@@ -1643,34 +1671,41 @@ class PianoDecisionEngine:
         beat_nums: list[int],
         air_remaining: float = 1.0,
     ) -> list[DecisionQuestion]:
-        """Build Step 1 Stage 1 Solo Brass Rhythm questions (has_onsets + beat_skeleton)."""
-        breath_hint = (
-            " Lung capacity is low—favor a breathing rest or short phrase."
-            if air_remaining <= 0.30
-            else " Shape natural brass phrases with periodic breathing pauses."
-        )
-        questions: list[DecisionQuestion] = [
-            DecisionQuestion(
-                key="v1_has_onsets",
-                qtype="noul",
-                instructions=(
-                    f"This is a featured unaccompanied solo brass performance.{breath_hint} "
-                    f"Given what has been played so far in this composition, "
-                    f"should the solo brass voice (V:1) play new note(s) in measure {measure}?"
-                ),
-                criteria=dict(_HAS_ONSETS_CRITERIA),
-            ),
-        ]
+        """Build Step 1 Stage 1 Solo Brass Rhythm questions (has_onsets only when air is critically low + beat_skeleton)."""
+        needs_silent_option = air_remaining <= _BREATH_SILENT_BAR_THRESHOLD
+        needs_catch_breath = air_remaining <= _BREATH_CATCH_THRESHOLD
+        if needs_silent_option:
+            breath_hint = " Lung capacity is nearly empty—favor a breathing rest or short catch-breath phrase."
+        elif needs_catch_breath:
+            breath_hint = " Air is getting low—include a quick 1-2 beat catch breath at a phrase boundary."
+        else:
+            breath_hint = " Shape a connected, expressive brass phrase with strong melodic continuity."
+
+        questions: list[DecisionQuestion] = []
+        if needs_silent_option:
+            questions.append(
+                DecisionQuestion(
+                    key="v1_has_onsets",
+                    qtype="noul",
+                    instructions=(
+                        f"This is a featured unaccompanied solo brass performance.{breath_hint} "
+                        f"Given what has been played so far in this composition, "
+                        f"should the solo brass voice (V:1) play new note(s) in measure {measure}?"
+                    ),
+                    criteria=dict(_HAS_ONSETS_CRITERIA),
+                )
+            )
         if len(beat_nums) > 1:
             questions.append(
                 DecisionQuestion(
                     key="v1_beat_skeleton",
                     qtype="choice",
                     instructions=(
-                        f"If the solo brass voice (V:1) plays in measure {measure}, "
-                        f"on which beat(s) should V:1 have onsets?{breath_hint}"
+                        f"In measure {measure}, on which beat(s) should the solo brass voice (V:1) have onsets?{breath_hint}"
                     ),
-                    criteria=cls._build_active_beat_skeleton_criteria(beat_nums),
+                    criteria=cls._build_active_beat_skeleton_criteria(
+                        beat_nums, allow_sparse=needs_catch_breath
+                    ),
                 )
             )
         return questions
@@ -1851,19 +1886,59 @@ class PianoDecisionEngine:
             prev_midi = midi
             prev_onset_t = t
 
-        # Cap per-onset duration options to <= (next_onset - t) * 0.25 (#1)
+        # Cap per-onset duration options to <= (next_onset - t) * 0.25 (#1),
+        # and filter/order for connected melodic continuity unless catching a breath.
         dur_criteria_by_t: dict[int, dict[str, str]] = {}
+        needs_catch_breath = self._planned_air_remaining <= _BREATH_CATCH_THRESHOLD
+        ticks_in_bar = len(slot_info)
         for t in onsets:
             max_dur = onset_plans[t]["max_dur_beats"]
             if max_dur is not None:
-                filtered = {
-                    k: v
+                valid = [
+                    (k, v)
                     for k, v in _DURATION_CRITERIA.items()
                     if _DURATION_BEATS[k] <= max_dur + 1e-6
-                }
-                dur_criteria_by_t[t] = filtered or {"sixteenth": _DURATION_CRITERIA["sixteenth"]}
+                ]
+                if not needs_catch_breath and max_dur >= 1.0:
+                    connected = [
+                        (k, v)
+                        for k, v in valid
+                        if _DURATION_BEATS[k] >= max_dur * 0.5 - 1e-6
+                    ]
+                    if connected:
+                        valid = connected
+                elif not needs_catch_breath and max_dur >= 0.75:
+                    connected = [
+                        (k, v)
+                        for k, v in valid
+                        if _DURATION_BEATS[k] >= 0.5 - 1e-6
+                    ]
+                    if connected:
+                        valid = connected
+                valid.sort(key=lambda item: _DURATION_BEATS[item[0]], reverse=True)
+                dur_criteria_by_t[t] = (
+                    dict(valid) if valid else {"sixteenth": _DURATION_CRITERIA["sixteenth"]}
+                )
             else:
-                dur_criteria_by_t[t] = dict(_DURATION_CRITERIA)
+                remaining_in_bar = round((ticks_in_bar - t) * _SIXTEENTH_STEP_BEATS, 4)
+                valid = list(_DURATION_CRITERIA.items())
+                if not needs_catch_breath:
+                    min_end_dur = min(remaining_in_bar * 0.5, 1.0) if remaining_in_bar >= 1.0 else min(remaining_in_bar, 0.5)
+                    connected = [
+                        (k, v)
+                        for k, v in valid
+                        if _DURATION_BEATS[k] >= min_end_dur - 1e-6
+                    ]
+                    if connected:
+                        valid = connected
+                # Order durations that fill/sustain through the bar before shorter ones
+                valid.sort(
+                    key=lambda item: (
+                        0 if _DURATION_BEATS[item[0]] >= remaining_in_bar - 1e-6 else 1,
+                        -_DURATION_BEATS[item[0]],
+                    )
+                )
+                dur_criteria_by_t[t] = dict(valid)
 
         # Gate rapid 16th runs to require slurred legato at fast BPM (#10)
         has_fast_16ths = any(
@@ -1939,7 +2014,7 @@ class PianoDecisionEngine:
             sub_lbl = slot_info[t][2]
             plan_t = onset_plans[t]
             valid_durs = dur_criteria_by_t[t]
-            default_dur = "quarter" if "quarter" in valid_durs else next(reversed(valid_durs))
+            default_dur = next(iter(valid_durs))
             dur_key = self._select_choice(
                 callc_answers, f"{v_low}_t{t}_duration", valid_durs, default_dur
             )
@@ -2504,17 +2579,18 @@ class PianoDecisionEngine:
                 spec_meta_c1["beat_nums"],
                 air_remaining=float(candidates[0].get("end_air_remaining", 1.0)),
             )
-            spec_cancel = threading.Event()
-            spec_fut = executor.submit(
-                self._raw_decide,
-                spec_questions,
-                projected_state_c1,
-                spec_cancel,
-            )
-            with self._spec_lock:
-                self._spec_measure_future = spec_fut
-                self._spec_measure_meta = spec_meta_c1
-                self._spec_measure_cancel_event = spec_cancel
+            if spec_questions:
+                spec_cancel = threading.Event()
+                spec_fut = executor.submit(
+                    self._raw_decide,
+                    spec_questions,
+                    projected_state_c1,
+                    spec_cancel,
+                )
+                with self._spec_lock:
+                    self._spec_measure_future = spec_fut
+                    self._spec_measure_meta = spec_meta_c1
+                    self._spec_measure_cancel_event = spec_cancel
 
         try:
             sp_answers = self._ask(
@@ -2654,6 +2730,17 @@ class PianoDecisionEngine:
                 )
             if reject_reason == "out_of_breath":
                 combined_score = round(combined_score * 0.25, 6)
+            elif (
+                self._planned_air_remaining > _BREATH_CATCH_THRESHOLD
+                and cand.get("has_strikes")
+            ):
+                sim_ticks = cand.get("sim_ticks") or []
+                sounding_ticks = sum(
+                    1 for st in sim_ticks if int(st.get("v1_active_on_strike", 0)) > 0
+                )
+                sounding_ratio = sounding_ticks / max(1, len(sim_ticks))
+                if sounding_ratio < 0.50:
+                    combined_score = round(combined_score * (0.5 + sounding_ratio), 6)
 
             cand["sound_good"] = sound_good
             cand["sound_good_prob"] = sound_good_prob
@@ -2896,15 +2983,22 @@ class PianoDecisionEngine:
                 slot_by_bs[(beat_num, sub_idx)] = t
 
         beat_nums = list(dict.fromkeys(info[0] for info in slot_info))
+        allow_sparse_skeleton = self._planned_air_remaining <= _BREATH_CATCH_THRESHOLD
         v1_stage1_questions = self._build_v1_rhythm_stage1_questions(
             measure, beat_nums, air_remaining=self._planned_air_remaining
         )
         skeleton_criteria = (
-            self._build_active_beat_skeleton_criteria(beat_nums)
+            self._build_active_beat_skeleton_criteria(
+                beat_nums, allow_sparse=allow_sparse_skeleton
+            )
             if len(beat_nums) > 1
             else {}
         )
-        default_skeleton = str(beat_nums[0])
+        default_skeleton = (
+            str(beat_nums[0])
+            if allow_sparse_skeleton
+            else ",".join(str(b) for b in beat_nums)
+        )
 
         rejected_attempts: list[dict[str, Any]] = []
         best_attempt_bundle: dict[str, Any] | None = None
@@ -3008,17 +3102,25 @@ class PianoDecisionEngine:
                 self._cancel_speculative_prefetch()
 
             if v1_stage1_answers is None:
-                v1_stage1_answers = self._ask(
-                    "V1 Rhythm",
-                    v1_stage1_questions,
-                    state_override=self._make_measure_state(
-                        measure_decisions, rejected_attempts
-                    ),
-                )
+                if v1_stage1_questions:
+                    v1_stage1_answers = self._ask(
+                        "V1 Rhythm",
+                        v1_stage1_questions,
+                        state_override=self._make_measure_state(
+                            measure_decisions, rejected_attempts
+                        ),
+                    )
+                else:
+                    v1_stage1_answers = {}
 
-            v1_plays, v1_onset_prob = self._select_noul_bool(
-                v1_stage1_answers.get("v1_has_onsets")
-            )
+            if "v1_has_onsets" in v1_stage1_answers or any(
+                q.key == "v1_has_onsets" for q in v1_stage1_questions
+            ):
+                v1_plays, v1_onset_prob = self._select_noul_bool(
+                    v1_stage1_answers.get("v1_has_onsets")
+                )
+            else:
+                v1_plays, v1_onset_prob = True, 1.0
             v1_skel_str, v1_active_beats = _extract_skeleton(
                 v1_stage1_answers, "v1_beat_skeleton"
             )
