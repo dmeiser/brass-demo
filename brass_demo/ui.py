@@ -23,6 +23,45 @@ from brass_demo.models import (
     DecisionTraceEntry,
     BrassStateSnapshot,
 )
+try:
+    from brass_demo.models import (
+        BRASS_STYLE_OPTIONS,
+        DEFAULT_STYLE_ID,
+        get_style_spec,
+        normalize_style_id,
+    )
+except ImportError:  # pragma: no cover - pre-merge fallback
+    from dataclasses import dataclass as _dc
+
+    @_dc(frozen=True)
+    class _FallbackStyleSpec:
+        id: str
+        display_name: str
+        guidance: str = ""
+        key_pool: tuple[str, ...] = ()
+
+    DEFAULT_STYLE_ID = "random"
+    BRASS_STYLE_OPTIONS = (
+        _FallbackStyleSpec("random", "Random"),
+        _FallbackStyleSpec("big_band", "Big band"),
+        _FallbackStyleSpec("brass_fanfare", "Brass fanfare"),
+        _FallbackStyleSpec("classical_lyrical", "Classical lyrical"),
+        _FallbackStyleSpec("romantic_expressive", "Romantic expressive"),
+        _FallbackStyleSpec("jazz_solo", "Jazz solo"),
+        _FallbackStyleSpec("minimalist_pulse", "Minimalist pulse"),
+    )
+    _FALLBACK_STYLE_MAP = {s.id: s for s in BRASS_STYLE_OPTIONS}
+
+    def normalize_style_id(value: Optional[str]) -> str:
+        raw = str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
+        if not raw:
+            return DEFAULT_STYLE_ID
+        if raw in _FALLBACK_STYLE_MAP:
+            return raw
+        raise ValueError(f"Unknown brass style: {value!r}")
+
+    def get_style_spec(style_id: Optional[str] = None) -> _FallbackStyleSpec:
+        return _FALLBACK_STYLE_MAP[normalize_style_id(style_id)]
 from brass_demo.brass_canvas import (
     DEFAULT_BRASS_INSTRUMENT_ID,
     BrassCanvas,
@@ -110,12 +149,16 @@ button.btn-stop:disabled {
     color: #7c585e;
     border-color: #3a2429;
 }
-.instrument-dropdown {
+.instrument-dropdown,
+.style-dropdown {
     background-color: #0f141c;
     color: #f8fafc;
     border: 1px solid #d97706;
     border-radius: 8px;
     font-weight: 700;
+}
+.style-dropdown {
+    border-color: #38bdf8;
 }
 .telemetry-pill {
     background-color: #0f141c;
@@ -460,9 +503,17 @@ class BrassUIController:
         )
         init_spec = get_brass_instrument_spec(init_inst)
         self.instrument: str = init_spec.id
+        init_style = normalize_style_id(
+            getattr(config, "style", DEFAULT_STYLE_ID)
+            if config is not None
+            else DEFAULT_STYLE_ID
+        )
+        init_style_spec = get_style_spec(init_style)
+        self.style: str = init_style_spec.id
         self.snapshot = _make_snapshot(
             status="idle",
             instrument=init_spec.id,
+            style=init_style_spec.id,
             bpm=0,
             queued_events=0,
             prebuffer_target=8,
@@ -494,7 +545,47 @@ class BrassUIController:
                 self.engine.set_instrument(self.instrument)
             except Exception:
                 pass
+        if self.engine is not None and hasattr(self.engine, "set_style"):
+            try:
+                self.engine.set_style(self.style)
+            except Exception:
+                pass
         self._refresh_button_states()
+
+    def set_style(self, style_id: Optional[str]) -> str:
+        """Select the active musical style (random or a concrete style ID)."""
+        spec = get_style_spec(style_id)
+        self.style = spec.id
+        if self.config is not None and hasattr(self.config, "style"):
+            self.config.style = spec.id
+        if self.engine is not None and hasattr(self.engine, "set_style"):
+            try:
+                self.engine.set_style(spec.id)
+            except Exception:
+                pass
+        if not self._is_engine_running():
+            idle_snap = _make_snapshot(
+                status=self.snapshot.status if self.snapshot.status in TERMINAL_OR_IDLE_STATUSES else "idle",
+                instrument=self.instrument,
+                style=spec.id,
+                key_signature=self.snapshot.key_signature,
+                time_signature=self.snapshot.time_signature,
+                bpm=0,
+                v1_clef=str(getattr(self.snapshot, "v1_clef", "Bass") or "Bass"),
+                active_notes=[],
+                scroll_notes=[],
+                abc_score="",
+                playhead_tick=0,
+                v1_active_count=0,
+                v1_max_notes=1,
+                subdivision_index=0,
+                subdivision_label="1",
+                queued_events=0,
+                v1_style="idle",
+                current_stage=self.snapshot.current_stage,
+            )
+            self._apply_snapshot_on_main(idle_snap)
+        return spec.id
 
     def set_instrument(self, instrument_id: Optional[str]) -> str:
         """Select the active brass instrument (tuba, euphonium, trumpet)."""
@@ -516,6 +607,7 @@ class BrassUIController:
             idle_snap = _make_snapshot(
                 status=self.snapshot.status if self.snapshot.status in TERMINAL_OR_IDLE_STATUSES else "idle",
                 instrument=spec.id,
+                style=self.style,
                 key_signature=self.snapshot.key_signature,
                 time_signature=self.snapshot.time_signature,
                 bpm=0,
@@ -610,6 +702,7 @@ class BrassUIController:
         starting_snap = _make_snapshot(
             status="starting",
             instrument=self.instrument,
+            style=self.style,
             key_signature=self.snapshot.key_signature,
             time_signature=self.snapshot.time_signature,
             bpm=0,
@@ -662,6 +755,7 @@ class BrassUIController:
                 stopping_snap = _make_snapshot(
                     status="stopping",
                     instrument=self.instrument,
+                    style=self.style,
                     key_signature=self.snapshot.key_signature,
                     time_signature=self.snapshot.time_signature,
                     bpm=self.snapshot.bpm,
@@ -696,6 +790,7 @@ class BrassUIController:
             idle_snap = _make_snapshot(
                 status="idle",
                 instrument=self.instrument,
+                style=self.style,
                 key_signature=self.snapshot.key_signature,
                 time_signature=self.snapshot.time_signature,
                 bpm=0,
@@ -754,6 +849,7 @@ class BrassDemoWindow(Gtk.ApplicationWindow):
         engine: Optional[BrassDecisionEngine] = None,
         audio: Optional[BrassAudioSynth] = None,
         instrument: Optional[str] = None,
+        style: Optional[str] = None,
     ) -> None:
         super().__init__(application=application, title="Real-Time Brass Composition Studio")
         self.set_default_size(1340, 860)
@@ -763,6 +859,8 @@ class BrassDemoWindow(Gtk.ApplicationWindow):
         self.config: AppConfig = config or load_config(config_path)
         if instrument is not None and str(instrument).strip():
             self.config.instrument = normalize_brass_instrument_id(instrument)
+        if style is not None and str(style).strip():
+            self.config.style = normalize_style_id(style)
         init_inst = normalize_brass_instrument_id(
             getattr(self.config, "instrument", DEFAULT_BRASS_INSTRUMENT_ID)
         )
@@ -789,6 +887,8 @@ class BrassDemoWindow(Gtk.ApplicationWindow):
         self._stage_labels: Dict[str, Gtk.Label] = {}
         self._instrument_specs = list(list_brass_instruments())
         self._syncing_instrument_ui: bool = False
+        self._style_specs = list(BRASS_STYLE_OPTIONS)
+        self._syncing_style_ui: bool = False
         self._build_ui()
 
         if engine is None:
@@ -870,6 +970,25 @@ class BrassDemoWindow(Gtk.ApplicationWindow):
         inst_box.append(inst_lbl)
         inst_box.append(self.instrument_dropdown)
         header.append(inst_box)
+
+        # Musical style selector (Random default, or specific brass style)
+        style_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        style_box.add_css_class("telemetry-pill")
+        style_lbl = Gtk.Label(label="STYLE")
+        style_lbl.add_css_class("telemetry-key")
+        style_lbl.set_xalign(0.0)
+        style_names = Gtk.StringList.new([spec.display_name for spec in self._style_specs])
+        self.style_dropdown = Gtk.DropDown(model=style_names)
+        self.style_dropdown.add_css_class("style-dropdown")
+        init_style_idx = next(
+            (i for i, spec in enumerate(self._style_specs) if spec.id == self.controller.style),
+            0,
+        )
+        self.style_dropdown.set_selected(init_style_idx)
+        self.style_dropdown.connect("notify::selected", self._on_style_selected)
+        style_box.append(style_lbl)
+        style_box.append(self.style_dropdown)
+        header.append(style_box)
 
         # Prominent Start & Stop buttons
         self.start_button = Gtk.Button(label="▶  Start")
@@ -1004,6 +1123,13 @@ class BrassDemoWindow(Gtk.ApplicationWindow):
         if 0 <= idx < len(self._instrument_specs):
             self.controller.set_instrument(self._instrument_specs[idx].id)
 
+    def _on_style_selected(self, dropdown: Gtk.DropDown, _pspec: Any) -> None:
+        if self._syncing_style_ui:
+            return
+        idx = int(dropdown.get_selected())
+        if 0 <= idx < len(self._style_specs):
+            self.controller.set_style(self._style_specs[idx].id)
+
     def _on_close_request(self, _window: Gtk.Window) -> bool:
         self.controller.handle_close()
         if (
@@ -1022,6 +1148,8 @@ class BrassDemoWindow(Gtk.ApplicationWindow):
         self.stop_button.set_sensitive(stop_enabled)
         if hasattr(self, "instrument_dropdown"):
             self.instrument_dropdown.set_sensitive(start_enabled)
+        if hasattr(self, "style_dropdown"):
+            self.style_dropdown.set_sensitive(start_enabled)
 
     def _render_snapshot(self, snapshot: BrassStateSnapshot) -> None:
         self.composition_scroll.update_snapshot(snapshot)
@@ -1040,6 +1168,20 @@ class BrassDemoWindow(Gtk.ApplicationWindow):
                 self.instrument_dropdown.set_selected(target_idx)
             finally:
                 self._syncing_instrument_ui = False
+
+        snap_style = normalize_style_id(
+            getattr(snapshot, "style", self.controller.style)
+        )
+        style_idx = next(
+            (i for i, s in enumerate(self._style_specs) if s.id == snap_style),
+            0,
+        )
+        if hasattr(self, "style_dropdown") and int(self.style_dropdown.get_selected()) != style_idx:
+            self._syncing_style_ui = True
+            try:
+                self.style_dropdown.set_selected(style_idx)
+            finally:
+                self._syncing_style_ui = False
 
         v1_clef = str(getattr(snapshot, "v1_clef", "Bass") or "Bass")
         v1_style = str(getattr(snapshot, "v1_style", "idle") or "idle")
@@ -1175,6 +1317,7 @@ class BrassDemoApp(Gtk.Application):
         self,
         config_path: Optional[Path | str] = None,
         instrument: Optional[str] = None,
+        style: Optional[str] = None,
     ) -> None:
         super().__init__(
             application_id="ai.opencode.BrassDemo",
@@ -1182,6 +1325,7 @@ class BrassDemoApp(Gtk.Application):
         )
         self.config_path = config_path
         self.instrument = instrument
+        self.style = style
         self.window: Optional[BrassDemoWindow] = None
 
     def do_activate(self) -> None:
@@ -1191,6 +1335,7 @@ class BrassDemoApp(Gtk.Application):
                 application=self,
                 config_path=self.config_path,
                 instrument=self.instrument,
+                style=self.style,
             )
             self.window = win
         win.present()

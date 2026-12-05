@@ -69,6 +69,8 @@ class _MockEngine:
         self.stop_calls = 0
         self.instrument = "tuba"
         self.set_instrument_calls: list[str] = []
+        self.style = "random"
+        self.set_style_calls: list[str] = []
 
     def start(self) -> None:
         self.start_calls += 1
@@ -84,6 +86,10 @@ class _MockEngine:
     def set_instrument(self, instrument: str) -> None:
         self.instrument = instrument
         self.set_instrument_calls.append(instrument)
+
+    def set_style(self, style: str) -> None:
+        self.style = style
+        self.set_style_calls.append(style)
 
 
 class _MockAudio:
@@ -772,8 +778,17 @@ class TestLiveGtkWidgets(unittest.TestCase):
         self.assertEqual(win.clef_label.get_text(), "Bass")
         self.assertEqual(win.instrument_dropdown.get_selected(), 0)
         self.assertTrue(win.instrument_dropdown.get_sensitive())
+        self.assertEqual(win.style_dropdown.get_selected(), 0)
+        self.assertTrue(win.style_dropdown.get_sensitive())
         self.assertEqual(win.measure_label.get_text(), "M1 · 1")
         self.assertEqual(win.queue_label.get_text(), "Queue: 0t (0.0b)")
+
+        # Test switching musical styles while idle
+        win.style_dropdown.set_selected(1)
+        self.assertEqual(win.controller.style, "big_band")
+        self.assertEqual(engine.style, "big_band")
+        win.style_dropdown.set_selected(0)
+        self.assertEqual(win.controller.style, "random")
 
         # Test switching brass instruments while idle
         win.instrument_dropdown.set_selected(1)
@@ -792,6 +807,7 @@ class TestLiveGtkWidgets(unittest.TestCase):
         self.assertFalse(win.start_button.get_sensitive())
         self.assertTrue(win.stop_button.get_sensitive())
         self.assertFalse(win.instrument_dropdown.get_sensitive())
+        self.assertFalse(win.style_dropdown.get_sensitive())
 
         buffering_snap = BrassStateSnapshot(
             status="buffering",
@@ -1214,12 +1230,55 @@ class TestHeadlessCliOutput(unittest.TestCase):
             self.assertIn(expected_k, snap.abc_score)
             self.assertIn("z2", snap.abc_score)
 
-        # #15: main() passes --instrument to BrassDemoApp in GUI mode
+        # #15: main() passes --instrument and --style to BrassDemoApp in GUI mode
         with mock.patch("brass_demo.ui.BrassDemoApp") as mock_app_cls:
             mock_app_cls.return_value.run.return_value = 0
-            rc = main_mod.main(["--instrument", "trumpet"])
+            rc = main_mod.main(["--instrument", "trumpet", "--style", "big_band"])
             self.assertEqual(rc, 0)
-            mock_app_cls.assert_called_once_with(config_path=None, instrument="trumpet")
+            mock_app_cls.assert_called_once_with(
+                config_path=None,
+                instrument="trumpet",
+                style="big_band",
+            )
+
+    def test_controller_set_style_and_cli_style_flag(self) -> None:
+        cfg = AppConfig(
+            provider="opencode",
+            model="opencode/jev-1.13-free",
+            api_model="jev-1.13-free",
+            api_base_url="https://opencode.ai/inference/systemone/v1",
+            api_key="",
+            timeout_seconds=10.0,
+            audio_enabled=False,
+        )
+        engine = _MockEngine()
+        audio = _MockAudio()
+        controller = BrassUIController(
+            engine=engine,
+            config=cfg,
+            audio=audio,
+            main_thread_dispatch=lambda fn, *a: fn(*a),
+        )
+        self.assertEqual(controller.style, "random")
+        self.assertEqual(getattr(controller.snapshot, "style", None), "random")
+
+        for style_id in (
+            "big_band",
+            "brass_fanfare",
+            "classical_lyrical",
+            "romantic_expressive",
+            "jazz_solo",
+            "minimalist_pulse",
+            "random",
+        ):
+            res = controller.set_style(style_id)
+            self.assertEqual(res, style_id)
+            self.assertEqual(controller.style, style_id)
+            self.assertEqual(engine.style, style_id)
+            self.assertEqual(getattr(controller.snapshot, "style", None), style_id)
+
+        args = main_mod.parse_args(["--style", "big_band"])
+        self.assertEqual(args.style, "big_band")
 
 
 if __name__ == "__main__":

@@ -30,7 +30,7 @@ After a 4-layer setup phase (`key_signature` → `musical_style` → `[time_sign
 
 ### GTK4 Studio UI & Audio
 
-- **Instrument Selector & Range Telemetry**: Header dropdown to choose between **Tuba** (default), **Euphonium**, and **Trumpet**, updating the active pitch range (`RANGE` pill), default clef, prompt guidance, and brass synthesis timbre.
+- **Instrument & Style Selectors**: Header dropdowns to choose between **Tuba** (default), **Euphonium**, and **Trumpet** (updating the active pitch range, default clef, prompt guidance, and brass synthesis timbre), and musical **Style** (`Random` default, `Big band`, `Brass fanfare`, `Classical lyrical`, `Romantic expressive`, `Jazz solo`, or `Minimalist pulse`).
 - **Brass Composition Scroll**: Single-lane (`SOLO`) scrolling timeline tailored to the selected brass instrument's range, showing played history, a glowing cyan playhead, upcoming pre-buffered measures, `16TH [1][e][&][a]` subdivision pips, a solo status pill (`SOLO · <note/style>`), and a live ABC strip.
 - **Brass Instrument Graphic, Valve Fingering & Register Display**: Renders an adaptive vector illustration for **Tuba** (upright wide bell, coiled tubing, 4 valves), **Euphonium** (compact upright bell, compensating loop, 4 valves), or **Trumpet** (horizontal leadpipe, 3 piston valves, flared bell) with live valve animations, active solo note & fingering readout, and a brass register span bar.
 - **Decision Trace & Brass Audio**: Live System One decision trace panel, Super-Positioning telemetry (`Fit`, `Tension`, `Retries`, queue depth), threaded producer-consumer playback queue backed by a concurrent HTTP/TLS keep-alive pool, and single-threaded continuous monophonic brass PortAudio synthesis (`brass_demo/audio.py`).
@@ -40,7 +40,7 @@ After a 4-layer setup phase (`key_signature` → `musical_style` → `[time_sign
 ### Graphical Studio (GTK4)
 
 ```bash
-python3 main.py --instrument tuba
+python3 main.py --instrument tuba --style random
 # or directly via the system Python shebang:
 ./main.py
 ```
@@ -50,7 +50,7 @@ python3 main.py --instrument tuba
 Run a synchronous headless composition loop (`N` 16th-note ticks), optionally export the resulting ABC 2.1 score, or render a combined Composition Scroll + Brass Instrument preview PNG without opening a GTK window:
 
 ```bash
-python3 main.py --headless-steps 16 --instrument tuba
+python3 main.py --headless-steps 16 --instrument tuba --style big_band
 python3 main.py --headless-steps 32 --instrument trumpet --export-abc /tmp/composition.abc
 python3 main.py --render-preview /tmp/brass_preview.png --instrument euphonium
 ```
@@ -69,6 +69,7 @@ Supported fields in `.config`:
 - `api_key` / `fallback_api_key`: Primary and optional fallback (HTTP 429) API keys.
 - `timeout_seconds` (default `30.0`): Per-request HTTP timeout in seconds.
 - `instrument` (default `"tuba"`): Selected solo brass instrument (`"tuba"`, `"euphonium"`, or `"trumpet"`).
+- `style` (default `"random"`): Selected musical style (`"random"`, `"big_band"`, `"brass_fanfare"`, `"classical_lyrical"`, `"romantic_expressive"`, `"jazz_solo"`, or `"minimalist_pulse"`).
 - `audio_enabled` (default `true`): Enables live monophonic brass PortAudio synthesis.
 - `prebuffer_events` (default `8`, min `1`): 16th-note ticks pre-buffered before playback begins.
 - `queue_maxsize` (default `32`, min `prebuffer_events`): Maximum lookahead event queue depth.

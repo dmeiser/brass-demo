@@ -22,6 +22,39 @@ from brass_demo.models import (
     ScrollNote,
     midi_to_note_name,
 )
+try:
+    from brass_demo.models import (
+        BRASS_STYLE_OPTIONS,
+        DEFAULT_STYLE_ID,
+        normalize_style_id,
+    )
+except ImportError:  # pragma: no cover - pre-merge fallback
+    from dataclasses import dataclass as _dc
+
+    @_dc(frozen=True)
+    class _FallbackStyleSpec:
+        id: str
+        display_name: str
+
+    DEFAULT_STYLE_ID = "random"
+    BRASS_STYLE_OPTIONS = (
+        _FallbackStyleSpec("random", "Random"),
+        _FallbackStyleSpec("big_band", "Big band"),
+        _FallbackStyleSpec("brass_fanfare", "Brass fanfare"),
+        _FallbackStyleSpec("classical_lyrical", "Classical lyrical"),
+        _FallbackStyleSpec("romantic_expressive", "Romantic expressive"),
+        _FallbackStyleSpec("jazz_solo", "Jazz solo"),
+        _FallbackStyleSpec("minimalist_pulse", "Minimalist pulse"),
+    )
+    _FALLBACK_STYLE_IDS = {s.id for s in BRASS_STYLE_OPTIONS}
+
+    def normalize_style_id(value: Optional[str]) -> str:
+        raw = str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
+        if not raw:
+            return DEFAULT_STYLE_ID
+        if raw in _FALLBACK_STYLE_IDS:
+            return raw
+        raise ValueError(f"Unknown brass style: {value!r}")
 
 from brass_demo.brass_canvas import (
     DEFAULT_BRASS_INSTRUMENT_ID,
@@ -225,6 +258,7 @@ def run_headless(
     max_steps: int,
     export_abc_path: Optional[str] = None,
     instrument: Optional[str] = None,
+    style: Optional[str] = None,
 ) -> int:
     """Run the decision tree synchronously in headless terminal mode."""
     cfg = load_config(config_path)
@@ -232,6 +266,10 @@ def run_headless(
         norm_inst = normalize_brass_instrument_id(instrument)
         if hasattr(cfg, "instrument"):
             cfg.instrument = norm_inst
+    if style:
+        norm_style = normalize_style_id(style)
+        if hasattr(cfg, "style"):
+            cfg.style = norm_style
     client = SystemOneDecisionClient(cfg)
     audio = BrassAudioSynth(enabled=False)
 
@@ -329,6 +367,13 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
         help="Select brass instrument: tuba (default), euphonium, or trumpet.",
     )
     parser.add_argument(
+        "--style",
+        type=str,
+        choices=tuple(spec.id for spec in BRASS_STYLE_OPTIONS),
+        default=None,
+        help="Select musical style: random (default), big_band, brass_fanfare, classical_lyrical, romantic_expressive, jazz_solo, or minimalist_pulse.",
+    )
+    parser.add_argument(
         "--headless-steps",
         type=int,
         default=None,
@@ -373,6 +418,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             args.headless_steps,
             export_abc_path=args.export_abc,
             instrument=args.instrument,
+            style=args.style,
         )
 
     try:
@@ -382,7 +428,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             _maybe_reexec_system_python()
         raise
 
-    app = BrassDemoApp(config_path=args.config, instrument=args.instrument)
+    app = BrassDemoApp(config_path=args.config, instrument=args.instrument, style=args.style)
     return int(app.run(None))
 
 
