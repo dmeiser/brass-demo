@@ -1,4 +1,4 @@
-"""GTK4 studio UI and testable controller for the Real-Time Piano Composition Studio."""
+"""GTK4 studio UI and testable controller for the Real-Time Brass Composition Studio."""
 
 from __future__ import annotations
 
@@ -25,7 +25,14 @@ from piano_demo.models import (
     PedalState,
     PianoStateSnapshot,
 )
-from piano_demo.piano_canvas import PianoCanvas, format_style_label
+from piano_demo.piano_canvas import (
+    DEFAULT_BRASS_INSTRUMENT_ID,
+    PianoCanvas,
+    format_style_label,
+    get_brass_instrument_spec,
+    list_brass_instruments,
+    normalize_brass_instrument_id,
+)
 
 RUNNING_STATUSES = frozenset({"starting", "thinking", "buffering", "playing", "stopping"})
 TERMINAL_OR_IDLE_STATUSES = frozenset({"idle", "done", "error"})
@@ -106,6 +113,13 @@ button.btn-stop:disabled {
     background-color: #2a1c20;
     color: #7c585e;
     border-color: #3a2429;
+}
+.instrument-dropdown {
+    background-color: #0f141c;
+    color: #f8fafc;
+    border: 1px solid #d97706;
+    border-radius: 8px;
+    font-weight: 700;
 }
 .telemetry-pill {
     background-color: #0f141c;
@@ -455,16 +469,24 @@ class PianoUIController:
         self._gen_lock = threading.Lock()
         self._session_gen: int = 0
         self._stopping: bool = False
+        init_inst = normalize_brass_instrument_id(
+            getattr(config, "instrument", DEFAULT_BRASS_INSTRUMENT_ID)
+            if config is not None
+            else DEFAULT_BRASS_INSTRUMENT_ID
+        )
+        init_spec = get_brass_instrument_spec(init_inst)
+        self.instrument: str = init_spec.id
         self.snapshot = _make_snapshot(
             status="idle",
+            instrument=init_spec.id,
             bpm=0,
             queued_events=0,
             prebuffer_target=8,
             subdivision_index=0,
             subdivision_label="1",
             playhead_tick=0,
-            v1_clef="Treble",
-            v2_clef="Bass",
+            v1_clef=init_spec.default_clef,
+            v2_clef=init_spec.default_clef,
             v1_style="idle",
             v2_style="idle",
             v1_active_count=0,
@@ -487,7 +509,56 @@ class PianoUIController:
     def bind_engine(self, engine: Any) -> None:
         """Attach the PianoDecisionEngine after construction."""
         self.engine = engine
+        if self.engine is not None and hasattr(self.engine, "set_instrument"):
+            try:
+                self.engine.set_instrument(self.instrument)
+            except Exception:
+                pass
         self._refresh_button_states()
+
+    def set_instrument(self, instrument_id: Optional[str]) -> str:
+        """Select the active brass instrument (tuba, baritone_euphonium, trumpet)."""
+        spec = get_brass_instrument_spec(instrument_id)
+        self.instrument = spec.id
+        if self.config is not None and hasattr(self.config, "instrument"):
+            self.config.instrument = spec.id
+        if self.audio is not None and hasattr(self.audio, "set_instrument"):
+            try:
+                self.audio.set_instrument(spec.id)
+            except Exception:
+                pass
+        if self.engine is not None and hasattr(self.engine, "set_instrument"):
+            try:
+                self.engine.set_instrument(spec.id)
+            except Exception:
+                pass
+        if not self._is_engine_running():
+            idle_snap = _make_snapshot(
+                status=self.snapshot.status if self.snapshot.status in TERMINAL_OR_IDLE_STATUSES else "idle",
+                instrument=spec.id,
+                key_signature=self.snapshot.key_signature,
+                time_signature=self.snapshot.time_signature,
+                bpm=0,
+                v1_clef=spec.default_clef,
+                v2_clef=spec.default_clef,
+                active_notes=[],
+                scroll_notes=[],
+                abc_score="",
+                playhead_tick=0,
+                pedals=PedalState(),
+                v1_active_count=0,
+                v2_active_count=0,
+                v1_max_notes=MAX_NOTES_PER_VOICE,
+                v2_max_notes=MAX_NOTES_PER_VOICE,
+                subdivision_index=0,
+                subdivision_label="1",
+                queued_events=0,
+                v1_style="idle",
+                v2_style="idle",
+                current_stage=self.snapshot.current_stage,
+            )
+            self._apply_snapshot_on_main(idle_snap)
+        return spec.id
 
     def _is_engine_running(self) -> bool:
         if self.engine is None:
@@ -563,10 +634,11 @@ class PianoUIController:
             self._session_gen += 1
         starting_snap = _make_snapshot(
             status="starting",
+            instrument=self.instrument,
             key_signature=self.snapshot.key_signature,
             time_signature=self.snapshot.time_signature,
             bpm=0,
-            v1_clef=str(getattr(self.snapshot, "v1_clef", "Treble") or "Treble"),
+            v1_clef=str(getattr(self.snapshot, "v1_clef", "Bass") or "Bass"),
             v2_clef=str(getattr(self.snapshot, "v2_clef", "Bass") or "Bass"),
             measure=1,
             beat=1.0,
@@ -619,6 +691,7 @@ class PianoUIController:
             if self.engine is not None:
                 stopping_snap = _make_snapshot(
                     status="stopping",
+                    instrument=self.instrument,
                     key_signature=self.snapshot.key_signature,
                     time_signature=self.snapshot.time_signature,
                     bpm=self.snapshot.bpm,
@@ -657,6 +730,7 @@ class PianoUIController:
 
             idle_snap = _make_snapshot(
                 status="idle",
+                instrument=self.instrument,
                 key_signature=self.snapshot.key_signature,
                 time_signature=self.snapshot.time_signature,
                 bpm=0,
@@ -710,7 +784,7 @@ class PianoUIController:
 
 
 class PianoDemoWindow(Gtk.ApplicationWindow):
-    """Main GTK4 window housing controls, Live Composition Scroll, 88-key piano, and Decision Panel."""
+    """Main GTK4 window housing brass instrument selector, controls, Composition Scroll, range keyboard, and Decision Panel."""
 
     def __init__(
         self,
@@ -720,13 +794,25 @@ class PianoDemoWindow(Gtk.ApplicationWindow):
         engine: Optional[PianoDecisionEngine] = None,
         audio: Optional[PianoAudioSynth] = None,
     ) -> None:
-        super().__init__(application=application, title="Real-Time Piano Composition Studio")
+        super().__init__(application=application, title="Real-Time Brass Composition Studio")
         self.set_default_size(1340, 860)
         self.add_css_class("piano-studio")
         self._apply_css()
 
         self.config: AppConfig = config or load_config(config_path)
-        self.audio: PianoAudioSynth = audio or PianoAudioSynth(enabled=self.config.audio_enabled)
+        init_inst = normalize_brass_instrument_id(
+            getattr(self.config, "instrument", DEFAULT_BRASS_INSTRUMENT_ID)
+        )
+        if audio is None:
+            try:
+                self.audio: PianoAudioSynth = PianoAudioSynth(
+                    enabled=self.config.audio_enabled,
+                    instrument=init_inst,
+                )
+            except TypeError:
+                self.audio = PianoAudioSynth(enabled=self.config.audio_enabled)
+        else:
+            self.audio = audio
 
         self.controller = PianoUIController(
             engine=None,
@@ -738,6 +824,8 @@ class PianoDemoWindow(Gtk.ApplicationWindow):
         )
 
         self._stage_labels: Dict[str, Gtk.Label] = {}
+        self._instrument_specs = list(list_brass_instruments())
+        self._syncing_instrument_ui: bool = False
         self._build_ui()
 
         if engine is None:
@@ -791,15 +879,34 @@ class PianoDemoWindow(Gtk.ApplicationWindow):
         header.add_css_class("studio-header")
 
         title_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        title_lbl = Gtk.Label(label="COMPOSITION STUDIO")
+        title_lbl = Gtk.Label(label="BRASS COMPOSITION STUDIO")
         title_lbl.add_css_class("studio-title")
         title_lbl.set_xalign(0.0)
-        subtitle_lbl = Gtk.Label(label="System One Real-Time Two-Voice Composer")
+        subtitle_lbl = Gtk.Label(label="System One Real-Time Brass Composer")
         subtitle_lbl.add_css_class("studio-subtitle")
         subtitle_lbl.set_xalign(0.0)
         title_box.append(title_lbl)
         title_box.append(subtitle_lbl)
         header.append(title_box)
+
+        # Brass instrument selector (Tuba default, Baritone or Euphonium, Trumpet)
+        inst_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        inst_box.add_css_class("telemetry-pill")
+        inst_lbl = Gtk.Label(label="INSTRUMENT")
+        inst_lbl.add_css_class("telemetry-key")
+        inst_lbl.set_xalign(0.0)
+        inst_names = Gtk.StringList.new([spec.display_name for spec in self._instrument_specs])
+        self.instrument_dropdown = Gtk.DropDown(model=inst_names)
+        self.instrument_dropdown.add_css_class("instrument-dropdown")
+        init_idx = next(
+            (i for i, spec in enumerate(self._instrument_specs) if spec.id == self.controller.instrument),
+            0,
+        )
+        self.instrument_dropdown.set_selected(init_idx)
+        self.instrument_dropdown.connect("notify::selected", self._on_instrument_selected)
+        inst_box.append(inst_lbl)
+        inst_box.append(self.instrument_dropdown)
+        header.append(inst_box)
 
         # Prominent Start & Stop buttons
         self.start_button = Gtk.Button(label="▶  Start")
@@ -823,15 +930,24 @@ class PianoDemoWindow(Gtk.ApplicationWindow):
         header.append(spacer)
 
         # Telemetry pills
+        init_spec = get_brass_instrument_spec(self.controller.instrument)
+        range_pill, self.range_label = self._make_telemetry_pill(
+            "RANGE",
+            f"{init_spec.note_min}–{init_spec.note_max}",
+        )
         key_pill, self.key_label = self._make_telemetry_pill("KEY", "C major")
         meter_pill, self.meter_label = self._make_telemetry_pill("METER", "4/4")
         bpm_pill, self.bpm_label = self._make_telemetry_pill("TEMPO", "—")
-        clef_pill, self.clef_label = self._make_telemetry_pill("CLEFS", "V1 Treble / V2 Bass")
+        clef_pill, self.clef_label = self._make_telemetry_pill(
+            "CLEFS",
+            format_clefs_text(init_spec.default_clef, init_spec.default_clef),
+        )
         measure_pill, self.measure_label = self._make_telemetry_pill("POS", "M1 · 1")
         queue_pill, self.queue_label = self._make_telemetry_pill("QUEUE", "Queue: 0t (0.0b)")
         model_pill, self.model_label = self._make_telemetry_pill("MODEL", self.config.model)
 
         for pill in (
+            range_pill,
             key_pill,
             meter_pill,
             bpm_pill,
@@ -933,6 +1049,13 @@ class PianoDemoWindow(Gtk.ApplicationWindow):
     def _on_audio_toggled(self, switch: Gtk.Switch, _pspec: Any) -> None:
         self.controller.set_audio_enabled(switch.get_active())
 
+    def _on_instrument_selected(self, dropdown: Gtk.DropDown, _pspec: Any) -> None:
+        if self._syncing_instrument_ui:
+            return
+        idx = int(dropdown.get_selected())
+        if 0 <= idx < len(self._instrument_specs):
+            self.controller.set_instrument(self._instrument_specs[idx].id)
+
     def _on_close_request(self, _window: Gtk.Window) -> bool:
         self.controller.handle_close()
         if (
@@ -949,10 +1072,28 @@ class PianoDemoWindow(Gtk.ApplicationWindow):
     def _apply_control_sensitivity(self, start_enabled: bool, stop_enabled: bool) -> None:
         self.start_button.set_sensitive(start_enabled)
         self.stop_button.set_sensitive(stop_enabled)
+        if hasattr(self, "instrument_dropdown"):
+            self.instrument_dropdown.set_sensitive(start_enabled)
 
     def _render_snapshot(self, snapshot: PianoStateSnapshot) -> None:
         self.composition_scroll.update_snapshot(snapshot)
         self.piano_canvas.update_snapshot(snapshot)
+
+        snap_inst = normalize_brass_instrument_id(
+            getattr(snapshot, "instrument", self.controller.instrument)
+        )
+        inst_spec = get_brass_instrument_spec(snap_inst)
+        self.range_label.set_text(f"{inst_spec.note_min}–{inst_spec.note_max}")
+        target_idx = next(
+            (i for i, s in enumerate(self._instrument_specs) if s.id == snap_inst),
+            0,
+        )
+        if int(self.instrument_dropdown.get_selected()) != target_idx:
+            self._syncing_instrument_ui = True
+            try:
+                self.instrument_dropdown.set_selected(target_idx)
+            finally:
+                self._syncing_instrument_ui = False
 
         v1_clef = str(getattr(snapshot, "v1_clef", "Treble") or "Treble")
         v2_clef = str(getattr(snapshot, "v2_clef", "Bass") or "Bass")
@@ -1086,7 +1227,7 @@ class PianoDemoWindow(Gtk.ApplicationWindow):
 
 
 class PianoDemoApp(Gtk.Application):
-    """GTK4 Application entrypoint for the Real-Time Piano Composition Studio."""
+    """GTK4 Application entrypoint for the Real-Time Brass Composition Studio."""
 
     def __init__(self, config_path: Optional[Path | str] = None) -> None:
         super().__init__(

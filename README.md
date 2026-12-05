@@ -1,6 +1,6 @@
-# Real-Time Piano Composition Studio
+# Real-Time Brass Composition Studio
 
-A real-time two-voice (`V:1` Upper/Melody + `V:2` Lower/Bass-Harmony) streaming piano composition studio powered by OpenCode System One decision trees, Standard ABC 2.1 notation, GTK4 + Cairo visualization, and polyphonic audio synthesis.
+A real-time two-voice (`V:1` Lead + `V:2` Harmony/Bass) streaming brass composition studio for **Tuba** (default), **Baritone or Euphonium**, and **Trumpet**, powered by OpenCode System One decision trees, Standard ABC 2.1 notation, GTK4 + Cairo visualization, and polyphonic brass audio synthesis.
 
 ## Overview
 
@@ -25,11 +25,18 @@ After a 4-layer setup phase (`key_signature` → `musical_style` → `[time_sign
 - **Phrase & Motif Continuity**: Pins `opening_motif_abc` across the score and tracks `measure_in_phrase` (`1..4`) alongside `composition_principles` for cohesive phrase arcs and motivic development.
 - **Pedal Score Markings & ABC 2.1**: `Ped.` (sustain) and `una corda` (soft) markings alongside Standard **ABC 2.1** notation (`L:1/16`, `V:1` and `V:2` voice headers) via `piano_demo/abc_notation.py`, exportable with `--export-abc`.
 
+### Selectable Brass Instruments
+
+- **Tuba** (`tuba`, default): `E1..F4` (MIDI `28..65`, Bass clef)
+- **Baritone or Euphonium** (`baritone_euphonium`): `E2..Bb4` (MIDI `40..70`, Bass clef)
+- **Trumpet** (`trumpet`): `E3..C6` (MIDI `52..84`, Treble clef)
+
 ### GTK4 Studio UI & Audio
 
-- **Live Composition Scroll**: Two-lane (`V:1` warm amber / `V:2` cool blue) scrolling timeline stacked above the keyboard showing played history, a glowing cyan playhead, upcoming pre-buffered measures, `16TH [1][e][&][a]` subdivision pips, voice polyphony pills (`V1 N/4`, `V2 N/4`), and a live ABC strip.
-- **88-Key Piano (`A0..C8`)**: Clean keyboard display highlighting active `V:1`/`V:2` note names, pedal sustain glow, and pedal badges.
-- **Decision Trace & Polyphonic Audio**: Live System One decision trace panel, Super-Positioning telemetry (`Fit`, `Tension`, `Retries`, queue depth), threaded producer-consumer playback queue backed by a concurrent HTTP/TLS keep-alive pool, and single-threaded continuous PortAudio polyphonic synthesis (`piano_demo/audio.py`).
+- **Instrument Selector & Range Telemetry**: Header dropdown to choose between **Tuba** (default), **Baritone or Euphonium**, and **Trumpet**, updating the active pitch range (`RANGE` pill), default clefs, prompt guidance, and brass synthesis timbre.
+- **Brass Composition Scroll**: Two-lane (`V:1` warm amber / `V:2` cool blue) scrolling timeline tailored to the selected brass instrument's range, showing played history, a glowing cyan playhead, upcoming pre-buffered measures, `16TH [1][e][&][a]` subdivision pips, voice polyphony pills (`V1 N/4`, `V2 N/4`), and a live ABC strip.
+- **88-Key Pitch Reference & Brass Range Highlight**: Highlights the active brass instrument's playable range in brass gold, active `V:1`/`V:2` note names, and phrase-hold badges.
+- **Decision Trace & Polyphonic Audio**: Live System One decision trace panel, Super-Positioning telemetry (`Fit`, `Tension`, `Retries`, queue depth), threaded producer-consumer playback queue backed by a concurrent HTTP/TLS keep-alive pool, and single-threaded continuous PortAudio synthesis (`piano_demo/audio.py`).
 
 ## Running the App & CLI
 
@@ -46,9 +53,9 @@ python3 main.py
 Run a synchronous headless composition loop (`N` 16th-note ticks), optionally export the resulting ABC 2.1 score, or render a combined Composition Scroll + 88-Key Piano preview PNG without opening a GTK window:
 
 ```bash
-python3 main.py --headless-steps 16
-python3 main.py --headless-steps 32 --export-abc /tmp/composition.abc
-python3 main.py --render-preview /tmp/piano_preview.png
+python3 main.py --headless-steps 16 --instrument tuba
+python3 main.py --headless-steps 32 --instrument trumpet --export-abc /tmp/composition.abc
+python3 main.py --render-preview /tmp/brass_preview.png --instrument baritone_euphonium
 ```
 
 Pass `--config <path>` to use an alternate JSON config file.

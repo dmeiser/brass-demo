@@ -65,6 +65,8 @@ class _MockEngine:
         self.running = False
         self.start_calls = 0
         self.stop_calls = 0
+        self.instrument = "tuba"
+        self.set_instrument_calls: list[str] = []
 
     def start(self) -> None:
         self.start_calls += 1
@@ -77,6 +79,10 @@ class _MockEngine:
     def is_running(self) -> bool:
         return self.running
 
+    def set_instrument(self, instrument: str) -> None:
+        self.instrument = instrument
+        self.set_instrument_calls.append(instrument)
+
 
 class _MockAudio:
     def __init__(self) -> None:
@@ -84,10 +90,16 @@ class _MockAudio:
         self.stop_all_calls = 0
         self.close_calls = 0
         self.set_enabled_calls: list[bool] = []
+        self.instrument = "tuba"
+        self.set_instrument_calls: list[str] = []
 
     def set_enabled(self, enabled: bool) -> None:
         self.enabled = enabled
         self.set_enabled_calls.append(enabled)
+
+    def set_instrument(self, instrument: str) -> None:
+        self.instrument = instrument
+        self.set_instrument_calls.append(instrument)
 
     def stop_all(self) -> None:
         self.stop_all_calls += 1
@@ -785,20 +797,39 @@ class TestLiveGtkWidgets(unittest.TestCase):
         engine = _MockEngine()
         audio = _MockAudio()
         win = PianoDemoWindow(application=app, config=cfg, engine=engine, audio=audio)
-        self.assertEqual(win.get_title(), "Real-Time Piano Composition Studio")
+        self.assertEqual(win.get_title(), "Real-Time Brass Composition Studio")
         self.assertIsInstance(win.composition_scroll, CompositionScrollCanvas)
         self.assertIsInstance(win.piano_canvas, PianoCanvas)
         self.assertTrue(win.start_button.get_sensitive())
         self.assertFalse(win.stop_button.get_sensitive())
         self.assertEqual(win.bpm_label.get_text(), "—")
-        self.assertEqual(win.clef_label.get_text(), "V1 Treble / V2 Bass")
+        self.assertEqual(win.clef_label.get_text(), "V1 Bass / V2 Bass")
+        self.assertEqual(win.range_label.get_text(), "E1–F4")
+        self.assertEqual(win.instrument_dropdown.get_selected(), 0)
+        self.assertTrue(win.instrument_dropdown.get_sensitive())
         self.assertEqual(win.measure_label.get_text(), "M1 · 1")
         self.assertEqual(win.queue_label.get_text(), "Queue: 0t (0.0b)")
+
+        # Test switching brass instruments while idle
+        win.instrument_dropdown.set_selected(1)
+        self.assertEqual(win.controller.instrument, "baritone_euphonium")
+        self.assertEqual(win.range_label.get_text(), "E2–Bb4")
+        self.assertEqual(win.clef_label.get_text(), "V1 Bass / V2 Bass")
+
+        win.instrument_dropdown.set_selected(2)
+        self.assertEqual(win.controller.instrument, "trumpet")
+        self.assertEqual(win.range_label.get_text(), "E3–C6")
+        self.assertEqual(win.clef_label.get_text(), "V1 Treble / V2 Treble")
+
+        win.instrument_dropdown.set_selected(0)
+        self.assertEqual(win.controller.instrument, "tuba")
+        self.assertEqual(win.range_label.get_text(), "E1–F4")
 
         win.start_button.emit("clicked")
         self.assertEqual(engine.start_calls, 1)
         self.assertFalse(win.start_button.get_sensitive())
         self.assertTrue(win.stop_button.get_sensitive())
+        self.assertFalse(win.instrument_dropdown.get_sensitive())
 
         buffering_snap = PianoStateSnapshot(
             status="buffering",
@@ -1102,6 +1133,58 @@ class TestHeadlessCliOutput(unittest.TestCase):
         help_text = " ".join(help_buf.getvalue().split())
         self.assertIn("16th-note ticks", help_text)
         self.assertIn("8 ticks = 2 full beats", help_text)
+
+    def test_brass_instrument_ranges_and_cli_selection(self) -> None:
+        from piano_demo.piano_canvas import list_brass_instruments
+
+        specs = list_brass_instruments()
+        self.assertEqual([s.id for s in specs], ["tuba", "baritone_euphonium", "trumpet"])
+        self.assertEqual([s.display_name for s in specs], ["Tuba", "Baritone or Euphonium", "Trumpet"])
+
+        surfaces = []
+        scroll_surfaces = []
+        for inst_id in ("tuba", "baritone_euphonium", "trumpet"):
+            snap = build_sample_preview_snapshot(instrument=inst_id)
+            surfaces.append(bytes(render_piano_to_surface(snap, width=1280, height=280).get_data()))
+            scroll_surfaces.append(bytes(render_composition_scroll_to_surface(snap, width=1280, height=160).get_data()))
+        self.assertEqual(len(set(surfaces)), 3)
+        self.assertEqual(len(set(scroll_surfaces)), 3)
+
+        args = main_mod.parse_args(["--instrument", "trumpet"])
+        self.assertEqual(args.instrument, "trumpet")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cli_out = Path(tmpdir) / "brass_preview.png"
+            rc = main_mod.main(["--render-preview", str(cli_out), "--instrument", "baritone_euphonium"])
+            self.assertEqual(rc, 0)
+            self.assertTrue(cli_out.exists())
+            self.assertTrue(cli_out.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
+
+    def test_controller_set_instrument_propagates_to_engine_and_audio(self) -> None:
+        cfg = AppConfig(
+            provider="opencode",
+            model="opencode/jev-1.13-free",
+            api_model="jev-1.13-free",
+            api_base_url="https://opencode.ai/inference/systemone/v1",
+            api_key="",
+            timeout_seconds=10.0,
+            audio_enabled=True,
+        )
+        engine = _MockEngine()
+        audio = _MockAudio()
+        controller = PianoUIController(
+            engine=engine,
+            config=cfg,
+            audio=audio,
+            main_thread_dispatch=lambda fn, *a: fn(*a),
+        )
+        self.assertEqual(controller.instrument, "tuba")
+        controller.set_instrument("trumpet")
+        self.assertEqual(controller.instrument, "trumpet")
+        self.assertEqual(engine.instrument, "trumpet")
+        self.assertEqual(audio.instrument, "trumpet")
+        self.assertEqual(controller.snapshot.v1_clef, "Treble")
+        self.assertEqual(controller.snapshot.v2_clef, "Treble")
 
 
 if __name__ == "__main__":

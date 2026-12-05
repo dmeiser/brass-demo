@@ -16,6 +16,7 @@ from piano_demo.piano_canvas import (
     BG_COLOR,
     CHASSIS_BORDER,
     CHASSIS_COLOR,
+    DEFAULT_BRASS_INSTRUMENT_ID,
     V1_BORDER,
     V1_DARK,
     V1_LIGHT,
@@ -30,6 +31,7 @@ from piano_demo.piano_canvas import (
     _voice_counts_from_snapshot,
     _voice_palette,
     format_style_label,
+    get_brass_instrument_spec,
 )
 
 CYAN_PLAYHEAD = (0.220, 0.902, 0.980)
@@ -180,16 +182,19 @@ def _midi_to_lane_y(
     v1_bot: float,
     v2_top: float,
     v2_bot: float,
+    instrument_id: Optional[str] = None,
 ) -> float:
-    """Map MIDI pitch to vertical center inside the V1 (G3..G6) or V2 (G1..G4) lane."""
+    """Map MIDI pitch to vertical center inside the V1 or V2 lane for the active brass instrument."""
+    spec = get_brass_instrument_spec(instrument_id)
+    lo = float(spec.midi_min) - 1.0
+    hi = float(spec.midi_max) + 1.0
+    mid = (lo + hi) * 0.5
     if _normalize_voice(voice) == "V2":
-        # Lower lane: G1 (31) near bottom, G4 (67) near top
-        lo_midi, hi_midi = 30.0, 68.0
+        lo_midi, hi_midi = lo, max(lo + 12.0, mid + 4.0)
         clamped = max(lo_midi, min(hi_midi, float(midi)))
         norm = (clamped - lo_midi) / (hi_midi - lo_midi)
         return v2_bot - norm * (v2_bot - v2_top)
-    # Upper lane: G3 (55) near bottom, G6 (91) near top
-    lo_midi, hi_midi = 54.0, 92.0
+    lo_midi, hi_midi = min(hi - 12.0, mid - 4.0), hi
     clamped = max(lo_midi, min(hi_midi, float(midi)))
     norm = (clamped - lo_midi) / (hi_midi - lo_midi)
     return v1_bot - norm * (v1_bot - v1_top)
@@ -215,8 +220,8 @@ def _draw_scroll_header(
     cy = header_h * 0.5
     pill_h = min(22.0, max(17.0, header_h - 6.0))
 
-    # Left badge: COMPOSITION SCROLL
-    badge_text = "COMPOSITION SCROLL"
+    # Left badge: BRASS SCROLL
+    badge_text = "BRASS SCROLL"
     badge_font = 8.8
     ctx.save()
     ctx.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
@@ -481,13 +486,17 @@ def render_composition_scroll(
     ctx.rectangle(timeline_x, mid_y, timeline_w, timeline_bot - mid_y)
     ctx.fill()
 
-    # Pitch gutter labels & subtle horizontal octave guides (C6, C5, C4, C3, C2)
+    # Pitch gutter labels & subtle horizontal guides tailored to the active brass instrument
+    instrument_id = getattr(snapshot, "instrument", DEFAULT_BRASS_INSTRUMENT_ID)
+    inst_spec = get_brass_instrument_spec(instrument_id)
+    mid_midi = (inst_spec.midi_min + inst_spec.midi_max) // 2
+    from piano_demo.models import midi_to_note_name
+
+    mid_note = midi_to_note_name(mid_midi)
     octave_guides = [
-        ("C6", _midi_to_lane_y(84, "V1", v1_top, v1_bot, v2_top, v2_bot), False),
-        ("C5", _midi_to_lane_y(72, "V1", v1_top, v1_bot, v2_top, v2_bot), False),
-        ("C4", mid_y, True),
-        ("C3", _midi_to_lane_y(48, "V2", v1_top, v1_bot, v2_top, v2_bot), False),
-        ("C2", _midi_to_lane_y(36, "V2", v1_top, v1_bot, v2_top, v2_bot), False),
+        (inst_spec.note_max, _midi_to_lane_y(inst_spec.midi_max, "V1", v1_top, v1_bot, v2_top, v2_bot, instrument_id), False),
+        (mid_note, mid_y, True),
+        (inst_spec.note_min, _midi_to_lane_y(inst_spec.midi_min, "V2", v1_top, v1_bot, v2_top, v2_bot, instrument_id), False),
     ]
     for lbl, gy, is_divider in octave_guides:
         if is_divider:
@@ -594,7 +603,15 @@ def render_composition_scroll(
             nx = _tick_to_x(start_t) + 1.0
             nw = max(4.0, (dur_t / visible_ticks) * timeline_w - 2.0)
             voice = _normalize_voice(getattr(sn, "voice", "V1"))
-            center_y = _midi_to_lane_y(int(sn.midi), voice, v1_top, v1_bot, v2_top, v2_bot)
+            center_y = _midi_to_lane_y(
+                int(sn.midi),
+                voice,
+                v1_top,
+                v1_bot,
+                v2_top,
+                v2_bot,
+                instrument_id,
+            )
 
             if voice == "V2":
                 ny = max(v2_top, min(v2_bot - bar_h, center_y - bar_h * 0.5))

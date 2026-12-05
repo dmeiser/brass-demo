@@ -1,7 +1,8 @@
-"""Pure Cairo 88-key piano keyboard renderer and GTK4 DrawingArea widget."""
+"""Pure Cairo 88-key pitch reference & brass range renderer and GTK4 DrawingArea widget."""
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import math
 from typing import Dict, List, Optional, Tuple
 
@@ -21,6 +22,120 @@ from piano_demo.models import (
     is_black_key,
     midi_to_note_name,
 )
+
+try:
+    from piano_demo.models import (
+        BRASS_INSTRUMENT_LIST as _MODELS_BRASS_LIST,
+        DEFAULT_INSTRUMENT_ID as _MODELS_DEFAULT_INSTRUMENT_ID,
+        get_instrument_spec as _models_get_instrument_spec,
+        normalize_instrument_id as _models_normalize_instrument_id,
+    )
+except ImportError:
+    _MODELS_BRASS_LIST = None
+    _MODELS_DEFAULT_INSTRUMENT_ID = "tuba"
+    _MODELS_GET_SPEC = None
+    _MODELS_NORM_ID = None
+else:
+    _MODELS_GET_SPEC = _models_get_instrument_spec
+    _MODELS_NORM_ID = _models_normalize_instrument_id
+
+
+@dataclass(frozen=True)
+class BrassInstrumentInfo:
+    """UI-facing brass instrument metadata (mirrors backend InstrumentSpec)."""
+
+    id: str
+    display_name: str
+    midi_min: int
+    midi_max: int
+    note_min: str
+    note_max: str
+    abc_min: str
+    abc_max: str
+    default_clef: str
+    transposition: str = "C"
+
+
+DEFAULT_BRASS_INSTRUMENT_ID = _MODELS_DEFAULT_INSTRUMENT_ID
+
+_FALLBACK_BRASS_LIST: Tuple[BrassInstrumentInfo, ...] = (
+    BrassInstrumentInfo(
+        id="tuba",
+        display_name="Tuba",
+        midi_min=28,
+        midi_max=65,
+        note_min="E1",
+        note_max="F4",
+        abc_min="E,,,",
+        abc_max="F",
+        default_clef="Bass",
+        transposition="C",
+    ),
+    BrassInstrumentInfo(
+        id="baritone_euphonium",
+        display_name="Baritone or Euphonium",
+        midi_min=40,
+        midi_max=70,
+        note_min="E2",
+        note_max="Bb4",
+        abc_min="E,,",
+        abc_max="_B",
+        default_clef="Bass",
+        transposition="C",
+    ),
+    BrassInstrumentInfo(
+        id="trumpet",
+        display_name="Trumpet",
+        midi_min=52,
+        midi_max=84,
+        note_min="E3",
+        note_max="C6",
+        abc_min="E,",
+        abc_max="c'",
+        default_clef="Treble",
+        transposition="Bb",
+    ),
+)
+
+_FALLBACK_BRASS_BY_ID: Dict[str, BrassInstrumentInfo] = {
+    spec.id: spec for spec in _FALLBACK_BRASS_LIST
+}
+
+
+def list_brass_instruments() -> Tuple[Any, ...]:
+    """Return all supported brass instrument specs in selector order."""
+    if _MODELS_BRASS_LIST is not None:
+        return tuple(_MODELS_BRASS_LIST)
+    return _FALLBACK_BRASS_LIST
+
+
+def normalize_brass_instrument_id(value: Optional[str]) -> str:
+    """Normalize a brass instrument id or display name to a canonical id."""
+    if _MODELS_NORM_ID is not None:
+        return str(_MODELS_NORM_ID(value))
+    raw = str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if raw in _FALLBACK_BRASS_BY_ID:
+        return raw
+    if "tuba" in raw:
+        return "tuba"
+    if "baritone" in raw or "euphonium" in raw:
+        return "baritone_euphonium"
+    if "trumpet" in raw:
+        return "trumpet"
+    return DEFAULT_BRASS_INSTRUMENT_ID
+
+
+def get_brass_instrument_spec(instrument_id: Optional[str] = None) -> Any:
+    """Return the InstrumentSpec for `instrument_id` (defaulting to Tuba)."""
+    if _MODELS_GET_SPEC is not None:
+        return _MODELS_GET_SPEC(instrument_id)
+    return _FALLBACK_BRASS_BY_ID[normalize_brass_instrument_id(instrument_id)]
+
+
+def format_instrument_range_text(instrument_id: Optional[str] = None) -> str:
+    """Format a concise brass instrument + pitch range label."""
+    spec = get_brass_instrument_spec(instrument_id)
+    return f"{spec.display_name} ({spec.note_min}–{spec.note_max})"
 
 # Studio color palette (RGB tuples in 0..1)
 BG_COLOR = (0.067, 0.082, 0.114)
@@ -45,6 +160,9 @@ V2_BG = (0.07, 0.13, 0.25)
 SUSTAIN_TEAL = (0.176, 0.831, 0.749)       # #2dd4bf
 SUSTAIN_TEAL_DARK = (0.059, 0.463, 0.431)  # #0f766e
 SOFT_VIOLET = (0.506, 0.549, 0.973)        # #818cf8
+BRASS_GOLD = (0.961, 0.741, 0.259)         # #f5bd42
+BRASS_GOLD_DARK = (0.659, 0.447, 0.094)    # #a87218
+BRASS_BG = (0.19, 0.14, 0.05)
 
 BLACK_KEY_OFFSETS = {
     1: -0.08,  # C#
@@ -386,17 +504,50 @@ def _draw_top_hud(
     header_h: float,
     snapshot: PianoStateSnapshot,
 ) -> None:
-    """Render voice color legend, 16th-note grid indicator, voice polyphony pills, and pedals."""
+    """Render brass instrument range badge, voice color legend, 16th-note grid, and voice pills."""
     cy = header_h * 0.52
     font_sz = max(9.0, min(11.2, header_h * 0.31))
+    spec = get_brass_instrument_spec(getattr(snapshot, "instrument", DEFAULT_BRASS_INSTRUMENT_ID))
 
-    # Left side: Voice + Pedal color legend
+    # Left side: Active brass instrument range pill + Voice color legend
     x = 14.0
     compact_legend = width < 960.0
+    pill_h = min(24.0, max(19.0, header_h - 8.0))
+    pill_y = cy - pill_h / 2.0
+
+    inst_text = (
+        f"{spec.display_name} · {spec.note_min}–{spec.note_max}"
+        if not compact_legend
+        else f"{spec.display_name.split()[0]} {spec.note_min}–{spec.note_max}"
+    )
+    inst_font = max(8.4, min(10.2, font_sz - 0.3))
+    ctx.save()
+    ctx.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+    ctx.set_font_size(inst_font)
+    inst_ext = ctx.text_extents(inst_text)
+    ctx.restore()
+    inst_w = inst_ext.width + 14.0
+    _rounded_rect(ctx, x, pill_y, inst_w, pill_h, 5.0)
+    ctx.set_source_rgb(*BRASS_BG)
+    ctx.fill_preserve()
+    ctx.set_source_rgb(*BRASS_GOLD)
+    ctx.set_line_width(1.1)
+    ctx.stroke()
+    _draw_centered_text(
+        ctx,
+        inst_text,
+        x + inst_w / 2.0,
+        cy,
+        inst_font,
+        (0.99, 0.92, 0.72),
+        bold=True,
+    )
+    x += inst_w + (8.0 if compact_legend else 12.0)
+
     legend_items = [
-        (V1_LIGHT, False, "V1" if compact_legend else "V1 Upper"),
-        (V2_LIGHT, False, "V2" if compact_legend else "V2 Lower"),
-        (SUSTAIN_TEAL, True, "Sustain" if compact_legend else "Pedal Sustain"),
+        (V1_LIGHT, False, "V1" if compact_legend else "V1 Lead"),
+        (V2_LIGHT, False, "V2" if compact_legend else "V2 Harmony"),
+        (SUSTAIN_TEAL, True, "Hold" if compact_legend else "Phrase Hold"),
     ]
     ctx.save()
     ctx.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
@@ -418,30 +569,19 @@ def _draw_top_hud(
         ctx.set_source_rgb(0.80, 0.84, 0.90)
         ctx.move_to(x, cy - (ext.height / 2.0 + ext.y_bearing))
         ctx.show_text(label)
-        x += ext.width + (10.0 if compact_legend else 14.0)
+        x += ext.width + (8.0 if compact_legend else 12.0)
     ctx.restore()
 
-    # Right side: Pedal badges + V2 / V1 voice polyphony pills
+    # Right side: Active articulation/hold badges (when active) + V2 / V1 voice polyphony pills
     pedals = snapshot.pedals or PedalState()
-    pill_h = min(24.0, max(19.0, header_h - 8.0))
-    pill_y = cy - pill_h / 2.0
     right_x = width - 14.0
     min_left_x = x + 6.0
 
-    pedal_badges = [
-        (
-            f"SUSTAIN {'ON' if pedals.sustain else 'OFF'}",
-            pedals.sustain,
-            SUSTAIN_TEAL,
-            (0.05, 0.25, 0.24),
-        ),
-        (
-            f"SOFT {'ON' if pedals.soft else 'OFF'}",
-            pedals.soft,
-            SOFT_VIOLET,
-            (0.14, 0.16, 0.32),
-        ),
-    ]
+    pedal_badges = []
+    if pedals.sustain:
+        pedal_badges.append(("HOLD ON", True, SUSTAIN_TEAL, (0.05, 0.25, 0.24)))
+    if pedals.soft:
+        pedal_badges.append(("SOFT ON", True, SOFT_VIOLET, (0.14, 0.16, 0.32)))
 
     badge_font = max(8.2, min(10.2, font_sz - 0.5))
     ctx.save()
@@ -573,6 +713,24 @@ def render_piano(
     black_h = keys_h * 0.60
 
     active_by_midi = _collect_active_notes(snapshot)
+    inst_spec = get_brass_instrument_spec(getattr(snapshot, "instrument", DEFAULT_BRASS_INSTRUMENT_ID))
+    range_lo = int(inst_spec.midi_min)
+    range_hi = int(inst_spec.midi_max)
+
+    # Highlight playable brass instrument range along the felt rail
+    def _midi_center_x(m: int) -> float:
+        if not is_black_key(m):
+            return kb_x + (white_index[m] + 0.5) * white_w
+        left_w = white_index[m - 1]
+        seam = kb_x + (left_w + 1) * white_w
+        return seam + BLACK_KEY_OFFSETS.get(m % 12, 0.0) * white_w
+
+    span_left = max(kb_x, _midi_center_x(range_lo) - white_w * 0.45)
+    span_right = min(kb_x + kb_w, _midi_center_x(range_hi) + white_w * 0.45)
+    if span_right > span_left:
+        ctx.set_source_rgba(BRASS_GOLD[0], BRASS_GOLD[1], BRASS_GOLD[2], 0.85)
+        ctx.rectangle(span_left, kb_y + felt_h - 2.5, span_right - span_left, 2.5)
+        ctx.fill()
 
     # 1. Draw all 52 white keys
     white_radius = min(3.5, white_w * 0.15)
@@ -581,6 +739,7 @@ def render_piano(
         note = active_by_midi.get(midi)
         is_struck = note is not None and not note.sustained_by_pedal
         is_sustained = note is not None and note.sustained_by_pedal
+        in_range = range_lo <= midi <= range_hi
 
         _rounded_bottom_rect(ctx, kx + 0.35, keys_y, white_w - 0.7, keys_h, white_radius)
 
@@ -601,11 +760,16 @@ def render_piano(
                 grad.add_color_stop_rgb(0.0, 0.87, 0.98, 0.96)
                 grad.add_color_stop_rgb(0.92, 0.80, 0.96, 0.93)
                 grad.add_color_stop_rgb(1.0, 0.70, 0.90, 0.87)
+            elif in_range:
+                grad.add_color_stop_rgb(0.0, 0.95, 0.93, 0.88)
+                grad.add_color_stop_rgb(0.08, 0.99, 0.98, 0.94)
+                grad.add_color_stop_rgb(0.92, 0.92, 0.90, 0.84)
+                grad.add_color_stop_rgb(1.0, 0.82, 0.79, 0.72)
             else:
-                grad.add_color_stop_rgb(0.0, 0.93, 0.92, 0.89)
-                grad.add_color_stop_rgb(0.08, 0.98, 0.975, 0.95)
-                grad.add_color_stop_rgb(0.92, 0.91, 0.90, 0.86)
-                grad.add_color_stop_rgb(1.0, 0.80, 0.78, 0.74)
+                grad.add_color_stop_rgb(0.0, 0.42, 0.44, 0.48)
+                grad.add_color_stop_rgb(0.08, 0.48, 0.50, 0.54)
+                grad.add_color_stop_rgb(0.92, 0.40, 0.42, 0.46)
+                grad.add_color_stop_rgb(1.0, 0.34, 0.36, 0.40)
             ctx.set_source(grad)
             ctx.fill_preserve()
             ctx.set_source_rgb(0.12, 0.14, 0.19)
@@ -687,6 +851,7 @@ def render_piano(
         note = active_by_midi.get(midi)
         is_struck = note is not None and not note.sustained_by_pedal
         is_sustained = note is not None and note.sustained_by_pedal
+        in_range = range_lo <= midi <= range_hi
 
         _rounded_bottom_rect(ctx, bx, keys_y, black_w, black_h, black_radius)
 
@@ -707,10 +872,14 @@ def render_piano(
                 grad.add_color_stop_rgb(0.0, 0.08, 0.20, 0.22)
                 grad.add_color_stop_rgb(0.88, 0.10, 0.27, 0.29)
                 grad.add_color_stop_rgb(1.0, 0.06, 0.16, 0.18)
-            else:
+            elif in_range:
                 grad.add_color_stop_rgb(0.0, 0.17, 0.19, 0.24)
                 grad.add_color_stop_rgb(0.85, 0.09, 0.10, 0.13)
                 grad.add_color_stop_rgb(1.0, 0.04, 0.05, 0.07)
+            else:
+                grad.add_color_stop_rgb(0.0, 0.22, 0.24, 0.28)
+                grad.add_color_stop_rgb(0.85, 0.16, 0.18, 0.21)
+                grad.add_color_stop_rgb(1.0, 0.12, 0.13, 0.16)
             ctx.set_source(grad)
             ctx.fill_preserve()
             ctx.set_source_rgb(0.03, 0.04, 0.06)
