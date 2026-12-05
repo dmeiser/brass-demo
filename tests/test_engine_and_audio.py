@@ -24,12 +24,11 @@ from piano_demo.decision_client import (
 from piano_demo.decision_tree import (
     _ACTIVE_16TH_MASK_CRITERIA,
     _ACTIVE_16TH_MASKS,
-    _BASS_PITCH_CRITERIA,
     _BEAT_16TH_MASK_CRITERIA,
     _BEAT_16TH_MASKS,
     _DURATION_BEATS,
     _DURATION_CRITERIA,
-    _TREBLE_PITCH_CRITERIA,
+    _build_pitch_criteria_for_range,
     PianoDecisionEngine,
 )
 from piano_demo.models import (
@@ -418,12 +417,8 @@ class TestDecisionEngine(unittest.TestCase):
         self.assertEqual(
             _DURATION_BEATS,
             {
-                "thirty_second": 0.125,
-                "sixteenth_triplet": 1.0 / 6.0,
                 "sixteenth": 0.25,
-                "eighth_triplet": 1.0 / 3.0,
                 "eighth": 0.5,
-                "quarter_triplet": 2.0 / 3.0,
                 "dotted_eighth": 0.75,
                 "quarter": 1.0,
                 "dotted_quarter": 1.5,
@@ -460,15 +455,15 @@ class TestDecisionEngine(unittest.TestCase):
         self.assertNotIn("....", _ACTIVE_16TH_MASKS)
         self.assertEqual(set(_ACTIVE_16TH_MASK_CRITERIA.keys()), set(expected_masks[1:]))
 
-        # Full 37-note chromatic 3-octave bass (G1..G4) & treble (G3..G6) menus covering all 12 pitch classes
-        self.assertEqual(len(_BASS_PITCH_CRITERIA), 37)
-        self.assertEqual(len(_TREBLE_PITCH_CRITERIA), 37)
-        bass_midis = [note_name_to_midi(p) for p in _BASS_PITCH_CRITERIA]
-        treble_midis = [note_name_to_midi(p) for p in _TREBLE_PITCH_CRITERIA]
-        self.assertEqual(bass_midis, list(range(31, 68)))
-        self.assertEqual(treble_midis, list(range(55, 92)))
-        self.assertEqual({m % 12 for m in bass_midis}, set(range(12)))
-        self.assertEqual({m % 12 for m in treble_midis}, set(range(12)))
+        # Dynamic instrument pitch criteria cover full chromatic range for each brass instrument
+        tuba_criteria = _build_pitch_criteria_for_range(28, 60, "Bb major")
+        trumpet_criteria = _build_pitch_criteria_for_range(52, 84, "Bb major")
+        tuba_midis = [note_name_to_midi(p) for p in tuba_criteria]
+        trumpet_midis = [note_name_to_midi(p) for p in trumpet_criteria]
+        self.assertEqual(tuba_midis, list(range(28, 61)))
+        self.assertEqual(trumpet_midis, list(range(52, 85)))
+        self.assertEqual({m % 12 for m in tuba_midis}, set(range(12)))
+        self.assertEqual({m % 12 for m in trumpet_midis}, set(range(12)))
 
     def test_setup_passes_each_prior_answer_to_next_question(self) -> None:
         setup_calls: list[tuple[list[str], dict, list[str]]] = []
@@ -517,6 +512,7 @@ class TestDecisionEngine(unittest.TestCase):
             raise AssertionError(f"Unexpected question batch: {[x.key for x in questions]}")
 
         cfg = self._fast_config()
+        cfg.instrument = "trumpet"
         cfg.speculative_prefetch = False
         engine = PianoDecisionEngine(
             client=FakeDecisionClient(resolver),
@@ -688,6 +684,7 @@ class TestDecisionEngine(unittest.TestCase):
             raise AssertionError(f"Unexpected batch: {keys}")
 
         cfg = self._fast_config()
+        cfg.instrument = "trumpet"
         cfg.speculative_prefetch = False
         engine = PianoDecisionEngine(
             client=FakeDecisionClient(resolver),
@@ -838,7 +835,7 @@ class TestDecisionEngine(unittest.TestCase):
             if keys == {"v1_t0_pitch"}:
                 return {"v1_t0_pitch": _choice("v1_t0_pitch", "C4")}
             if "v1_articulation" in keys:
-                return self._answer_call_c(questions, durations="whole")
+                return self._answer_call_c(questions, durations="half")
             if "superposition_choice" in keys:
                 return self._superposition_answers(winner=1, is_song_done=0.1)
             if keys == {"is_song_done"}:
@@ -927,6 +924,7 @@ class TestDecisionEngine(unittest.TestCase):
             raise AssertionError(f"Unexpected batch: {keys}")
 
         cfg = self._fast_config()
+        cfg.instrument = "trumpet"
         cfg.speculative_prefetch = False
         engine = PianoDecisionEngine(
             client=FakeDecisionClient(resolver),
@@ -1123,6 +1121,7 @@ class TestDecisionEngine(unittest.TestCase):
             raise AssertionError(f"Unexpected batch at M{measure}: {keys}")
 
         cfg = self._fast_config()
+        cfg.instrument = "euphonium"
         cfg.max_tension_beats = 1
         cfg.superposition_max_retries = 2
         cfg.speculative_prefetch = False
@@ -1142,12 +1141,12 @@ class TestDecisionEngine(unittest.TestCase):
 
         self.assertEqual(len(m2_grid_states), 2)
         self.assertEqual(m2_grid_states[0]["unresolved_tension_beats"], 1)
-        self.assertIn("V:1: E8", m2_grid_states[0]["tension_origin"])
+        self.assertIn("V:1: !mf!E8", m2_grid_states[0]["tension_origin"])
         self.assertIn("tension_cap_reached", m2_grid_states[1]["rejected_attempts"][0]["reason"])
 
         self.assertEqual(final_snap.unresolved_tension_beats, 0)
         self.assertEqual(final_snap.sound_good_verdict, "yes")
-        self.assertIn("V:1: E8", sp_cands_seen[0]["candidate_2"]["abc"])
+        self.assertIn("V:1: !mf!E8", sp_cands_seen[0]["candidate_2"]["abc"])
         self.assertTrue(
             any(d.stage == "Super-Positioning" and d.choice == "discarded_retry" for d in decisions)
         )
@@ -1272,6 +1271,7 @@ class TestDecisionEngine(unittest.TestCase):
             raise AssertionError(f"Unexpected batch: {keys}")
 
         cfg = self._fast_config()
+        cfg.instrument = "euphonium"
         cfg.speculative_prefetch = True
         engine = PianoDecisionEngine(client=FakeDecisionClient(resolver), config=cfg)
         engine._sleep_until = lambda _end: None  # type: ignore[method-assign]
@@ -1345,6 +1345,7 @@ class TestDecisionEngine(unittest.TestCase):
             raise AssertionError(f"Unexpected batch: {keys}")
 
         cfg = self._fast_config()
+        cfg.instrument = "euphonium"
         cfg.speculative_prefetch = True
         engine = PianoDecisionEngine(client=FakeDecisionClient(resolver), config=cfg)
         engine._sleep_until = lambda _end: None  # type: ignore[method-assign]
@@ -1374,9 +1375,9 @@ class TestDecisionEngine(unittest.TestCase):
                 with lock:
                     if not threading.current_thread().name.startswith("piano-decider"):
                         measures_seen.append(measure)
-                return self._answer_v1_rhythm_and_pedals(questions, v1_masks="x...")
+                return self._answer_v1_rhythm_and_pedals(questions, v1_masks={1: "x...", 2: "...."})
             if all(k.startswith("v1_b") and k.endswith("_mask") for k in keys):
-                return self._answer_v1_rhythm_and_pedals(questions, v1_masks="x...")
+                return self._answer_v1_rhythm_and_pedals(questions, v1_masks={1: "x...", 2: "...."})
             if "v2_has_onsets" in keys or all(k.startswith("v2_b") and k.endswith("_mask") for k in keys):
                 return self._answer_v2_rhythm(questions, v2_masks="x...")
             if any(k.endswith("_mode") for k in keys):
@@ -1390,9 +1391,12 @@ class TestDecisionEngine(unittest.TestCase):
                 return self._superposition_answers(
                     winner=1, is_song_done=0.55 if measure >= 18 else 0.10
                 )
+            if keys == {"is_song_done"}:
+                return {"is_song_done": _noul("is_song_done", 0.55 if measure >= 18 else 0.10)}
             raise AssertionError(f"Unexpected batch: {keys}")
 
         cfg = self._fast_config()
+        cfg.instrument = "trumpet"
         cfg.speculative_prefetch = False
         engine = PianoDecisionEngine(client=FakeDecisionClient(resolver), config=cfg)
         engine._sleep_until = lambda _end: None  # type: ignore[method-assign]
@@ -1422,9 +1426,9 @@ class TestDecisionEngine(unittest.TestCase):
                     time.sleep(0.04)
                 else:
                     time.sleep(0.28)
-                return self._answer_v1_rhythm_and_pedals(questions, v1_masks="x...")
+                return self._answer_v1_rhythm_and_pedals(questions, v1_masks={1: "x...", 2: "...."})
             if all(k.startswith("v1_b") and k.endswith("_mask") for k in keys):
-                return self._answer_v1_rhythm_and_pedals(questions, v1_masks="x...")
+                return self._answer_v1_rhythm_and_pedals(questions, v1_masks={1: "x...", 2: "...."})
             if "v2_has_onsets" in keys or all(k.startswith("v2_b") and k.endswith("_mask") for k in keys):
                 return self._answer_v2_rhythm(questions, v2_masks="....")
             if any(k.endswith("_mode") for k in keys):
@@ -1516,7 +1520,7 @@ class TestDecisionEngine(unittest.TestCase):
         # Monophonic: ticks 0..7 each emit 1 Playing frame
         self.assertEqual([s.playhead_tick for s in playing_snaps], [0, 1, 2, 3, 4, 5, 6, 7])
         self.assertTrue(all(len(s.scroll_notes) == 2 for s in playing_snaps))
-        self.assertTrue(all('V:1 clef=treble name="V1"' in s.abc_score for s in playing_snaps))
+        self.assertTrue(all('V:1 clef=bass name="V1"' in s.abc_score for s in playing_snaps))
         self.assertEqual(
             [(sn.start_tick, sn.duration_ticks, sn.voice, sn.note_name) for sn in final_snap.scroll_notes],
             [
@@ -1552,7 +1556,7 @@ class TestDecisionEngine(unittest.TestCase):
             if keys == {"v1_t0_pitch"}:
                 return {"v1_t0_pitch": _choice("v1_t0_pitch", "C4")}
             if "v1_articulation" in keys:
-                return self._answer_call_c(questions, durations="whole")
+                return self._answer_call_c(questions, durations="half")
             if "superposition_choice" in keys:
                 return self._superposition_answers(winner=1, is_song_done=0.0)
             raise AssertionError(f"Unexpected batch: {keys}")
@@ -1623,12 +1627,13 @@ class TestDecisionEngine(unittest.TestCase):
             if keys == {"v1_t0_pitch"}:
                 return {"v1_t0_pitch": _choice("v1_t0_pitch", "E4")}
             if "v1_articulation" in keys:
-                return self._answer_call_c(questions, durations="whole")
+                return self._answer_call_c(questions, durations="half")
             if "superposition_choice" in keys:
                 return self._superposition_answers(winner=1, is_song_done=0.95)
             raise AssertionError(f"Unexpected batch: {keys}")
 
         cfg = self._fast_config()
+        cfg.instrument = "trumpet"
         cfg.speculative_prefetch = False
         engine = PianoDecisionEngine(
             client=FakeDecisionClient(resolver),
@@ -1900,11 +1905,13 @@ class TestDecisionEngine(unittest.TestCase):
                 pitch = "C5" if measure == 1 else ("D5" if measure == 2 else "G4")
                 return {"v1_t0_pitch": _choice("v1_t0_pitch", pitch)}
             if "v1_articulation" in keys:
-                return self._answer_call_c(questions, durations="whole")
+                return self._answer_call_c(questions, durations="half")
             if "superposition_choice" in keys:
                 return self._superposition_answers(
                     winner=1, is_song_done=0.95 if measure >= 10 else 0.10
                 )
+            if keys == {"is_song_done"}:
+                return {"is_song_done": _noul("is_song_done", 0.95 if measure >= 10 else 0.10)}
             raise AssertionError(f"Unexpected batch at M{measure}: {keys}")
 
         cfg = AppConfig(
@@ -1932,17 +1939,17 @@ class TestDecisionEngine(unittest.TestCase):
 
         # M2 prefetch AND M2 real state both have M1's opening_motif_abc
         self.assertIn("opening_motif_abc", spec_m2_state)
-        self.assertIn("c16", spec_m2_state["opening_motif_abc"])
+        self.assertIn("!mf!d8 z8", spec_m2_state["opening_motif_abc"])
         self.assertEqual(spec_m2_state["measure_in_phrase"], 2)
         self.assertEqual(spec_m2_state["total_measures_composed"], 1)
 
         self.assertEqual(measure_states[2]["measure_in_phrase"], 2)
         self.assertEqual(measure_states[2]["total_measures_composed"], 1)
-        self.assertIn("c16", measure_states[2]["opening_motif_abc"])
+        self.assertIn("!mf!d8 z8", measure_states[2]["opening_motif_abc"])
 
         # After 2 measures (32 ticks in 4/4), opening_motif_abc pins M1+M2 verbatim across M3..M10
         pinned_motif = measure_states[3]["opening_motif_abc"]
-        self.assertIn("c16 | d16", pinned_motif)
+        self.assertIn("!mf!d8 z8 | e8 z8", pinned_motif)
         for m in range(3, 11):
             self.assertEqual(measure_states[m]["opening_motif_abc"], pinned_motif)
             self.assertEqual(measure_states[m]["measure_in_phrase"], ((m - 1) % 4) + 1)
@@ -2059,8 +2066,8 @@ class TestDecisionEngine(unittest.TestCase):
 
     def test_37_chromatic_bass_and_treble_pitches_and_setup_clef_labels(self) -> None:
         expected_specs = [
-            ("tuba", 38, "E1", "F4", "Bass clef (E1-F4)"),
-            ("euphonium", 31, "E2", "Bb4", "Bass clef (E2-Bb4)"),
+            ("tuba", 33, "E1", "C4", "Bass clef (E1-C4)"),
+            ("euphonium", 31, "E2", "A#4", "Bass clef (E2-Bb4)"),
             ("trumpet", 33, "E3", "C6", "Treble clef (E3-C6)"),
         ]
 
@@ -2133,7 +2140,7 @@ class TestDecisionEngine(unittest.TestCase):
             normalize_instrument_id("kazoo")
 
         tuba = get_instrument_spec("tuba")
-        self.assertEqual((tuba.midi_min, tuba.midi_max), (28, 65))
+        self.assertEqual((tuba.midi_min, tuba.midi_max), (28, 60))
         baritone = BRASS_INSTRUMENTS["euphonium"]
         self.assertEqual((baritone.midi_min, baritone.midi_max), (40, 70))
         trumpet = BRASS_INSTRUMENTS["trumpet"]
@@ -2181,6 +2188,156 @@ class TestDecisionEngine(unittest.TestCase):
                     instrument=inst_id,
                 )
                 self.assertGreater(len(pcm), 0)
+
+
+class TestBrassDomainFixes(unittest.TestCase):
+    """Focused tests for brass-domain & monophonic overlap fixes (#1-#15)."""
+
+    def test_no_overlapping_scroll_notes_and_clamped_durations(self) -> None:
+        def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
+            setup_ans = TestDecisionEngine._answer_setup_if_applicable(
+                questions, {"time_signature": "4/4", "tempo_bpm": "96"}
+            )
+            if setup_ans is not None:
+                return setup_ans
+            keys = {q.key for q in questions}
+            if "v1_has_onsets" in keys:
+                return TestDecisionEngine._answer_v1_rhythm_and_pedals(
+                    questions, v1_masks={1: "x...", 2: "x...", 3: "x...", 4: "x..."}
+                )
+            if all(k.startswith("v1_b") and k.endswith("_mask") for k in keys):
+                return TestDecisionEngine._answer_v1_rhythm_and_pedals(
+                    questions, v1_masks="x..."
+                )
+            if len(questions) == 1 and questions[0].key.endswith("_pitch"):
+                return {questions[0].key: _choice(questions[0].key, "C3")}
+            if "v1_articulation" in keys:
+                # Try to pick 'whole' (4.0b) on beat 4 even though M2 beat 1 strikes 1.0b later
+                return TestDecisionEngine._answer_call_c(questions, durations="whole")
+            if "superposition_choice" in keys:
+                measure = int(state["measure"])
+                return TestDecisionEngine._superposition_answers(
+                    winner=1, is_song_done=0.95 if measure >= 2 else 0.1
+                )
+            if keys == {"is_song_done"}:
+                measure = int(state["measure"])
+                return {"is_song_done": _noul("is_song_done", 0.95 if measure >= 2 else 0.1)}
+            raise AssertionError(f"Unexpected batch: {keys}")
+
+        cfg = TestDecisionEngine._fast_config(None)
+        cfg.speculative_prefetch = False
+        engine = PianoDecisionEngine(client=FakeDecisionClient(resolver), config=cfg)
+        engine._sleep_until = lambda _end: None  # type: ignore[method-assign]
+        snap = engine.run_sync()
+        self.assertEqual(snap.status, "done")
+        notes = snap.scroll_notes
+        self.assertGreaterEqual(len(notes), 8)
+        for i in range(len(notes) - 1):
+            self.assertLessEqual(
+                notes[i].start_tick + notes[i].duration_ticks,
+                notes[i + 1].start_tick,
+                f"Overlapping ScrollNotes at index {i}: {notes[i]} vs {notes[i+1]}",
+            )
+
+    def test_6_8_compound_meter_and_projected_state_instrument_fields(self) -> None:
+        beat_nums_seen: list[list[int]] = []
+        projected_states_seen: list[dict] = []
+
+        def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
+            setup_ans = TestDecisionEngine._answer_setup_if_applicable(
+                questions, {"time_signature": "6/8", "tempo_bpm": "96"}
+            )
+            if setup_ans is not None:
+                return setup_ans
+            keys = {q.key for q in questions}
+            if "v1_has_onsets" in keys:
+                if threading.current_thread().name.startswith("piano-decider"):
+                    projected_states_seen.append(dict(state))
+                return TestDecisionEngine._answer_v1_rhythm_and_pedals(
+                    questions, v1_masks={1: "x.....", 2: "x....."}
+                )
+            if all(k.startswith("v1_b") and k.endswith("_mask") for k in keys):
+                beat_nums_seen.append([int(k.split("_b")[1].split("_")[0]) for k in sorted(keys)])
+                return {q.key: _choice(q.key, "x.....") for q in questions}
+            if len(questions) == 1 and questions[0].key.endswith("_pitch"):
+                return {questions[0].key: _choice(questions[0].key, "C5")}
+            if "v1_articulation" in keys:
+                return TestDecisionEngine._answer_call_c(questions, durations="dotted_quarter")
+            if "superposition_choice" in keys:
+                measure = int(state["measure"])
+                return TestDecisionEngine._superposition_answers(
+                    winner=1, is_song_done=0.95 if measure >= 2 else 0.1
+                )
+            if keys == {"is_song_done"}:
+                measure = int(state["measure"])
+                return {"is_song_done": _noul("is_song_done", 0.95 if measure >= 2 else 0.1)}
+            raise AssertionError(f"Unexpected batch: {keys}")
+
+        cfg = TestDecisionEngine._fast_config(None)
+        cfg.instrument = "trumpet"
+        cfg.speculative_prefetch = True
+        engine = PianoDecisionEngine(client=FakeDecisionClient(resolver), config=cfg)
+        engine._sleep_until = lambda _end: None  # type: ignore[method-assign]
+        snap = engine.run_sync()
+        self.assertEqual(snap.status, "done")
+        # 6/8 has 2 compound beats (1 and 2) x 6 sixteenths = 12 ticks per bar
+        self.assertEqual(beat_nums_seen[0], [1, 2])
+        self.assertEqual(len(snap.scroll_notes), 4)
+        self.assertEqual(
+            [(sn.start_tick, sn.duration_ticks) for sn in snap.scroll_notes],
+            [(0, 6), (6, 6), (12, 6), (18, 6)],
+        )
+        # Speculative prefetch projected_state includes all instrument fields (#13)
+        self.assertTrue(projected_states_seen)
+        self.assertEqual(projected_states_seen[0]["instrument"], "trumpet")
+        self.assertIn("instrument_midi_min", projected_states_seen[0])
+        self.assertIn("air_remaining", projected_states_seen[0])
+
+    def test_clef_restrictions_and_flat_key_spelling(self) -> None:
+        from piano_demo.models import midi_to_note_name
+
+        self.assertEqual(midi_to_note_name(58, key_signature="Bb major"), "Bb3")
+        self.assertEqual(midi_to_note_name(63, key_signature="Eb major"), "Eb4")
+        self.assertEqual(midi_to_note_name(68, key_signature="Ab major"), "Ab4")
+
+        for inst_id, expected_clefs in (
+            ("trumpet", {"Treble"}),
+            ("tuba", {"Bass"}),
+            ("euphonium", {"Bass", "Tenor"}),
+        ):
+            seen_clefs: set[str] = set()
+
+            def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
+                for q in questions:
+                    if q.key == "v1_clef":
+                        seen_clefs.update(q.criteria.keys())
+                setup_ans = TestDecisionEngine._answer_setup_if_applicable(
+                    questions, {"key_signature": "Bb major"}
+                )
+                if setup_ans is not None:
+                    return setup_ans
+                keys = {q.key for q in questions}
+                if "v1_has_onsets" in keys:
+                    return TestDecisionEngine._answer_v1_rhythm_and_pedals(questions, v1_masks="x...")
+                if all(k.startswith("v1_b") and k.endswith("_mask") for k in keys):
+                    return TestDecisionEngine._answer_v1_rhythm_and_pedals(questions, v1_masks="x...")
+                if len(questions) == 1 and questions[0].key.endswith("_pitch"):
+                    first_p = next(iter(questions[0].criteria.keys()))
+                    return {questions[0].key: _choice(questions[0].key, first_p)}
+                if "v1_articulation" in keys:
+                    return TestDecisionEngine._answer_call_c(questions, durations="quarter")
+                if "superposition_choice" in keys:
+                    return TestDecisionEngine._superposition_answers(winner=1, is_song_done=0.95)
+                raise AssertionError(f"Unexpected batch: {keys}")
+
+            cfg = TestDecisionEngine._fast_config(None)
+            cfg.instrument = inst_id
+            cfg.speculative_prefetch = False
+            engine = PianoDecisionEngine(client=FakeDecisionClient(resolver), config=cfg)
+            engine._sleep_until = lambda _end: None  # type: ignore[method-assign]
+            snap = engine.run_sync()
+            self.assertEqual(snap.status, "done")
+            self.assertEqual(seen_clefs, expected_clefs)
 
 
 if __name__ == "__main__":

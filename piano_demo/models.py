@@ -36,6 +36,9 @@ class InstrumentSpec:
     abc_max: str
     default_clef: str
     transposition: str
+    tessitura_min: int = 0
+    tessitura_max: int = 0
+    transpose_semitones: int = 0
     musicality_guidance: str = ""
 
 
@@ -44,17 +47,20 @@ BRASS_INSTRUMENTS: dict[str, InstrumentSpec] = {
         id=BrassInstrumentId.TUBA.value,
         display_name="Tuba",
         midi_min=28,
-        midi_max=65,
+        midi_max=60,
         note_min="E1",
-        note_max="F4",
+        note_max="C4",
         abc_min="E,,,",
-        abc_max="F",
+        abc_max="C",
         default_clef="Bass",
         transposition="Concert pitch (C)",
+        tessitura_min=34,
+        tessitura_max=55,
+        transpose_semitones=0,
         musicality_guidance=(
-            "Foundational bass role with bold half notes and sustained anchors, yet capable of "
-            "sixteenth-note, 32nd-note, and triplet runs—when Tuba plays fast, agile passages it "
-            "creates a special pop of excitement and rhythmic contrast."
+            "Foundational BBb contrabass role with bold half notes, pedal anchors, and warm "
+            "walking or stepwise lines; breathe every 2-4 bars and keep fast passages in the "
+            "comfortable mid-register."
         ),
     ),
     BrassInstrumentId.EUPHONIUM.value: InstrumentSpec(
@@ -68,10 +74,13 @@ BRASS_INSTRUMENTS: dict[str, InstrumentSpec] = {
         abc_max="_B",
         default_clef="Bass",
         transposition="Concert pitch (C)",
+        tessitura_min=46,
+        tessitura_max=65,
+        transpose_semitones=0,
         musicality_guidance=(
-            "Featured solo lyrical tenor/euphonium voice with warm, rich conical-bore tone, "
-            "balancing expressive sustained half and quarter notes with agile sixteenth-note, "
-            "32nd-note, and triplet figures—play continuous melodic phrases with only brief breathing pauses."
+            "Featured solo lyrical tenor/baritone voice with warm conical-bore tone, balancing "
+            "expressive sustained tones with agile eighth and sixteenth-note phrases; take "
+            "natural breathing pauses every 3-5 bars."
         ),
     ),
     BrassInstrumentId.TRUMPET.value: InstrumentSpec(
@@ -84,10 +93,14 @@ BRASS_INSTRUMENTS: dict[str, InstrumentSpec] = {
         abc_min="E,",
         abc_max="c'",
         default_clef="Treble",
-        transposition="Concert pitch (sounding E3-C6 / written F#3-D6 in Bb)",
+        transposition="Bb transposing (+M2 written; ABC written pitch)",
+        tessitura_min=58,
+        tessitura_max=79,
+        transpose_semitones=-2,
         musicality_guidance=(
-            "Highly agile, active, and florid lead brass voice—favor lively phrasing, brisk "
-            "sixteenth-note and 32nd-note flourishes, triplets, syncopation, and bright rhythmic momentum."
+            "Agile, bright lead brass voice—favor fanfare motifs, lyrical melodies, syncopation, "
+            "and crisp articulations; take natural breaths every 4-6 bars and rest after high "
+            "register climaxes above G5."
         ),
     ),
 }
@@ -144,6 +157,39 @@ _NOTE_NAMES_SHARP = (
     "A#",
     "B",
 )
+_NOTE_NAMES_FLAT = (
+    "C",
+    "Db",
+    "D",
+    "Eb",
+    "E",
+    "F",
+    "Gb",
+    "G",
+    "Ab",
+    "A",
+    "Bb",
+    "B",
+)
+_SHARP_ORDER = ("F", "C", "G", "D", "A", "E", "B")
+_FLAT_ORDER = ("B", "E", "A", "D", "G", "C", "F")
+_KEY_FIFTHS: dict[str, int] = {
+    "c major": 0, "c": 0, "a minor": 0, "am": 0,
+    "g major": 1, "g": 1, "e minor": 1, "em": 1,
+    "d major": 2, "d": 2, "b minor": 2, "bm": 2,
+    "a major": 3, "a": 3, "f# minor": 3, "f#m": 3,
+    "e major": 4, "e": 4, "c# minor": 4, "c#m": 4,
+    "b major": 5, "b": 5, "g# minor": 5, "g#m": 5,
+    "f# major": 6, "f#": 6, "d# minor": 6, "d#m": 6,
+    "c# major": 7, "c#": 7, "a# minor": 7, "a#m": 7,
+    "f major": -1, "f": -1, "d minor": -1, "dm": -1,
+    "bb major": -2, "bb": -2, "g minor": -2, "gm": -2,
+    "eb major": -3, "eb": -3, "c minor": -3, "cm": -3,
+    "ab major": -4, "ab": -4, "f minor": -4, "fm": -4,
+    "db major": -5, "db": -5, "bb minor": -5, "bbm": -5,
+    "gb major": -6, "gb": -6, "eb minor": -6, "ebm": -6,
+    "cb major": -7, "cb": -7, "ab minor": -7, "abm": -7,
+}
 _LETTER_TO_PC = {
     "C": 0,
     "D": 2,
@@ -175,9 +221,53 @@ def _validate_midi(midi: int) -> None:
         )
 
 
-def midi_to_note_name(midi: int) -> str:
-    """Convert a MIDI note number (21..108) to scientific pitch name."""
+def spell_midi_for_key(midi: int, key_signature: str | None = None) -> tuple[str, int, int]:
+    """Spell a MIDI note as ``(letter, acc_offset, octave)`` fitting ``key_signature``."""
     _validate_midi(midi)
+    norm_key = re.sub(r"\s+", " ", str(key_signature or "").strip().replace("♯", "#").replace("♭", "b").lower())
+    fifths = _KEY_FIFTHS.get(norm_key, 0)
+    acc_map: dict[str, int] = {}
+    if fifths > 0:
+        for letter in _SHARP_ORDER[:fifths]:
+            acc_map[letter] = 1
+    elif fifths < 0:
+        for letter in _FLAT_ORDER[:-fifths]:
+            acc_map[letter] = -1
+    prefers_flats = fifths < 0
+
+    pc = midi % 12
+    for letter, base_pc in _LETTER_TO_PC.items():
+        key_acc = acc_map.get(letter, 0)
+        if (base_pc + key_acc) % 12 == pc:
+            raw_octave = (midi // 12) - 1
+            if letter == "C" and key_acc == -1:
+                octave = raw_octave + 1
+            elif letter == "B" and key_acc == 1:
+                octave = raw_octave - 1
+            else:
+                octave = raw_octave
+            return letter, key_acc, octave
+
+    octave = (midi // 12) - 1
+    name = _NOTE_NAMES_FLAT[pc] if prefers_flats else _NOTE_NAMES_SHARP[pc]
+    if len(name) == 2 and name[1] == "b":
+        return name[0], -1, octave
+    if len(name) == 2 and name[1] == "#":
+        return name[0], 1, octave
+    return name[0], 0, octave
+
+
+def midi_to_note_name(midi: int, key_signature: str | None = None) -> str:
+    """Convert a MIDI note number (21..108) to scientific pitch name.
+
+    When ``key_signature`` is provided, spells pitches diatonically for that key
+    (e.g. ``Bb3``/``Eb4``/``Ab4`` in flat keys instead of ``A#3``/``D#4``/``G#4``).
+    """
+    _validate_midi(midi)
+    if key_signature:
+        letter, acc_offset, octave = spell_midi_for_key(midi, key_signature)
+        acc_str = "#" * acc_offset if acc_offset > 0 else ("b" * (-acc_offset) if acc_offset < 0 else "")
+        return f"{letter}{acc_str}{octave}"
     octave = (midi // 12) - 1
     pc = midi % 12
     return f"{_NOTE_NAMES_SHARP[pc]}{octave}"
@@ -246,7 +336,6 @@ class ActiveNote:
     remaining_beats: float = 0.25
     velocity: int = 80  # 1..127
     articulation: str = "legato"
-    tied: bool = False
 
 
 @dataclass
@@ -295,6 +384,8 @@ class PianoStateSnapshot:
     unresolved_tension_beats: int = 0
     superposition_retries: int = 0
     sound_good_verdict: str = ""
+    beats_since_last_breath: float = 0.0
+    air_remaining: float = 1.0
 
 
 @dataclass
@@ -330,3 +421,5 @@ class ScheduledEvent:
     unresolved_tension_beats: int = 0
     superposition_retries: int = 0
     sound_good_verdict: str = ""
+    beats_since_last_breath: float = 0.0
+    air_remaining: float = 1.0

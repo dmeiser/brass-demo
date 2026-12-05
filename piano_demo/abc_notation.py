@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from piano_demo.models import get_instrument_spec
+from piano_demo.models import get_instrument_spec, spell_midi_for_key
 
 # Circle-of-fifths sharp/flat order
 _SHARP_ORDER = ("F", "C", "G", "D", "A", "E", "B")
@@ -219,28 +219,60 @@ def _parse_note_name(note_name: str) -> tuple[str, int, int, int]:
     return letter, acc_offset, octave, midi
 
 
+_TRANSPOSITION_MAJOR_KEYS: tuple[str, ...] = (
+    "C major",
+    "Db major",
+    "D major",
+    "Eb major",
+    "E major",
+    "F major",
+    "Gb major",
+    "G major",
+    "Ab major",
+    "A major",
+    "Bb major",
+    "B major",
+)
+_TRANSPOSITION_MINOR_KEYS: tuple[str, ...] = (
+    "C minor",
+    "C# minor",
+    "D minor",
+    "Eb minor",
+    "E minor",
+    "F minor",
+    "F# minor",
+    "G minor",
+    "G# minor",
+    "A minor",
+    "Bb minor",
+    "B minor",
+)
+_ABC_KEY_TO_PC: dict[str, tuple[int, bool]] = {
+    "C": (0, False), "Db": (1, False), "C#": (1, False), "D": (2, False),
+    "Eb": (3, False), "E": (4, False), "F": (5, False), "F#": (6, False),
+    "Gb": (6, False), "G": (7, False), "Ab": (8, False), "A": (9, False),
+    "Bb": (10, False), "B": (11, False), "Cb": (11, False),
+    "Cm": (0, True), "C#m": (1, True), "Dm": (2, True), "D#m": (3, True),
+    "Ebm": (3, True), "Em": (4, True), "Fm": (5, True), "F#m": (6, True),
+    "Gm": (7, True), "G#m": (8, True), "Abm": (8, True), "Am": (9, True),
+    "A#m": (10, True), "Bbm": (10, True), "Bm": (11, True),
+}
+
+
+def transpose_key_signature(key_signature: str, semitones: int) -> str:
+    """Transpose a human-readable key signature by ``semitones`` (e.g. +2 for Bb written)."""
+    if semitones == 0:
+        return key_signature
+    abc_key = key_signature_to_abc(key_signature)
+    pc, is_minor = _ABC_KEY_TO_PC.get(abc_key, (0, False))
+    new_pc = (pc + semitones) % 12
+    table = _TRANSPOSITION_MINOR_KEYS if is_minor else _TRANSPOSITION_MAJOR_KEYS
+    return table[new_pc]
+
+
 def _spell_midi_for_key(midi: int, key_signature: str) -> tuple[str, int, int]:
     """Spell a MIDI note number as ``(letter, acc_offset, octave)`` fitting the key."""
-    acc_map, prefers_flats = _key_accidental_map(key_signature)
-    pc = midi % 12
-    # Prefer diatonic spelling in the active key signature when available.
-    for letter, base_pc in _LETTER_TO_PC.items():
-        key_acc = acc_map.get(letter, 0)
-        if (base_pc + key_acc) % 12 == pc:
-            # Handle octave wrap for Cb (pc=11 -> octave+1) and B# / E# (B# -> pc=0 -> octave-1)
-            raw_octave = (midi // 12) - 1
-            if letter == "C" and key_acc == -1:
-                octave = raw_octave + 1
-            elif letter == "B" and key_acc == 1:
-                octave = raw_octave - 1
-            else:
-                octave = raw_octave
-            return letter, key_acc, octave
-
-    spellings = _FLAT_PC_SPELLINGS if prefers_flats else _SHARP_PC_SPELLINGS
-    letter, acc_offset = spellings[pc]
-    octave = (midi // 12) - 1
-    return letter, acc_offset, octave
+    return spell_midi_for_key(midi, key_signature)
 
 
 def _format_abc_pitch(
@@ -308,35 +340,55 @@ def _format_duration_suffix(units: int, duration_beats: float | None = None) -> 
     return "" if units == 1 else str(units)
 
 
+_ARTICULATION_TO_ABC: dict[str, str] = {
+    "staccato": ".",
+    "tenuto": "!tenuto!",
+    "accent": "!accent!",
+    "marcato": "!marcato!",
+}
+_VALID_DYNAMICS = frozenset({"pp", "p", "mp", "mf", "f", "ff"})
+
+
 def _extract_note_info(
     note: dict[str, Any],
     key_signature: str,
-) -> tuple[str, int, int, int, int, str, float | None]:
-    """Extract ``(letter, acc_offset, octave, midi, units, articulation, duration_beats)`` from a note dict."""
+    transpose_semitones: int = 0,
+) -> tuple[str, int, int, int, int, str, float | None, str, bool]:
+    """Extract ``(letter, acc_offset, octave, midi, units, articulation, duration_beats, dynamic, breath_after)``."""
     raw_name = note.get("note_name")
     raw_midi = note.get("midi")
-    if isinstance(raw_name, str) and raw_name.strip():
-        letter, acc_offset, octave, parsed_midi = _parse_note_name(raw_name)
-        midi = int(raw_midi) if isinstance(raw_midi, int) and not isinstance(raw_midi, bool) else parsed_midi
-    elif isinstance(raw_midi, int) and not isinstance(raw_midi, bool):
+    if isinstance(raw_midi, int) and not isinstance(raw_midi, bool):
         midi = raw_midi
-        letter, acc_offset, octave = _spell_midi_for_key(midi, key_signature)
+        written_midi = midi - transpose_semitones
+        letter, acc_offset, octave = _spell_midi_for_key(written_midi, key_signature)
+    elif isinstance(raw_name, str) and raw_name.strip():
+        letter, acc_offset, octave, parsed_midi = _parse_note_name(raw_name)
+        midi = parsed_midi
+        if transpose_semitones != 0:
+            written_midi = midi - transpose_semitones
+            letter, acc_offset, octave = _spell_midi_for_key(written_midi, key_signature)
     else:
         raise ValueError(f"Note dict must include 'note_name' or 'midi': {note!r}")
 
     raw_dur = note.get("duration_beats", 0.25)
     dur_float = float(raw_dur) if raw_dur is not None else None
     units = duration_beats_to_abc_units(float(raw_dur))
-    articulation = str(note.get("articulation", "") or "")
-    return letter, acc_offset, octave, midi, units, articulation, dur_float
+    articulation = str(note.get("articulation", "") or "").strip().lower()
+    raw_dyn = str(note.get("dynamic", "") or "").strip().lower()
+    dynamic = raw_dyn if raw_dyn in _VALID_DYNAMICS else ""
+    breath_after = bool(note.get("breath_after", False))
+    return letter, acc_offset, octave, midi, units, articulation, dur_float, dynamic, breath_after
 
 
 def _format_event_tokens(
-    resolved_notes: list[tuple[str, int, int, int, int, str, float | None]],
+    resolved_notes: list[tuple[str, int, int, int, int, str, float | None, str, bool]],
     key_acc_map: dict[str, int],
     bar_acc_map: dict[tuple[str, int], int] | None = None,
     rest_units: int = 1,
     tie_flags: list[bool] | None = None,
+    slur_start: bool = False,
+    slur_end: bool = False,
+    emit_dynamic: str = "",
 ) -> str:
     """Format resolved notes (or a rest if empty) into an ABC event token."""
     if not resolved_notes:
@@ -347,13 +399,15 @@ def _format_event_tokens(
     indexed.sort(key=lambda item: (item[1][3], item[1][0], item[1][2]))
 
     if len(indexed) == 1:
-        idx, (letter, acc_offset, octave, _, units, _, dur_beats) = indexed[0]
+        idx, (letter, acc_offset, octave, _, units, artic, dur_beats, _, breath_after) = indexed[0]
         pitch = _format_abc_pitch(letter, acc_offset, octave, key_acc_map, bar_acc_map)
         tie = "-" if tie_flags and tie_flags[idx] else ""
-        return f"{pitch}{_format_duration_suffix(units, dur_beats)}{tie}"
-
-    is_rolled = any("rolled" in item[1][5].lower() for item in indexed)
-    roll_prefix = "~" if is_rolled else ""
+        slur_pre = "(" if slur_start else ""
+        slur_post = ")" if slur_end else ""
+        dyn_pre = f"!{emit_dynamic}!" if emit_dynamic else ""
+        artic_pre = _ARTICULATION_TO_ABC.get(artic, "")
+        breath_post = "!breath!" if breath_after and not tie else ""
+        return f"{slur_pre}{dyn_pre}{artic_pre}{pitch}{_format_duration_suffix(units, dur_beats)}{tie}{slur_post}{breath_post}"
 
     suffixes = {
         _format_duration_suffix(item[1][4], item[1][6]) for item in indexed
@@ -365,17 +419,17 @@ def _format_event_tokens(
         common_suffix = _format_duration_suffix(indexed[0][1][4], indexed[0][1][6])
         pitches = "".join(
             _format_abc_pitch(letter, acc_offset, octave, key_acc_map, bar_acc_map)
-            for _, (letter, acc_offset, octave, _, _, _, _) in indexed
+            for _, (letter, acc_offset, octave, _, _, _, _, _, _) in indexed
         )
         tie = "-" if all_tie else ""
-        return f"{roll_prefix}[{pitches}]{common_suffix}{tie}"
+        return f"[{pitches}]{common_suffix}{tie}"
 
     inner_parts: list[str] = []
-    for idx, (letter, acc_offset, octave, _, units, _, dur_beats) in indexed:
+    for idx, (letter, acc_offset, octave, _, units, _, dur_beats, _, _) in indexed:
         pitch = _format_abc_pitch(letter, acc_offset, octave, key_acc_map, bar_acc_map)
         tie = "-" if tie_flags and tie_flags[idx] else ""
         inner_parts.append(f"{pitch}{_format_duration_suffix(units, dur_beats)}{tie}")
-    return f"{roll_prefix}[{''.join(inner_parts)}]"
+    return f"[{''.join(inner_parts)}]"
 
 
 def format_abc_event(
@@ -455,8 +509,8 @@ def _split_into_measure_chunks(
     return chunks
 
 
-# A scheduled item in a single bar: (letter, acc_offset, octave, midi, units, articulation, tie_out)
-_BarNote = tuple[str, int, int, int, int, str, bool]
+# (letter, acc_offset, octave, midi, units, articulation, tie_out, emit_dynamic, slur_start, slur_end, breath_after)
+_BarNote = tuple[str, int, int, int, int, str, bool, str, bool, bool, bool]
 
 
 def _render_single_bar_voice(
@@ -465,7 +519,6 @@ def _render_single_bar_voice(
     key_acc_map: dict[str, int],
 ) -> str:
     """Render one bar of a monophonic voice into ABC tokens whose durations sum to ``bar_len``."""
-    # Precompute next non-empty slot index after each tick so a new onset cleanly terminates any prior hold.
     next_strike = [bar_len] * bar_len
     last_seen = bar_len
     for t in range(bar_len - 1, -1, -1):
@@ -478,12 +531,14 @@ def _render_single_bar_voice(
         notes_here = slot_notes[t]
         if not notes_here:
             continue
-        letter, acc, octv, midi, units, artic, tie_out = notes_here[0]
+        letter, acc, octv, midi, units, artic, tie_out, emit_dyn, slur_s, slur_e, breath_after = notes_here[0]
         max_advance = next_strike[t] - t
         advance_d = min(units, max_advance)
         if advance_d < units:
             tie_out = False
-        items.append((t, advance_d, (letter, acc, octv, midi, advance_d, artic, tie_out)))
+        items.append(
+            (t, advance_d, (letter, acc, octv, midi, advance_d, artic, tie_out, emit_dyn, slur_s, slur_e, breath_after))
+        )
 
     if not items:
         return _format_event_tokens([], key_acc_map, rest_units=bar_len)
@@ -496,14 +551,17 @@ def _render_single_bar_voice(
             tokens.append(
                 _format_event_tokens([], key_acc_map, rest_units=start_t - cursor)
             )
-        letter, acc, octv, midi, units, artic, tie_out = note_item
-        resolved = [(letter, acc, octv, midi, units, artic, None)]
+        letter, acc, octv, midi, units, artic, tie_out, emit_dyn, slur_s, slur_e, breath_after = note_item
+        resolved = [(letter, acc, octv, midi, units, artic, None, emit_dyn, breath_after)]
         tokens.append(
             _format_event_tokens(
                 resolved,
                 key_acc_map,
                 bar_acc_map=bar_acc_map,
                 tie_flags=[tie_out],
+                slur_start=slur_s,
+                slur_end=slur_e,
+                emit_dynamic=emit_dyn,
             )
         )
         cursor = start_t + advance_d
@@ -520,50 +578,111 @@ def _render_voice_bars(
     fallback_key: str,
     key_signature: str,
     key_acc_map: dict[str, int],
+    transpose_semitones: int = 0,
 ) -> list[str]:
-    """Render all measure chunks for one voice, carrying cross-bar ties cleanly."""
-    bars: list[str] = []
-    # Pending ties carried from the previous contiguous measure: (letter, acc, octave, midi, remaining_units, artic)
-    carried: list[tuple[str, int, int, int, int, str]] = []
+    """Render all measure chunks for one voice with global monophonic clamping."""
+    if not chunks:
+        return []
 
+    # Flatten chunks to global tick coordinates so monophonic durations are clamped
+    # across barlines before splitting into bars (prevents ghost carried notes & dropped beat-1 notes).
+    flat_refs: list[tuple[int, int, dict[str, Any]]] = []
     for chunk_idx, chunk in enumerate(chunks):
-        bar_len = len(chunk)
-        has_next_bar = chunk_idx + 1 < len(chunks)
-        slot_notes: list[list[_BarNote]] = [[] for _ in range(bar_len)]
-        next_carried: list[tuple[str, int, int, int, int, str]] = []
-
-        # Place carried ties at tick 0 of this bar
-        for letter, acc, octv, midi, rem_units, artic in carried:
-            in_bar = min(rem_units, bar_len)
-            overflow = rem_units - in_bar
-            tie_out = overflow > 0 and has_next_bar
-            slot_notes[0].append((letter, acc, octv, midi, in_bar, artic, tie_out))
-            if tie_out:
-                next_carried.append((letter, acc, octv, midi, overflow, artic))
-
-        # Place newly struck notes in this bar
         for t, tick in enumerate(chunk):
-            raw_notes = (
-                tick[voice_key]
-                if voice_key in tick and tick[voice_key] is not None
-                else tick.get(fallback_key)
-            ) or []
-            remaining_in_bar = bar_len - t
-            for note in raw_notes:
-                letter, acc, octv, midi, units, artic, _ = _extract_note_info(
-                    note, key_signature
-                )
-                in_bar = min(units, remaining_in_bar)
-                overflow = units - in_bar
-                tie_out = overflow > 0 and has_next_bar
-                slot_notes[t].append((letter, acc, octv, midi, in_bar, artic, tie_out))
-                if tie_out:
-                    next_carried.append((letter, acc, octv, midi, overflow, artic))
+            flat_refs.append((chunk_idx, t, tick))
 
-        bars.append(_render_single_bar_voice(slot_notes, bar_len, key_acc_map))
-        carried = next_carried
+    total_ticks = len(flat_refs)
+    extracted: list[tuple[int, str, int, int, int, int, str, str, bool]] = []
+    for g_idx, (_, _, tick) in enumerate(flat_refs):
+        raw_notes = (
+            tick[voice_key]
+            if voice_key in tick and tick[voice_key] is not None
+            else tick.get(fallback_key)
+        ) or []
+        if not raw_notes:
+            continue
+        letter, acc, octv, midi, units, artic, _, dyn, breath_after = _extract_note_info(
+            raw_notes[0], key_signature, transpose_semitones=transpose_semitones
+        )
+        extracted.append((g_idx, letter, acc, octv, midi, units, artic, dyn, breath_after))
 
-    return bars
+    # Clamp each note's duration to <= next global onset - g_idx
+    clamped_events: list[list[Any]] = []
+    for idx, item in enumerate(extracted):
+        g_idx, letter, acc, octv, midi, units, artic, dyn, breath_after = item
+        next_g = extracted[idx + 1][0] if idx + 1 < len(extracted) else total_ticks
+        clamped_units = max(1, min(units, next_g - g_idx))
+        clamped_events.append([g_idx, letter, acc, octv, midi, clamped_units, artic, dyn, breath_after, False, False, ""])
+
+    # Compute slur spans (2+ consecutive legato notes without rest or breath) & dynamic changes
+    last_dyn = ""
+    run_start: int | None = None
+    for idx, ev in enumerate(clamped_events):
+        dyn = ev[7]
+        if dyn and dyn != last_dyn:
+            ev[11] = dyn
+            last_dyn = dyn
+
+        is_legato = ev[6] == "legato"
+        if is_legato:
+            if run_start is None:
+                run_start = idx
+            continues = (
+                idx + 1 < len(clamped_events)
+                and clamped_events[idx + 1][6] == "legato"
+                and not ev[8]  # no breath_after breaking the slur
+                and (ev[0] + ev[5] == clamped_events[idx + 1][0])
+            )
+            if not continues:
+                if idx > run_start:
+                    clamped_events[run_start][9] = True   # slur_start
+                    clamped_events[idx][10] = True        # slur_end
+                run_start = None
+        else:
+            run_start = None
+
+    # Map global tick index -> (chunk_idx, t)
+    chunk_slots: list[list[list[_BarNote]]] = [
+        [[] for _ in range(len(chunk))] for chunk in chunks
+    ]
+    chunk_offsets: list[int] = []
+    running = 0
+    for chunk in chunks:
+        chunk_offsets.append(running)
+        running += len(chunk)
+
+    def _global_to_chunk_t(g_idx: int) -> tuple[int, int]:
+        for c_idx in range(len(chunks) - 1, -1, -1):
+            if g_idx >= chunk_offsets[c_idx]:
+                return c_idx, g_idx - chunk_offsets[c_idx]
+        return 0, 0
+
+    for ev in clamped_events:
+        g_idx, letter, acc, octv, midi, rem_units, artic, _, breath_after, slur_s, slur_e, emit_dyn = ev
+        c_idx, t = _global_to_chunk_t(g_idx)
+        first_piece = True
+        while rem_units > 0 and c_idx < len(chunks):
+            bar_len = len(chunks[c_idx])
+            avail = bar_len - t
+            in_bar = min(rem_units, avail)
+            rem_units -= in_bar
+            has_next_bar = c_idx + 1 < len(chunks)
+            tie_out = rem_units > 0 and has_next_bar
+            piece_slur_s = slur_s if first_piece else False
+            piece_slur_e = slur_e if not tie_out else False
+            piece_dyn = emit_dyn if first_piece else ""
+            piece_breath = breath_after if not tie_out else False
+            chunk_slots[c_idx][t].append(
+                (letter, acc, octv, midi, in_bar, artic, tie_out, piece_dyn, piece_slur_s, piece_slur_e, piece_breath)
+            )
+            first_piece = False
+            c_idx += 1
+            t = 0
+
+    return [
+        _render_single_bar_voice(chunk_slots[c_idx], len(chunks[c_idx]), key_acc_map)
+        for c_idx in range(len(chunks))
+    ]
 
 
 def _render_section_lines(
@@ -572,12 +691,20 @@ def _render_section_lines(
     key_acc_map: dict[str, int],
     units_per_measure: int,
     bars_per_system: int = 4,
+    transpose_semitones: int = 0,
 ) -> list[str]:
     """Render a contiguous tick slice into ``[V:1]`` monophonic lines."""
     if not ticks:
         return []
     chunks = _split_into_measure_chunks(ticks, units_per_measure)
-    v1_bars = _render_voice_bars(chunks, "v1_notes", "v1_notes", key_signature, key_acc_map)
+    v1_bars = _render_voice_bars(
+        chunks,
+        "v1_notes",
+        "v1_notes",
+        key_signature,
+        key_acc_map,
+        transpose_semitones=transpose_semitones,
+    )
 
     lines: list[str] = []
     for start in range(0, len(chunks), bars_per_system):
@@ -599,6 +726,12 @@ def _build_header_lines(header: dict[str, Any]) -> list[str]:
     spec = get_instrument_spec(str(header["instrument"])) if header.get("instrument") else None
     default_clef = spec.default_clef.lower() if spec is not None else "bass"
     v1_clef = _normalize_clef(header.get("v1_clef"), default_clef)
+    transpose_semitones = spec.transpose_semitones if spec is not None else 0
+    written_key_sig = (
+        transpose_key_signature(key_sig, -transpose_semitones)
+        if transpose_semitones != 0
+        else key_sig
+    )
     musical_style = str(header.get("musical_style") or "").strip()
 
     lines = ["X:1"]
@@ -610,8 +743,9 @@ def _build_header_lines(header: dict[str, Any]) -> list[str]:
     lines.append("L:1/16")
     if bpm > 0:
         lines.append(f"Q:1/4={bpm}")
-    lines.append(f"K:{key_signature_to_abc(key_sig)}")
-    lines.append(f'V:1 clef={v1_clef} name="V1"')
+    lines.append(f"K:{key_signature_to_abc(written_key_sig)}")
+    transpose_part = f" transpose={transpose_semitones}" if transpose_semitones != 0 else ""
+    lines.append(f'V:1 clef={v1_clef}{transpose_part} name="V1"')
     return lines
 
 
@@ -632,8 +766,15 @@ def render_abc_score(
     total_ticks = len(ticks)
     total_beats = (total_ticks + 3) // 4
 
-    key_sig = str(header.get("key_signature") or "C major")
-    key_acc_map, _ = _key_accidental_map(key_sig)
+    spec = get_instrument_spec(str(header["instrument"])) if header.get("instrument") else None
+    transpose_semitones = spec.transpose_semitones if spec is not None else 0
+    concert_key_sig = str(header.get("key_signature") or "C major")
+    written_key_sig = (
+        transpose_key_signature(concert_key_sig, -transpose_semitones)
+        if transpose_semitones != 0
+        else concert_key_sig
+    )
+    key_acc_map, _ = _key_accidental_map(written_key_sig)
     time_sig = str(header.get("time_signature") or "4/4").strip() or "4/4"
     units_per_measure = _parse_time_sig_units(time_sig)
     header_lines = _build_header_lines(header)
@@ -659,7 +800,11 @@ def render_abc_score(
         if anchor_n > 0:
             body_lines.extend(
                 _render_section_lines(
-                    ticks[:anchor_n], key_sig, key_acc_map, units_per_measure
+                    ticks[:anchor_n],
+                    written_key_sig,
+                    key_acc_map,
+                    units_per_measure,
+                    transpose_semitones=transpose_semitones,
                 )
             )
         if omitted > 0:
@@ -676,9 +821,10 @@ def render_abc_score(
             body_lines.extend(
                 _render_section_lines(
                     ticks[total_ticks - tail_n :],
-                    key_sig,
+                    written_key_sig,
                     key_acc_map,
                     units_per_measure,
+                    transpose_semitones=transpose_semitones,
                 )
             )
         return "\n".join(header_lines + body_lines)
@@ -687,7 +833,13 @@ def render_abc_score(
     if total_ticks <= max_ticks:
         full_abc = "\n".join(
             header_lines
-            + _render_section_lines(ticks, key_sig, key_acc_map, units_per_measure)
+            + _render_section_lines(
+                ticks,
+                written_key_sig,
+                key_acc_map,
+                units_per_measure,
+                transpose_semitones=transpose_semitones,
+            )
         )
         if len(full_abc) <= max_chars:
             return {

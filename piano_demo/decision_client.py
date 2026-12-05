@@ -15,22 +15,28 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from piano_demo.config import AppConfig
-from piano_demo.models import get_instrument_spec
+from piano_demo.models import get_instrument_spec, midi_to_note_name
 
 
 def build_instrument_prompt(instrument_id: str | None = None) -> str:
     """Return a concise model-facing prompt describing the selected solo brass instrument, range, and musicality."""
     spec = get_instrument_spec(instrument_id)
     guidance = f" Musicality: {spec.musicality_guidance}" if spec.musicality_guidance else ""
+    tess_str = ""
+    if spec.tessitura_min and spec.tessitura_max:
+        tess_str = (
+            f" Comfortable tessitura: {midi_to_note_name(spec.tessitura_min, key_signature='Bb major')} to "
+            f"{midi_to_note_name(spec.tessitura_max, key_signature='Bb major')}."
+        )
     return (
         f"Selected solo brass instrument: {spec.display_name} (id={spec.id}). "
-        f"This is a featured unaccompanied monophonic solo performance—play continuous, active "
-        f"melodic phrases with only brief natural breathing pauses (avoid excessive rests or empty bars). "
+        f"This is a featured unaccompanied monophonic solo performance—play expressive, "
+        f"breathable melodic phrases with natural breathing pauses. "
         f"Expected concert pitch range: {spec.note_min} to {spec.note_max} "
-        f"(MIDI {spec.midi_min}..{spec.midi_max}, ABC {spec.abc_min}..{spec.abc_max}), "
-        f"default clef: {spec.default_clef}, {spec.transposition}."
+        f"(MIDI {spec.midi_min}..{spec.midi_max}, ABC {spec.abc_min}..{spec.abc_max}),"
+        f"{tess_str} default clef: {spec.default_clef}, {spec.transposition}."
         f"{guidance} "
-        f"Rhythmic palette includes whole down to 32nd notes and triplets."
+        f"Rhythmic palette spans whole down to sixteenth notes on the 16th-note grid."
     )
 
 try:

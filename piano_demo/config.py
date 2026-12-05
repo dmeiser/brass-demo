@@ -27,9 +27,8 @@ DEFAULT_SAMPLING_TEMPERATURE = 0.0
 DEFAULT_SAMPLING_TOP_P = 0.92
 DEFAULT_SPECULATIVE_PREFETCH = True
 DEFAULT_COMPOSITION_PRINCIPLES = (
-    "Featured Solo Performance: This is an unaccompanied solo brass performance—always carry "
-    "the foreground melody continuously with active melodic phrases; use only brief natural "
-    "breathing pauses and avoid excessive rests or empty beats/bars.\n"
+    "Featured Solo Performance: This is an unaccompanied solo brass performance—carry "
+    "the foreground melody with expressive, singable phrases and natural breathing pauses.\n"
     "Form & Phrase Arc: Multi-measure phrases (e.g., 4- or 8-bar arcs) with exposition, "
     "variation, contrasting sections or modulations, climax, return, and cadential closure.\n"
     "Motif & Development: Establish a recognizable melodic/rhythmic motif early and develop "
@@ -37,11 +36,12 @@ DEFAULT_COMPOSITION_PRINCIPLES = (
     "wandering randomly or looping verbatim.\n"
     "Implied Harmony & Line: Outline clear harmonic progressions and cadences through arpeggiations, "
     "guide tones, scalar passing motion, and step-wise tension resolution within a single monophonic line.\n"
-    "Breath & Phrasing: Shape natural brass phrases with brief intentional breath points, "
-    "balancing sustained tones (quarter, dotted quarter, half, dotted half, whole) with agile "
-    "subdivisions (eighth, dotted eighth, sixteenth, 32nd, triplets).\n"
-    "Expression & Register: Shape musical arcs using the instrument's idiomatic brass register, "
-    "dynamics (pp-ff), and brass articulations (legato, staccato, tenuto, accent, marcato)."
+    "Breath & Phrasing: Shape natural brass phrases with periodic breath rests or phrase-end "
+    "catch breaths when air capacity runs low, balancing sustained tones (quarter, dotted quarter, "
+    "half, dotted half, whole) with crisp subdivisions (eighth, dotted eighth, sixteenth).\n"
+    "Expression & Register: Shape musical arcs within the instrument's comfortable brass tessitura, "
+    "reserving extreme registers for well-supported climaxes, with idiomatic dynamics (pp-ff) and "
+    "brass articulations (legato, non_legato, staccato, tenuto, accent, marcato)."
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent

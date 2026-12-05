@@ -219,13 +219,13 @@ class TestAbcNotation(unittest.TestCase):
         ]
         self.assertEqual(format_abc_event(mixed), "[C8E4G2]")
 
-        # Rolled chord vs clean chord
+        # Rolled chord prefix removed for monophonic brass
         rolled = [
             {"note_name": "C4", "duration_beats": 1.0, "articulation": "legato+rolled"},
             {"note_name": "E4", "duration_beats": 1.0, "articulation": "legato+rolled"},
             {"note_name": "G4", "duration_beats": 1.0, "articulation": "legato+rolled"},
         ]
-        self.assertEqual(format_abc_event(rolled), "~[CEG]4")
+        self.assertEqual(format_abc_event(rolled), "[CEG]4")
 
         # Raw MIDI input spelled according to key signature
         self.assertEqual(
@@ -466,7 +466,7 @@ class TestAbcNotation(unittest.TestCase):
             {"instrument": "tuba", "key_signature": "C major", "time_signature": "4/4"},
             [],
         )
-        self.assertIn("% Instrument: Tuba (E1-F4)", res["abc"])
+        self.assertIn("% Instrument: Tuba (E1-C4)", res["abc"])
         res_tpt = render_abc_score(
             {"instrument": "trumpet", "key_signature": "C major", "time_signature": "4/4"},
             [],
@@ -519,6 +519,43 @@ class TestAbcNotation(unittest.TestCase):
             self.assertIn(f"--- ABC Score ---\n{fake_abc}", stdout_buf.getvalue())
             self.assertTrue(out_path.exists())
             self.assertEqual(out_path.read_text(encoding="utf-8").strip(), fake_abc)
+
+    def test_global_monophonic_clamp_prevents_ghost_ties_and_dropped_beat1(self) -> None:
+        # Bar 1 beat 4 (tick 12) has an unclamped whole note (16 units), but Bar 2 beat 1 (tick 16)
+        # has a new onset. Global clamping must trim Bar 1's note to 4 units with NO tie '-'
+        # and NO ghost carried note, preserving Bar 2's beat 1 note.
+        ticks = [{"measure": 1, "v1_notes": []} for _ in range(16)] + [
+            {"measure": 2, "v1_notes": []} for _ in range(16)
+        ]
+        ticks[12]["v1_notes"] = [{"midi": 48, "note_name": "C3", "duration_beats": 4.0}]
+        ticks[16]["v1_notes"] = [{"midi": 50, "note_name": "D3", "duration_beats": 1.0}]
+        res = render_abc_score(
+            {"instrument": "tuba", "key_signature": "C major", "time_signature": "4/4"},
+            ticks,
+        )
+        v1_line = next(l for l in res["abc"].splitlines() if l.startswith("[V:1] "))
+        bars = [b.strip() for b in v1_line[6:].rstrip(" |").split("|")]
+        self.assertEqual(len(bars), 2)
+        self.assertNotIn("-", bars[0])
+        self.assertTrue(bars[1].startswith("D,4"))
+
+    def test_trumpet_bb_transposition_articulations_slurs_dynamics_and_breath(self) -> None:
+        ticks = [{"measure": 1, "v1_notes": []} for _ in range(16)]
+        # Concert Bb3 (58) -> Written C4 (60) in K:C (concert Bb major)
+        ticks[0]["v1_notes"] = [{"midi": 58, "duration_beats": 0.5, "articulation": "legato", "dynamic": "mf"}]
+        ticks[2]["v1_notes"] = [{"midi": 60, "duration_beats": 0.5, "articulation": "legato", "dynamic": "mf", "breath_after": True}]
+        ticks[4]["v1_notes"] = [{"midi": 62, "duration_beats": 0.5, "articulation": "staccato", "dynamic": "f"}]
+        ticks[6]["v1_notes"] = [{"midi": 65, "duration_beats": 0.5, "articulation": "marcato", "dynamic": "f"}]
+        res = render_abc_score(
+            {"instrument": "trumpet", "key_signature": "Bb major", "time_signature": "4/4"},
+            ticks,
+        )
+        abc = res["abc"]
+        self.assertIn("K:C", abc)
+        self.assertIn("transpose=-2", abc)
+        self.assertIn("(!mf!C2 D2)!breath!", abc)
+        self.assertIn("!f!.E2", abc)
+        self.assertIn("!marcato!G2", abc)
 
 
 if __name__ == "__main__":
