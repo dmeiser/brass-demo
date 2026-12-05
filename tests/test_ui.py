@@ -201,6 +201,32 @@ class TestCompositionScrollRendering(unittest.TestCase):
             surf = render_composition_scroll_to_surface(snap, width=1024, height=155)
             self.assertGreater(len(set(bytes(surf.get_data()))), 10)
 
+    def test_scroll_renders_32nd_notes_and_triplets_distinctly(self) -> None:
+        snap_32nd = PianoStateSnapshot(
+            status="playing",
+            time_signature="4/4",
+            playhead_tick=4,
+            abc_score="[V:1] C/2 D/2 E/2 F/2 (3G2A2B2 |\n[V:2] C,8 |\n",
+            scroll_notes=[
+                ScrollNote(start_tick=0.0, duration_ticks=0.5, midi=60, note_name="C4", voice="V1", measure=1),
+                ScrollNote(start_tick=0.5, duration_ticks=0.5, midi=62, note_name="D4", voice="V1", measure=1),
+                ScrollNote(start_tick=4.0, duration_ticks=2.0 / 3.0, midi=67, note_name="G4", voice="V1", measure=1),
+            ],
+        )
+        snap_quarter = PianoStateSnapshot(
+            status="playing",
+            time_signature="4/4",
+            playhead_tick=4,
+            abc_score="[V:1] C4 D4 |\n[V:2] C,8 |\n",
+            scroll_notes=[
+                ScrollNote(start_tick=0.0, duration_ticks=4.0, midi=60, note_name="C4", voice="V1", measure=1),
+                ScrollNote(start_tick=4.0, duration_ticks=4.0, midi=67, note_name="G4", voice="V1", measure=1),
+            ],
+        )
+        bytes_32nd = bytes(render_composition_scroll_to_surface(snap_32nd, width=1024, height=155).get_data())
+        bytes_quarter = bytes(render_composition_scroll_to_surface(snap_quarter, width=1024, height=155).get_data())
+        self.assertNotEqual(bytes_32nd, bytes_quarter)
+
 
 class TestPianoCanvasRendering(unittest.TestCase):
     def test_idle_and_active_surfaces_export_valid_distinct_pngs(self) -> None:
