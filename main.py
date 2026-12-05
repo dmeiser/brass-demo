@@ -17,10 +17,9 @@ from piano_demo.decision_tree import PianoDecisionEngine
 from piano_demo.models import (
     ActiveNote,
     DecisionTraceEntry,
-    MAX_NOTES_PER_VOICE,
-    PedalState,
     PianoStateSnapshot,
     ScrollNote,
+    midi_to_note_name,
 )
 
 from piano_demo.piano_canvas import (
@@ -59,156 +58,76 @@ def _make_dataclass_compat(cls: Any, **kwargs: Any) -> Any:
 def build_sample_preview_snapshot(
     instrument: Optional[str] = None,
 ) -> PianoStateSnapshot:
-    """Create a rich two-voice brass composition + scroll snapshot for preview rendering."""
+    """Create a monophonic solo brass composition + scroll snapshot for preview rendering."""
     spec = get_brass_instrument_spec(instrument or DEFAULT_BRASS_INSTRUMENT_ID)
+    base_midi = max(spec.midi_min + 4, min(spec.midi_max - 7, (spec.midi_min + spec.midi_max) // 2))
+    melody_offsets = [0, 4, 7, 5, 4, 2, 0, -2, 0, 4, 7, 9, 7, 5, 4, 0]
+
+    scroll_notes: List[ScrollNote] = []
+    tick = 0
+    for idx, off in enumerate(melody_offsets):
+        dur = 4 if idx % 3 == 0 else 2
+        midi_val = max(spec.midi_min, min(spec.midi_max, base_midi + off))
+        scroll_notes.append(
+            ScrollNote(
+                start_tick=tick,
+                duration_ticks=dur,
+                midi=midi_val,
+                note_name=midi_to_note_name(midi_val),
+                voice="V1",
+                measure=(tick // 16) + 1,
+                articulation="tenuto" if idx % 4 == 0 else "legato",
+            )
+        )
+        tick += dur
+
+    playhead_tick = 18
+    active_sn = next(
+        (sn for sn in scroll_notes if sn.start_tick <= playhead_tick < sn.start_tick + sn.duration_ticks),
+        scroll_notes[0],
+    )
     notes = [
         ActiveNote(
-            midi=36,
-            note_name="C2",
-            voice="V2",
-            duration_beats=2.0,
-            remaining_beats=0.5,
-            velocity=72,
-            articulation="legato",
-            sustained_by_pedal=True,
-        ),
-        ActiveNote(
-            midi=41,
-            note_name="F2",
-            voice="V2",
-            duration_beats=1.0,
-            remaining_beats=1.0,
-            velocity=84,
-            articulation="legato",
-            onset_offset_sec=0.0,
-        ),
-        ActiveNote(
-            midi=45,
-            note_name="A2",
-            voice="V2",
-            duration_beats=1.0,
-            remaining_beats=1.0,
-            velocity=82,
-            articulation="legato",
-            onset_offset_sec=0.035,
-        ),
-        ActiveNote(
-            midi=48,
-            note_name="C3",
-            voice="V2",
-            duration_beats=1.0,
-            remaining_beats=1.0,
-            velocity=80,
-            articulation="legato",
-            onset_offset_sec=0.070,
-        ),
-        ActiveNote(
-            midi=53,
-            note_name="F3",
+            midi=active_sn.midi,
+            note_name=active_sn.note_name,
             voice="V1",
-            duration_beats=1.0,
-            remaining_beats=1.0,
-            velocity=90,
-            articulation="tenuto",
-            onset_offset_sec=0.0,
-        ),
-        ActiveNote(
-            midi=57,
-            note_name="A3",
-            voice="V1",
-            duration_beats=0.5,
-            remaining_beats=0.5,
+            duration_beats=float(active_sn.duration_ticks) * 0.25,
+            remaining_beats=max(0.25, float(active_sn.start_tick + active_sn.duration_ticks - playhead_tick) * 0.25),
             velocity=88,
-            articulation="legato",
-            onset_offset_sec=0.0,
-        ),
-        ActiveNote(
-            midi=60,
-            note_name="C4",
-            voice="V1",
-            duration_beats=0.5,
-            remaining_beats=0.5,
-            velocity=94,
-            articulation="accent",
-            onset_offset_sec=0.0,
-        ),
-        ActiveNote(
-            midi=65,
-            note_name="F4",
-            voice="V1",
-            duration_beats=0.25,
-            remaining_beats=0.25,
-            velocity=96,
-            articulation="staccato",
-            onset_offset_sec=0.0,
-        ),
-    ]
-
-    scroll_notes = [
-        # Measure 1 (past)
-        ScrollNote(start_tick=0, duration_ticks=8, midi=45, note_name="A2", voice="V2", measure=1),
-        ScrollNote(start_tick=0, duration_ticks=8, midi=52, note_name="E3", voice="V2", measure=1),
-        ScrollNote(start_tick=0, duration_ticks=4, midi=69, note_name="A4", voice="V1", measure=1),
-        ScrollNote(start_tick=4, duration_ticks=4, midi=72, note_name="C5", voice="V1", measure=1),
-        ScrollNote(start_tick=8, duration_ticks=8, midi=40, note_name="E2", voice="V2", measure=1),
-        ScrollNote(start_tick=8, duration_ticks=4, midi=71, note_name="B4", voice="V1", measure=1),
-        ScrollNote(start_tick=12, duration_ticks=4, midi=68, note_name="G#4", voice="V1", measure=1),
-        # Measure 2 (active at playhead_tick=18 + upcoming buffered)
-        ScrollNote(start_tick=16, duration_ticks=4, midi=45, note_name="A2", voice="V2", measure=2, rolled=True),
-        ScrollNote(start_tick=16, duration_ticks=4, midi=52, note_name="E3", voice="V2", measure=2, rolled=True),
-        ScrollNote(start_tick=16, duration_ticks=4, midi=57, note_name="A3", voice="V2", measure=2, rolled=True),
-        ScrollNote(start_tick=16, duration_ticks=4, midi=64, note_name="E4", voice="V1", measure=2),
-        ScrollNote(start_tick=16, duration_ticks=4, midi=72, note_name="C5", voice="V1", measure=2),
-        ScrollNote(start_tick=16, duration_ticks=4, midi=76, note_name="E5", voice="V1", measure=2),
-        # Upcoming lookahead buffered notes (start_tick > 18)
-        ScrollNote(start_tick=20, duration_ticks=4, midi=74, note_name="D5", voice="V1", measure=2),
-        ScrollNote(start_tick=24, duration_ticks=8, midi=50, note_name="D3", voice="V2", measure=2),
-        ScrollNote(start_tick=24, duration_ticks=4, midi=72, note_name="C5", voice="V1", measure=2),
-        ScrollNote(start_tick=28, duration_ticks=4, midi=69, note_name="A4", voice="V1", measure=2),
-        # Measure 3 (buffered)
-        ScrollNote(start_tick=32, duration_ticks=8, midi=40, note_name="E2", voice="V2", measure=3),
-        ScrollNote(start_tick=32, duration_ticks=8, midi=56, note_name="G#3", voice="V2", measure=3),
-        ScrollNote(start_tick=32, duration_ticks=6, midi=71, note_name="B4", voice="V1", measure=3),
-        ScrollNote(start_tick=38, duration_ticks=2, midi=69, note_name="A4", voice="V1", measure=3),
+            articulation=active_sn.articulation,
+        )
     ]
 
     abc_score = (
         "X:1\n"
-        "T:Preview Etude in A Minor\n"
+        f"T:Solo {spec.display_name} Etude\n"
         "M:4/4\n"
         "L:1/16\n"
         "Q:1/4=100\n"
-        "K:Am\n"
-        "V:1 clef=treble name=\"V1\"\n"
-        "V:2 clef=bass name=\"V2\"\n"
-        "[V:1] A4 c4 B4 ^G4 | [E4c4e4] d4 c4 A4 |\n"
-        "[V:2] [A,,8E,8] [E,,8B,,8] | [A,,4E,4A,4] z4 D,8 |\n"
+        "K:C\n"
+        f"V:1 clef={spec.default_clef.lower()} name=\"Solo\"\n"
+        "[V:1] C4 E2 G2 F4 E2 D2 | C4 B,2 C2 E4 G2 A2 |\n"
     )
 
     return _make_dataclass_compat(
         PianoStateSnapshot,
         status="playing",
         instrument=spec.id,
-        key_signature="A minor",
+        key_signature="C major",
         time_signature="4/4",
         bpm=100,
         measure=2,
         beat=1.5,
         subdivision_index=2,
         subdivision_label="1&",
-        playhead_tick=18,
+        playhead_tick=playhead_tick,
         active_notes=notes,
         scroll_notes=scroll_notes,
         abc_score=abc_score,
-        pedals=PedalState(sustain=True, soft=False),
-        v1_active_count=4,
-        v2_active_count=4,
-        v1_max_notes=MAX_NOTES_PER_VOICE,
-        v2_max_notes=MAX_NOTES_PER_VOICE,
+        v1_active_count=1,
+        v1_max_notes=1,
         v1_clef=spec.default_clef,
-        v2_clef=spec.default_clef,
-        v1_style="chord_block",
-        v2_style="chord_roll",
+        v1_style="single_note",
         queued_events=14,
         prebuffer_target=8,
         current_stage="Playback",
@@ -222,7 +141,7 @@ def render_preview_png(
     height: int = 440,
     instrument: Optional[str] = None,
 ) -> Path:
-    """Render combined Live Composition Scroll (top) and Brass Range Keyboard (bottom) PNG to disk."""
+    """Render combined Live Brass Composition Scroll (top) and Brass Instrument Panel (bottom) PNG to disk."""
     import cairo
     from piano_demo.composition_scroll import render_composition_scroll
     from piano_demo.piano_canvas import render_piano
@@ -276,8 +195,7 @@ def run_headless(
 
     def _on_state(snap: PianoStateSnapshot) -> None:
         nonlocal last_buffer_progress
-        v1_clef = str(getattr(snap, "v1_clef", "Treble") or "Treble")
-        v2_clef = str(getattr(snap, "v2_clef", "Bass") or "Bass")
+        v1_clef = str(getattr(snap, "v1_clef", "Bass") or "Bass")
         raw_queued = getattr(snap, "queued_events", 0)
         queued = 0 if raw_queued is None else int(raw_queued)
         raw_target = getattr(snap, "prebuffer_target", 8)
@@ -289,12 +207,11 @@ def run_headless(
                 last_buffer_progress = progress
                 print(
                     f"[Buffering {queued}/{target} | "
-                    f"Clefs=V1:{v1_clef}/V2:{v2_clef} | Queue={queued}]"
+                    f"Clef={v1_clef} | Queue={queued}]"
                 )
         elif snap.status == "playing":
             last_buffer_progress = None
             v1_style = str(getattr(snap, "v1_style", "idle") or "idle")
-            v2_style = str(getattr(snap, "v2_style", "idle") or "idle")
             sub_label = str(getattr(snap, "subdivision_label", "") or "").strip()
             pos_str = f"M{snap.measure} {sub_label}" if sub_label else f"M{snap.measure} B{snap.beat:.1f}"
             raw_score = getattr(snap, "superposition_score", 0.0)
@@ -306,19 +223,13 @@ def run_headless(
             raw_retries = getattr(snap, "superposition_retries", 0)
             retries = 0 if raw_retries is None else int(raw_retries)
             retries_str = f" | Retries={retries}" if retries > 0 else ""
-            chord = ", ".join(
-                f"{n.note_name}({getattr(n, 'voice', 'V1')})"
-                + ("*" if n.sustained_by_pedal else "")
-                for n in snap.active_notes
-            ) or "(rest)"
+            active_str = ", ".join(n.note_name for n in snap.active_notes) or "(rest)"
             bpm_str = f"{snap.bpm} BPM" if (snap.bpm or 0) > 0 else "—"
             print(
                 f"[State {pos_str} | {snap.key_signature} "
                 f"{snap.time_signature} @ {bpm_str} | "
-                f"Clefs=V1:{v1_clef}/V2:{v2_clef} | Queue={queued} | "
-                f"V1={v1_style} V2={v2_style}{fit_str}{tension_str}{retries_str} | "
-                f"Sustain={'ON' if snap.pedals.sustain else 'OFF'} "
-                f"Soft={'ON' if snap.pedals.soft else 'OFF'}] {chord}"
+                f"Clef={v1_clef} | Queue={queued} | "
+                f"Solo={v1_style}{fit_str}{tension_str}{retries_str}] {active_str}"
             )
         elif snap.status == "error":
             last_buffer_progress = None
@@ -358,9 +269,9 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "--instrument",
         type=str,
-        choices=("tuba", "baritone_euphonium", "trumpet"),
+        choices=("tuba", "euphonium", "trumpet"),
         default=None,
-        help="Select brass instrument: tuba (default), baritone_euphonium, or trumpet.",
+        help="Select brass instrument: tuba (default), euphonium, or trumpet.",
     )
     parser.add_argument(
         "--headless-steps",
@@ -372,7 +283,7 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
         "--render-preview",
         type=str,
         default=None,
-        help="Render a combined Brass Composition Scroll + Range Keyboard PNG to the given path and exit.",
+        help="Render a combined Brass Composition Scroll + Instrument Panel PNG to the given path and exit.",
     )
     parser.add_argument(
         "--export-abc",

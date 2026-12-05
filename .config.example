@@ -4,6 +4,7 @@
   "api_base_url": "https://opencode.ai/inference/systemone/v1",
   "api_key": "YOUR_OPENCODE_API_KEY",
   "timeout_seconds": 30.0,
+  "instrument": "tuba",
   "audio_enabled": true,
   "prebuffer_events": 8,
   "queue_maxsize": 32,
@@ -15,5 +16,5 @@
   "sampling_temperature": 0.0,
   "sampling_top_p": 0.92,
   "speculative_prefetch": true,
-  "composition_principles": "Form & Phrase Arc: Multi-measure phrases (e.g., 4- or 8-bar arcs) with exposition, variation, contrasting sections or modulations, climax, return, and cadential closure.\nMotif & Development: Establish a recognizable melodic/rhythmic motif early and develop it through sequence, variation, fragmentation, inversion, and contrast rather than wandering randomly or looping verbatim.\nHarmony & Voice-Leading: Purposeful chord progressions and cadences (tonic, predominant, dominant, secondary dominants, smooth bass inversions, resolving dissonance by step).\nTwo-Voice Independence (V:1 & V:2): Complementary voices using contrary or oblique motion, interlocking rhythms (one voice sustaining while the other moves), and clear harmonic alignment.\nRhythmic & Durational Balance: Combine sustained notes (quarter, dotted quarter, half, dotted half, whole) with active subdivisions (eighth, dotted eighth, sixteenth) and intentional rests so phrases breathe.\nExpression & Register: Shape musical arcs with register contrast across the keyboard, dynamics (pp-ff), articulation (legato, staccato, tenuto, accent), and pedal markings (Ped., una corda)."
+  "composition_principles": "Form & Phrase Arc: Multi-measure solo phrases (e.g., 4- or 8-bar arcs) with exposition, variation, contrasting sections, climax, return, and cadential closure.\nMotif & Development: Establish a recognizable melodic/rhythmic motif early and develop it through sequence, variation, fragmentation, and contrast rather than wandering randomly or looping verbatim.\nSolo Monophonic Line: Write an expressive, continuous solo brass melody with implied harmonic direction (arpeggiations, guide tones, cadential resolutions)—only one note sounds at a time.\nRhythmic & Breathing Balance: Maintain active melodic momentum with sustained tones and rhythmic subdivisions (eighths, dotted rhythms, sixteenths), using only brief natural breathing rests rather than excessive empty beats.\nExpression & Register: Shape musical arcs with idiomatic brass register contrast, dynamics (pp-ff), and brass articulation (legato, staccato, tenuto, accent)."
 }

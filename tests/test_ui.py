@@ -33,8 +33,6 @@ from piano_demo.config import AppConfig
 from piano_demo.models import (
     ActiveNote,
     DecisionTraceEntry,
-    MAX_NOTES_PER_VOICE,
-    PedalState,
     PianoStateSnapshot,
     ScrollNote,
 )
@@ -167,35 +165,29 @@ class TestCompositionScrollRendering(unittest.TestCase):
 
         abc = (
             "X:1\nT:Etude\nM:3/4\nL:1/16\nK:G\n"
-            "V:1 clef=treble name=\"V1\"\n"
-            "V:2 clef=bass name=\"V2\"\n"
+            "V:1 clef=treble name=\"Solo\"\n"
             "[V:1] G4 B4 d4 | e4 d4 B4 | g8 d4 |\n"
-            "[V:2] G,12 | C,8 G,4 | D,12 |\n"
         )
         snippet = _extract_recent_abc_snippet(abc)
         self.assertIn("[V:1]", snippet)
-        self.assertIn("[V:2]", snippet)
+        self.assertNotIn("[V:2]", snippet)
         self.assertIn("g8 d4", snippet)
-        self.assertIn("D,12", snippet)
         self.assertEqual(_extract_recent_abc_snippet(""), "")
 
-    def test_scroll_renders_past_active_future_and_rolled_notes_across_meters(self) -> None:
+    def test_scroll_renders_past_active_and_future_notes_across_meters(self) -> None:
         for meter in ("4/4", "3/4", "6/8", "2/4"):
             snap = PianoStateSnapshot(
                 status="playing",
                 time_signature=meter,
                 playhead_tick=10,
                 subdivision_index=2,
-                v1_active_count=2,
-                v2_active_count=1,
-                v1_style="chord_block",
-                v2_style="chord_roll",
-                abc_score="[V:1] C4 E4 | G4 c4 |\n[V:2] C,8 | G,8 |\n",
+                v1_active_count=1,
+                v1_style="single_note",
+                abc_score="[V:1] C4 E4 | G4 c4 |\n",
                 scroll_notes=[
-                    ScrollNote(start_tick=0, duration_ticks=4, midi=60, note_name="C4", voice="V1", measure=1),
-                    ScrollNote(start_tick=8, duration_ticks=4, midi=64, note_name="E4", voice="V1", measure=1),
-                    ScrollNote(start_tick=8, duration_ticks=4, midi=48, note_name="C3", voice="V2", measure=1, rolled=True),
-                    ScrollNote(start_tick=14, duration_ticks=4, midi=67, note_name="G4", voice="V1", measure=2),
+                    ScrollNote(start_tick=0, duration_ticks=4, midi=36, note_name="C2", voice="V1", measure=1),
+                    ScrollNote(start_tick=8, duration_ticks=4, midi=40, note_name="E2", voice="V1", measure=1),
+                    ScrollNote(start_tick=14, duration_ticks=4, midi=43, note_name="G2", voice="V1", measure=2),
                 ],
             )
             surf = render_composition_scroll_to_surface(snap, width=1024, height=155)
@@ -240,46 +232,16 @@ class TestPianoCanvasRendering(unittest.TestCase):
             beat=1.5,
             active_notes=[
                 ActiveNote(
-                    midi=36,
-                    note_name="C2",
-                    voice="V2",
-                    duration_beats=2.0,
-                    remaining_beats=1.0,
-                    velocity=70,
-                    articulation="legato",
-                    sustained_by_pedal=True,
-                ),
-                ActiveNote(
-                    midi=49,
-                    note_name="C#3",
-                    voice="V2",
-                    duration_beats=1.0,
-                    remaining_beats=1.0,
-                    velocity=85,
-                    articulation="legato",
-                ),
-                ActiveNote(
-                    midi=60,
-                    note_name="C4",
+                    midi=41,
+                    note_name="F2",
                     voice="V1",
                     duration_beats=1.0,
                     remaining_beats=1.0,
                     velocity=92,
                     articulation="accent",
                 ),
-                ActiveNote(
-                    midi=66,
-                    note_name="F#4",
-                    voice="V1",
-                    duration_beats=1.0,
-                    remaining_beats=1.0,
-                    velocity=90,
-                    articulation="legato",
-                ),
             ],
-            pedals=PedalState(sustain=True, soft=True),
-            v1_active_count=2,
-            v2_active_count=1,
+            v1_active_count=1,
             current_stage="Playback",
         )
 
@@ -320,14 +282,14 @@ class TestPianoCanvasRendering(unittest.TestCase):
         self.assertEqual(snap.playhead_tick, 18)
         self.assertEqual(snap.subdivision_index, 2)
         self.assertEqual(snap.subdivision_label, "1&")
-        self.assertGreaterEqual(len(snap.active_notes), 6)
+        self.assertEqual(len(snap.active_notes), 1)
         self.assertGreaterEqual(len(snap.scroll_notes), 10)
         self.assertIn("[V:1]", snap.abc_score)
-        self.assertIn("[V:2]", snap.abc_score)
-        self.assertEqual(snap.v1_style, "chord_block")
-        self.assertEqual(snap.v2_style, "chord_roll")
+        self.assertNotIn("[V:2]", snap.abc_score)
+        self.assertEqual(snap.v1_style, "single_note")
+        self.assertEqual(snap.v1_max_notes, 1)
         for n in snap.active_notes:
-            self.assertIn(n.voice, {"V1", "V2"})
+            self.assertEqual(n.voice, "V1")
             self.assertFalse(hasattr(n, "finger"))
             self.assertFalse(hasattr(n, "hand"))
 
@@ -349,15 +311,9 @@ class TestPianoCanvasRendering(unittest.TestCase):
             self.assertTrue(cli_out.exists())
             self.assertTrue(cli_out.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
 
-    def test_voice_polyphony_pills_and_style_labels_render_distinctly(self) -> None:
+    def test_solo_status_pill_and_style_labels_render_distinctly(self) -> None:
         self.assertEqual(format_style_label("single_note"), "Melody")
         self.assertEqual(format_style_label("single_note", compact=True), "Note")
-        self.assertEqual(format_style_label("chord_block"), "Block Chord")
-        self.assertEqual(format_style_label("chord_block", compact=True), "Chord")
-        self.assertEqual(format_style_label("chord_roll"), "Roll")
-        self.assertEqual(format_style_label("chord_roll", compact=True), "Roll")
-        self.assertEqual(format_style_label("free_voicing"), "Free Voicing")
-        self.assertEqual(format_style_label("free_voicing", compact=True), "Free")
         self.assertEqual(format_style_label("holding", compact=True), "Hold")
         self.assertEqual(format_style_label("rest", compact=True), "Rest")
         self.assertEqual(format_style_label("idle", compact=True), "Idle")
@@ -369,17 +325,15 @@ class TestPianoCanvasRendering(unittest.TestCase):
                 ActiveNote(
                     midi=48,
                     note_name="C3",
-                    voice="V2",
+                    voice="V1",
                     duration_beats=1.0,
                     remaining_beats=1.0,
                     velocity=80,
                     articulation="legato",
                 )
             ],
-            v1_active_count=0,
-            v2_active_count=1,
-            v1_style="rest",
-            v2_style="single_note",
+            v1_active_count=1,
+            v1_style="single_note",
         )
 
         surf_a = render_piano_to_surface(snap_a, width=1280, height=280)
@@ -452,8 +406,8 @@ class TestPianoUIController(unittest.TestCase):
         self.assertEqual(status_display_text("buffering"), "Buffering...")
         self.assertEqual(status_display_text("buffering", 2, 8), "Buffering (2/8)")
         self.assertEqual(status_display_text("playing"), "Playing")
-        self.assertEqual(format_clefs_text("Treble", "Bass"), "V1 Treble / V2 Bass")
-        self.assertEqual(format_clefs_text("Bass", "Treble"), "V1 Bass / V2 Treble")
+        self.assertEqual(format_clefs_text("Treble"), "Treble")
+        self.assertEqual(format_clefs_text("Bass"), "Bass")
         self.assertEqual(format_position_text(1, 1.5, "1&"), "M1 · 1&")
         self.assertEqual(format_position_text(2, 3.0, "3a"), "M2 · 3a")
         self.assertEqual(format_position_text(1, 2.5, None), "M1 · B2.5")
@@ -462,52 +416,48 @@ class TestPianoUIController(unittest.TestCase):
         self.assertEqual(format_queue_text("playing", 8, 8), "Queue: 8t (2.0b)")
         self.assertEqual(format_queue_text("idle", 0, 8), "Queue: 0t (0.0b)")
         self.assertEqual(
-            format_voices_style_text("free_voicing", "chord_roll"),
-            "V1: Free Voicing · V2: Roll",
+            format_voices_style_text("single_note"),
+            "Solo: Melody",
         )
         self.assertEqual(
-            format_voices_style_text("single_note", "chord_block"),
-            "V1: Melody · V2: Block Chord",
+            format_voices_style_text("holding"),
+            "Solo: Hold",
         )
         self.assertEqual(
-            format_stage_detail_text("Idle", "idle", "idle", 0.0),
+            format_stage_detail_text("Idle", "idle", 0.0),
             "Stage: Idle",
         )
         self.assertEqual(
-            format_stage_detail_text("Playing", "chord_block", "chord_roll", 0.91),
-            "Stage: Playing · V1: Chord · V2: Roll · Fit: 91%",
+            format_stage_detail_text("Playing", "single_note", 0.91),
+            "Stage: Playing · Solo: Note · Fit: 91%",
         )
         self.assertEqual(
             format_stage_detail_text(
                 "Playing",
-                "free_voicing",
-                "chord_block",
+                "single_note",
                 0.91,
                 unresolved_tension_beats=2,
                 superposition_retries=1,
             ),
-            "Stage: Playing · V1: Free · V2: Chord · Fit: 91% · Tension: 2b · Retries: 1",
+            "Stage: Playing · Solo: Note · Fit: 91% · Tension: 2b · Retries: 1",
         )
         snap_with_tension = PianoStateSnapshot(
             status="playing",
             current_stage="Super-Positioning",
             v1_style="single_note",
-            v2_style="chord_roll",
             superposition_score=0.85,
             unresolved_tension_beats=1,
             superposition_retries=2,
         )
         self.assertEqual(
             format_stage_detail_text(snap_with_tension),
-            "Stage: Super-Positioning · V1: Note · V2: Roll · Fit: 85% · Tension: 1b · Retries: 2",
+            "Stage: Super-Positioning · Solo: Note · Fit: 85% · Tension: 1b · Retries: 2",
         )
 
         expected_stage_keys = [
             "setup",
             "v1_rhythm",
             "v1_notes",
-            "v2_rhythm",
-            "v2_notes",
             "superposition",
             "playback",
             "ending",
@@ -515,14 +465,12 @@ class TestPianoUIController(unittest.TestCase):
         self.assertEqual([k for k, _ in FLOWCHART_STAGES], expected_stage_keys)
         self.assertEqual(match_flowchart_stage("Idle"), "")
         self.assertEqual(match_flowchart_stage("Setup"), "setup")
-        self.assertEqual(match_flowchart_stage("V1 Rhythm & Pedals"), "v1_rhythm")
+        self.assertEqual(match_flowchart_stage("V1 Rhythm"), "v1_rhythm")
         self.assertEqual(match_flowchart_stage("V1 Notes"), "v1_notes")
-        self.assertEqual(match_flowchart_stage("V2 Rhythm"), "v2_rhythm")
-        self.assertEqual(match_flowchart_stage("V2 Notes"), "v2_notes")
         self.assertEqual(match_flowchart_stage("Super-Positioning"), "superposition")
         self.assertEqual(match_flowchart_stage("Would this sound good?"), "superposition")
         self.assertEqual(match_flowchart_stage("Playing"), "playback")
-        self.assertEqual(match_flowchart_stage("Polyphonic Release"), "playback")
+        self.assertEqual(match_flowchart_stage("Hold"), "playback")
         self.assertEqual(match_flowchart_stage("Ending Check"), "ending")
         self.assertEqual(match_flowchart_stage("Ending"), "ending")
 
@@ -593,15 +541,15 @@ class TestPianoUIController(unittest.TestCase):
 
         entry = DecisionTraceEntry(
             step_id=1,
-            stage="V2 Notes",
-            question="Choose V2 voicing for Measure 1?",
-            choice="chord",
+            stage="V1 Notes",
+            question="Choose pitch for Measure 1?",
+            choice="F2",
             confidence=0.88,
-            probabilities={"chord": 0.88, "single_note": 0.12},
+            probabilities={"F2": 0.88, "G2": 0.12},
         )
         controller.on_engine_decision(entry)
         self.assertEqual(len(decisions), 1)
-        self.assertEqual(controller.active_stage_key, "v2_notes")
+        self.assertEqual(controller.active_stage_key, "v1_notes")
 
         controller.stop_clicked()
         self.assertEqual(engine.stop_calls, 1)
@@ -829,7 +777,7 @@ class TestLiveGtkWidgets(unittest.TestCase):
         self.assertTrue(win.start_button.get_sensitive())
         self.assertFalse(win.stop_button.get_sensitive())
         self.assertEqual(win.bpm_label.get_text(), "—")
-        self.assertEqual(win.clef_label.get_text(), "V1 Bass / V2 Bass")
+        self.assertEqual(win.clef_label.get_text(), "Bass")
         self.assertEqual(win.range_label.get_text(), "E1–F4")
         self.assertEqual(win.instrument_dropdown.get_selected(), 0)
         self.assertTrue(win.instrument_dropdown.get_sensitive())
@@ -838,14 +786,14 @@ class TestLiveGtkWidgets(unittest.TestCase):
 
         # Test switching brass instruments while idle
         win.instrument_dropdown.set_selected(1)
-        self.assertEqual(win.controller.instrument, "baritone_euphonium")
+        self.assertEqual(win.controller.instrument, "euphonium")
         self.assertEqual(win.range_label.get_text(), "E2–Bb4")
-        self.assertEqual(win.clef_label.get_text(), "V1 Bass / V2 Bass")
+        self.assertEqual(win.clef_label.get_text(), "Bass")
 
         win.instrument_dropdown.set_selected(2)
         self.assertEqual(win.controller.instrument, "trumpet")
         self.assertEqual(win.range_label.get_text(), "E3–C6")
-        self.assertEqual(win.clef_label.get_text(), "V1 Treble / V2 Treble")
+        self.assertEqual(win.clef_label.get_text(), "Treble")
 
         win.instrument_dropdown.set_selected(0)
         self.assertEqual(win.controller.instrument, "tuba")
@@ -1141,10 +1089,10 @@ class TestHeadlessCliOutput(unittest.TestCase):
         self.assertEqual(out.count("[Buffering 1/8"), 1)
         self.assertEqual(out.count("[Buffering 2/8"), 1)
         self.assertIn("[State M1 1& |", out)
-        self.assertIn("Clefs=V1:Treble/V2:Bass", out)
+        self.assertIn("Clef=Treble", out)
         self.assertIn("Queue=8", out)
-        self.assertIn("V1=free_voicing V2=chord_roll | Fit=91% | Tension=2b | Retries=1", out)
-        self.assertIn("G4(V1)", out)
+        self.assertIn("Fit=91% | Tension=2b | Retries=1", out)
+        self.assertIn("G4", out)
         self.assertNotIn(":f", out)
 
     def test_headless_steps_help_mentions_16th_note_ticks(self) -> None:
@@ -1164,12 +1112,12 @@ class TestHeadlessCliOutput(unittest.TestCase):
         from piano_demo.piano_canvas import list_brass_instruments
 
         specs = list_brass_instruments()
-        self.assertEqual([s.id for s in specs], ["tuba", "baritone_euphonium", "trumpet"])
-        self.assertEqual([s.display_name for s in specs], ["Tuba", "Baritone or Euphonium", "Trumpet"])
+        self.assertEqual([s.id for s in specs], ["tuba", "euphonium", "trumpet"])
+        self.assertEqual([s.display_name for s in specs], ["Tuba", "Euphonium", "Trumpet"])
 
         surfaces = []
         scroll_surfaces = []
-        for inst_id in ("tuba", "baritone_euphonium", "trumpet"):
+        for inst_id in ("tuba", "euphonium", "trumpet"):
             snap = build_sample_preview_snapshot(instrument=inst_id)
             surfaces.append(bytes(render_piano_to_surface(snap, width=1280, height=280).get_data()))
             scroll_surfaces.append(bytes(render_composition_scroll_to_surface(snap, width=1280, height=160).get_data()))
@@ -1181,7 +1129,7 @@ class TestHeadlessCliOutput(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmpdir:
             cli_out = Path(tmpdir) / "brass_preview.png"
-            rc = main_mod.main(["--render-preview", str(cli_out), "--instrument", "baritone_euphonium"])
+            rc = main_mod.main(["--render-preview", str(cli_out), "--instrument", "euphonium"])
             self.assertEqual(rc, 0)
             self.assertTrue(cli_out.exists())
             self.assertTrue(cli_out.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
@@ -1195,8 +1143,8 @@ class TestHeadlessCliOutput(unittest.TestCase):
         self.assertEqual(get_brass_valve_fingering("tuba", 36), ((4,), "4"))
 
         # Euphonium open Bb3 (MIDI 58), 1+2 A3 (MIDI 57 -> 2)
-        self.assertEqual(get_brass_valve_fingering("baritone_euphonium", 58), ((), "Open"))
-        self.assertEqual(get_brass_valve_fingering("baritone_euphonium", 57), ((2,), "2"))
+        self.assertEqual(get_brass_valve_fingering("euphonium", 58), ((), "Open"))
+        self.assertEqual(get_brass_valve_fingering("euphonium", 57), ((2,), "2"))
 
         # Trumpet 3-valve max (no 4th valve)
         self.assertEqual(get_brass_valve_fingering("trumpet", 65), ((), "Open"))
@@ -1205,7 +1153,7 @@ class TestHeadlessCliOutput(unittest.TestCase):
 
         # Narrow width (< 540px) still renders all 3 instruments distinctly
         narrow_surfaces = []
-        for inst_id in ("tuba", "baritone_euphonium", "trumpet"):
+        for inst_id in ("tuba", "euphonium", "trumpet"):
             snap = build_sample_preview_snapshot(instrument=inst_id)
             narrow_surfaces.append(bytes(render_piano_to_surface(snap, width=480, height=200).get_data()))
         self.assertEqual(len(set(narrow_surfaces)), 3)
@@ -1234,7 +1182,6 @@ class TestHeadlessCliOutput(unittest.TestCase):
         self.assertEqual(engine.instrument, "trumpet")
         self.assertEqual(audio.instrument, "trumpet")
         self.assertEqual(controller.snapshot.v1_clef, "Treble")
-        self.assertEqual(controller.snapshot.v2_clef, "Treble")
 
 
 if __name__ == "__main__":
