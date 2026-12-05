@@ -298,10 +298,13 @@ class _BrassVoice:
             artic_bright = 1.0
             breath_scale = 1.0
 
-        if not is_slur:
-            self.attack_samples = max(1, int(round(profile.attack_sec * attack_scale * self.sample_rate)))
-            self.settle_samples = max(1, int(round(profile.settle_sec * self.sample_rate)))
         gate_samples = self._compute_gate_samples(raw_samples, artic_kind)
+        if not is_slur:
+            raw_attack = max(1, int(round(profile.attack_sec * attack_scale * self.sample_rate)))
+            raw_settle = max(1, int(round(profile.settle_sec * self.sample_rate)))
+            # Cap attack/settle on short notes so they still reach full sustain before release.
+            self.attack_samples = min(raw_attack, max(1, gate_samples // 3))
+            self.settle_samples = min(raw_settle, max(1, gate_samples // 3))
         self.release_samples = max(1, min(gate_samples // 3, int(round(rel_sec * self.sample_rate))))
 
         self.base_amp = (vel_norm ** 1.15) * 0.62
@@ -309,10 +312,14 @@ class _BrassVoice:
         freq = midi_to_freq(self.midi)
         self.base_omega = 2.0 * math.pi * freq / self.sample_rate
 
+        # Low-register psychoacoustic compensation (e.g. tuba E1-Bb1, 41-58 Hz):
+        # boost 2nd-5th+ harmonics and brightness so sub-bass notes speak clearly on real speakers.
+        low_factor = max(0.0, min(1.0, (48 - self.midi) / 20.0))
+
         # Non-linear brass brightness: louder velocity opens upper harmonics more.
         vel_bright = 0.62 + 0.38 * (vel_norm ** 0.85)
-        self.bright_min = profile.bright_min * vel_bright
-        self.bright_max = min(0.98, profile.bright_max * vel_bright * artic_bright)
+        self.bright_min = min(0.95, profile.bright_min * vel_bright + 0.16 * low_factor)
+        self.bright_max = min(0.98, profile.bright_max * vel_bright * artic_bright + 0.20 * low_factor)
 
         self.vibrato_omega = 2.0 * math.pi * profile.vibrato_hz / self.sample_rate
         self.vibrato_depth = 0.0 if artic_kind == "staccato" else profile.vibrato_depth
@@ -325,11 +332,14 @@ class _BrassVoice:
 
         nyquist = self.sample_rate * 0.48
         harmonics: list[float] = []
+        low_harmonic_boosts = (1.0, 0.95, 1.65, 2.20, 2.00)
         for h_idx, base_w in enumerate(profile.harmonics, start=1):
             if freq * h_idx >= nyquist:
                 break
             high_pitch_damp = 1.0 / (1.0 + max(0.0, (self.midi - 72) * 0.025 * max(0, h_idx - 2)))
-            harmonics.append(base_w * high_pitch_damp)
+            low_boost_scale = low_harmonic_boosts[h_idx - 1] if h_idx <= len(low_harmonic_boosts) else 1.40
+            low_pitch_boost = 1.0 + low_boost_scale * low_factor if h_idx >= 2 else 1.0
+            harmonics.append(base_w * high_pitch_damp * low_pitch_boost)
         # Normalize harmonic sum roughly so perceived loudness stays balanced across instruments.
         h_norm = max(1.0, sum(harmonics) * 0.52)
         self.harmonics = tuple(w / h_norm for w in harmonics)

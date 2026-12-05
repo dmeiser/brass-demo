@@ -190,6 +190,43 @@ class TestBrassAcousticProfiles(unittest.TestCase):
         leg_attack_rms = _rms(leg[0 : int(0.045 * sr)])
         self.assertGreater(marc_attack_rms, leg_attack_rms * 1.15)
 
+    def test_low_tuba_notes_audible_with_strong_harmonics(self) -> None:
+        sr = 22050
+        for midi in (28, 29, 34):  # E1 (41.2 Hz), F1 (43.7 Hz), Bb1 (58.3 Hz)
+            f0 = midi_to_freq(midi)
+            samples = _unpack(
+                synthesize_brass_pcm(
+                    [_note(midi, velocity=100, articulation="legato")],
+                    0.45,
+                    sample_rate=sr,
+                    instrument="tuba",
+                )
+            )
+            self.assertTrue(all(-32767 <= s <= 32767 for s in samples))
+            sustain = samples[int(0.10 * sr) : int(0.35 * sr)]
+            self.assertGreater(_rms(sustain), 4000.0)
+
+            p1 = _goertzel_power(sustain, f0, sr)
+            p2 = _goertzel_power(sustain, f0 * 2.0, sr)
+            p3 = _goertzel_power(sustain, f0 * 3.0, sr)
+            p4 = _goertzel_power(sustain, f0 * 4.0, sr)
+            self.assertGreater(p1, 0.0)
+            # Strong 2nd, 3rd, and 4th harmonics ensure 41-58 Hz tuba notes speak audibly.
+            self.assertGreater(p2, p1 * 0.65)
+            self.assertGreater(p3, p1 * 0.25)
+            self.assertGreater(p4, p1 * 0.05)
+
+            # Short staccato low notes should also speak clearly without attack starving.
+            short_samples = _unpack(
+                synthesize_brass_pcm(
+                    [_note(midi, duration_beats=0.25, velocity=100, articulation="staccato")],
+                    0.08,
+                    sample_rate=sr,
+                    instrument="tuba",
+                )
+            )
+            self.assertGreater(_rms(short_samples), 1500.0)
+
 
 if __name__ == "__main__":
     unittest.main()
