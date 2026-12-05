@@ -8,11 +8,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from brass_demo.models import DEFAULT_INSTRUMENT_ID, normalize_instrument_id
+from brass_demo.models import (
+    DEFAULT_INSTRUMENT_ID,
+    DEFAULT_STYLE_ID,
+    normalize_instrument_id,
+    normalize_style_id,
+)
 
 DEFAULT_PROVIDER = "opencode"
 DEFAULT_MODEL = "opencode/jev-1.13-free"
 DEFAULT_INSTRUMENT = DEFAULT_INSTRUMENT_ID
+DEFAULT_STYLE = DEFAULT_STYLE_ID
 DEFAULT_API_BASE_URL = "https://opencode.ai/inference/systemone/v1"
 DEFAULT_TIMEOUT_SECONDS = 30.0
 DEFAULT_AUDIO_ENABLED = True
@@ -131,6 +137,7 @@ class AppConfig:
     speculative_prefetch: bool = DEFAULT_SPECULATIVE_PREFETCH
     composition_principles: str = DEFAULT_COMPOSITION_PRINCIPLES
     instrument: str = DEFAULT_INSTRUMENT
+    style: str = DEFAULT_STYLE
 
     def __post_init__(self) -> None:
         self.provider = _normalize_provider(self.provider)
@@ -161,6 +168,7 @@ class AppConfig:
             self.composition_principles
         )
         self.instrument = normalize_instrument_id(self.instrument)
+        self.style = normalize_style_id(self.style)
 
     def to_dict(self, include_api_key: bool = True) -> dict[str, Any]:
         """Serialize configuration to a JSON-compatible dictionary."""
@@ -188,6 +196,7 @@ class AppConfig:
             "speculative_prefetch": self.speculative_prefetch,
             "composition_principles": self.composition_principles,
             "instrument": self.instrument,
+            "style": self.style,
         }
 
     def __repr__(self) -> str:
@@ -215,7 +224,8 @@ class AppConfig:
             f"sampling_top_p={self.sampling_top_p!r}, "
             f"speculative_prefetch={self.speculative_prefetch!r}, "
             f"composition_principles={principles_tag!r}, "
-            f"instrument={self.instrument!r})"
+            f"instrument={self.instrument!r}, "
+            f"style={self.style!r})"
         )
 
 
@@ -296,6 +306,12 @@ def load_config(config_path: Path | str | None = None) -> AppConfig:
         if raw_instrument is None
         else normalize_instrument_id(str(raw_instrument))
     )
+    raw_style = data.get("style")
+    style = (
+        DEFAULT_STYLE
+        if raw_style is None
+        else normalize_style_id(str(raw_style))
+    )
 
     return AppConfig(
         provider=provider,
@@ -318,6 +334,7 @@ def load_config(config_path: Path | str | None = None) -> AppConfig:
         speculative_prefetch=speculative_prefetch,
         composition_principles=composition_principles,
         instrument=instrument,
+        style=style,
     )
 
 
@@ -387,6 +404,7 @@ def bootstrap_config_from_opencode(
         speculative_prefetch=DEFAULT_SPECULATIVE_PREFETCH,
         composition_principles=DEFAULT_COMPOSITION_PRINCIPLES,
         instrument=DEFAULT_INSTRUMENT,
+        style=DEFAULT_STYLE,
     )
 
     target_path.parent.mkdir(parents=True, exist_ok=True)

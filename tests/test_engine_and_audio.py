@@ -517,6 +517,7 @@ class TestDecisionEngine(unittest.TestCase):
 
         cfg = self._fast_config()
         cfg.instrument = "trumpet"
+        cfg.style = "romantic_expressive"
         cfg.speculative_prefetch = False
         engine = BrassDecisionEngine(
             client=FakeDecisionClient(resolver),
@@ -526,26 +527,24 @@ class TestDecisionEngine(unittest.TestCase):
         self.assertEqual(final_snap.status, "done")
 
         self.assertEqual(final_snap.v1_clef, "Treble")
+        self.assertEqual(final_snap.musical_style, "romantic_expressive")
         self.assertEqual(
             [k for k, _, _ in setup_calls],
             [
-                ["key_signature"],
-                ["musical_style"],
                 ["time_signature", "tempo_bpm"],
                 ["pickup_measure", "opening_dynamic"],
             ],
         )
-        self.assertEqual(setup_calls[0][1], {})
-        self.assertEqual(setup_calls[1][1], {"key_signature": "D minor"})
+        from brass_demo.models import get_style_spec
+
+        romantic_pool = get_style_spec("romantic_expressive").key_pool
+        self.assertEqual(setup_calls[0][1]["musical_style"], "romantic_expressive")
+        self.assertIn(setup_calls[0][1]["key_signature"], romantic_pool)
         self.assertEqual(
-            setup_calls[2][1],
-            {"key_signature": "D minor", "musical_style": "romantic_expressive"},
-        )
-        self.assertEqual(
-            setup_calls[3][1],
+            setup_calls[1][1],
             {
-                "key_signature": "D minor",
                 "musical_style": "romantic_expressive",
+                "key_signature": setup_calls[0][1]["key_signature"],
                 "time_signature": "3/4",
                 "tempo_bpm": 108,
             },
@@ -606,8 +605,6 @@ class TestDecisionEngine(unittest.TestCase):
         self.assertEqual(
             call_stages,
             [
-                "setup",
-                "setup",
                 "setup",
                 "setup",
                 "v1_rhythm_stage1",
@@ -2074,16 +2071,19 @@ class TestDecisionEngine(unittest.TestCase):
         )
 
     def test_37_chromatic_bass_and_treble_pitches_and_setup_clef_labels(self) -> None:
+        from brass_demo.models import get_instrument_spec, midi_to_note_name
+
         expected_specs = [
-            ("tuba", 33, "E1", "C4", "Bass clef (E1-C4)"),
-            ("euphonium", 31, "E2", "A#4", "Bass clef (E2-Bb4)"),
-            ("trumpet", 33, "E3", "C6", "Treble clef (E3-C6)"),
+            ("tuba", 33, "Bass clef (E1-C4)"),
+            ("euphonium", 31, "Bass clef (E2-Bb4)"),
+            ("trumpet", 33, "Treble clef (E3-C6)"),
         ]
 
-        for inst_id, expected_count, low_note, high_note, expected_default_label in expected_specs:
+        for inst_id, expected_count, expected_default_label in expected_specs:
             clef_criteria_seen: dict[str, dict[str, str]] = {}
+            inst_spec = get_instrument_spec(inst_id)
 
-            def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel, _low=low_note, _high=high_note, _count=expected_count):
+            def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel, _spec=inst_spec, _count=expected_count):
                 for q in questions:
                     if q.key in ("v1_clef", "v2_clef"):
                         clef_criteria_seen[q.key] = dict(q.criteria)
@@ -2099,16 +2099,19 @@ class TestDecisionEngine(unittest.TestCase):
                     return self._answer_v2_rhythm(questions, v2_masks={1: "x...", 2: "...."})
                 if any(k.endswith("_mode") for k in keys):
                     return {q.key: _choice(q.key, "single_note") for q in questions}
+                key_sig = str(state.get("key_signature") or "C major")
+                expected_low = midi_to_note_name(_spec.midi_min, key_signature=key_sig)
+                expected_high = midi_to_note_name(_spec.midi_max, key_signature=key_sig)
                 if keys == {"v1_t0_pitch"}:
                     self.assertEqual(len(questions[0].criteria), _count)
-                    self.assertIn(_low, questions[0].criteria)
-                    self.assertIn(_high, questions[0].criteria)
-                    return {"v1_t0_pitch": _choice("v1_t0_pitch", _high)}
+                    self.assertIn(expected_low, questions[0].criteria)
+                    self.assertIn(expected_high, questions[0].criteria)
+                    return {"v1_t0_pitch": _choice("v1_t0_pitch", expected_high)}
                 if keys == {"v2_t0_pitch"}:
                     self.assertEqual(len(questions[0].criteria), _count)
-                    self.assertIn(_low, questions[0].criteria)
-                    self.assertIn(_high, questions[0].criteria)
-                    return {"v2_t0_pitch": _choice("v2_t0_pitch", _low)}
+                    self.assertIn(expected_low, questions[0].criteria)
+                    self.assertIn(expected_high, questions[0].criteria)
+                    return {"v2_t0_pitch": _choice("v2_t0_pitch", expected_low)}
                 if "v1_articulation" in keys or "v2_articulation" in keys:
                     return self._answer_call_c(questions, durations="half")
                 if "superposition_choice" in keys:
@@ -2537,6 +2540,127 @@ class TestBrassDomainFixes(unittest.TestCase):
                 bars += 1
             self.assertGreaterEqual(bars, min_bars, f"{inst} ran out too fast: {bars} bars")
             self.assertLessEqual(bars, max_bars, f"{inst} lasted too long: {bars} bars")
+
+    def test_brass_style_registry_and_engine_set_style(self) -> None:
+        from brass_demo.models import (
+            BRASS_STYLE_LIST,
+            BRASS_STYLE_OPTIONS,
+            BRASS_STYLES,
+            DEFAULT_STYLE_ID,
+            RANDOM_STYLE_ID,
+            get_style_spec,
+            normalize_style_id,
+            pick_key_for_style,
+            resolve_concrete_style_id,
+        )
+
+        self.assertEqual(DEFAULT_STYLE_ID, "random")
+        self.assertEqual(RANDOM_STYLE_ID, "random")
+        self.assertEqual(
+            [s.id for s in BRASS_STYLE_LIST],
+            [
+                "big_band",
+                "brass_fanfare",
+                "classical_lyrical",
+                "romantic_expressive",
+                "jazz_solo",
+                "minimalist_pulse",
+            ],
+        )
+        self.assertEqual(
+            [s.display_name for s in BRASS_STYLE_OPTIONS],
+            [
+                "Random",
+                "Big band",
+                "Brass fanfare",
+                "Classical lyrical",
+                "Romantic expressive",
+                "Jazz solo",
+                "Minimalist pulse",
+            ],
+        )
+        self.assertEqual(normalize_style_id(None), "random")
+        self.assertEqual(normalize_style_id("Big band"), "big_band")
+        self.assertEqual(normalize_style_id("big-band"), "big_band")
+        self.assertEqual(get_style_spec("random").display_name, "Random")
+        self.assertEqual(get_style_spec("big_band").display_name, "Big band")
+        self.assertIn("Bb major", BRASS_STYLES["big_band"].key_pool)
+
+        import random as _random
+
+        rng = _random.Random(42)
+        resolved = resolve_concrete_style_id("random", rng=rng)
+        self.assertIn(resolved, BRASS_STYLES)
+        picked_key = pick_key_for_style("big_band", rng=rng)
+        self.assertIn(picked_key, BRASS_STYLES["big_band"].key_pool)
+
+        def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
+            return {}
+
+        cfg = TestDecisionEngine._fast_config(None)
+        engine = BrassDecisionEngine(client=FakeDecisionClient(resolver), config=cfg)
+        self.assertEqual(engine.style, "random")
+
+        engine.set_style("big_band")
+        self.assertEqual(engine.style, "big_band")
+        self.assertEqual(cfg.style, "big_band")
+        snap = engine._snapshot()
+        self.assertEqual(snap.style, "big_band")
+        self.assertEqual(snap.musical_style, "big_band")
+
+        engine.set_style("random")
+        self.assertEqual(engine.style, "random")
+        self.assertEqual(cfg.style, "random")
+
+        with self.assertRaises(ValueError):
+            engine.set_style("invalid_style")
+
+    def test_setup_resolves_random_and_big_band_style_without_llm_key_or_style_questions(self) -> None:
+        from brass_demo.models import BRASS_STYLES
+
+        for configured_style in ("random", "big_band"):
+            setup_question_keys: list[str] = []
+            observed_states: list[dict] = []
+
+            def resolver(state, questions: list[DecisionQuestion], _call_no: int, _cancel):
+                observed_states.append(dict(state))
+                setup_ans = TestDecisionEngine._answer_setup_if_applicable(questions)
+                if setup_ans is not None:
+                    setup_question_keys.extend(q.key for q in questions)
+                    return setup_ans
+                keys = {q.key for q in questions}
+                if "v1_has_onsets" in keys or "v1_beat_skeleton" in keys:
+                    return TestDecisionEngine._answer_v1_rhythm_and_pedals(questions, v1_masks="x...")
+                if all(k.startswith("v1_b") and k.endswith("_mask") for k in keys):
+                    return TestDecisionEngine._answer_v1_rhythm_and_pedals(questions, v1_masks="x...")
+                if len(questions) == 1 and questions[0].key.endswith("_pitch"):
+                    first_p = next(iter(questions[0].criteria.keys()))
+                    return {questions[0].key: _choice(questions[0].key, first_p)}
+                if "v1_articulation" in keys:
+                    return TestDecisionEngine._answer_call_c(questions, durations="quarter")
+                if "superposition_choice" in keys:
+                    return TestDecisionEngine._superposition_answers(winner=1, is_song_done=0.95)
+                raise AssertionError(f"Unexpected batch: {keys}")
+
+            cfg = TestDecisionEngine._fast_config(None)
+            cfg.style = configured_style
+            cfg.speculative_prefetch = False
+            engine = BrassDecisionEngine(client=FakeDecisionClient(resolver), config=cfg)
+            engine._sleep_until = lambda _end: None  # type: ignore[method-assign]
+            snap = engine.run_sync()
+            self.assertEqual(snap.status, "done")
+            self.assertNotIn("key_signature", setup_question_keys)
+            self.assertNotIn("musical_style", setup_question_keys)
+            self.assertIn(snap.musical_style, BRASS_STYLES)
+            if configured_style == "big_band":
+                self.assertEqual(snap.musical_style, "big_band")
+                self.assertTrue(
+                    any("Big band" in str(st.get("style_prompt", "")) for st in observed_states)
+                )
+                self.assertTrue(
+                    any("Swing-era big band" in str(st.get("style_guidance", "")) for st in observed_states)
+                )
+            self.assertIn(snap.key_signature, BRASS_STYLES[snap.musical_style].key_pool)
 
 
 if __name__ == "__main__":

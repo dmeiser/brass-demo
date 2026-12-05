@@ -29,22 +29,30 @@ from brass_demo.decision_client import (
     DecisionResponse,
     SystemOneDecisionClient,
     build_instrument_prompt,
+    build_style_prompt,
 )
 from brass_demo.models import (
     DEFAULT_INSTRUMENT_ID,
+    DEFAULT_STYLE_ID,
     MAX_NOTES_PER_VOICE,
     MIDI_MAX,
     MIDI_MIN,
+    RANDOM_STYLE_ID,
     ActiveNote,
-    DecisionTraceEntry,
     BrassStateSnapshot,
+    BrassStyleId,
+    DecisionTraceEntry,
     ScheduledEvent,
     ScrollNote,
     format_beat_subdivision,
     get_instrument_spec,
+    get_style_spec,
     midi_to_note_name,
     normalize_instrument_id,
+    normalize_style_id,
     note_name_to_midi,
+    pick_key_for_style,
+    resolve_concrete_style_id,
 )
 
 _SIXTEENTH_STEP_BEATS = 0.25
@@ -326,6 +334,9 @@ class BrassDecisionEngine:
         self._instrument = normalize_instrument_id(
             getattr(self._config, "instrument", DEFAULT_INSTRUMENT_ID)
         )
+        self._style = normalize_style_id(
+            getattr(self._config, "style", DEFAULT_STYLE_ID)
+        )
         if self._audio is not None and hasattr(self._audio, "set_instrument"):
             self._audio.set_instrument(self._instrument)
         self._on_state = on_state
@@ -414,7 +425,11 @@ class BrassDecisionEngine:
         self._planned_key_signature = "C major"
         self._planned_time_signature = "4/4"
         self._planned_bpm = 0
-        self._planned_musical_style = "classical_lyrical"
+        self._planned_musical_style = (
+            BrassStyleId.CLASSICAL_LYRICAL.value
+            if self._style == RANDOM_STYLE_ID
+            else self._style
+        )
         self._planned_v1_clef = default_clef
         self._planned_opening_dynamic = "mp"
         self._planned_pickup_measure = False
@@ -444,6 +459,7 @@ class BrassDecisionEngine:
         self._live_instrument = self._instrument
         self._live_status = "idle"
         self._live_key_signature = "C major"
+        self._live_musical_style = self._planned_musical_style
         self._live_time_signature = "4/4"
         self._live_bpm = 0
         self._live_v1_clef = default_clef
@@ -495,6 +511,30 @@ class BrassDecisionEngine:
             with self._live_lock:
                 self._live_instrument = normalized
                 self._live_v1_clef = spec.default_clef
+            self._emit_state()
+
+    @property
+    def style(self) -> str:
+        """Return the canonical ID of the user-selected musical style (or `'random'`)."""
+        return self._style
+
+    def set_style(self, style_id: str | None) -> None:
+        """Select the musical style (`'random'` or a concrete style), sync config, and emit state when idle."""
+        normalized = normalize_style_id(style_id)
+        self._style = normalized
+        if hasattr(self._config, "style"):
+            try:
+                self._config.style = normalized
+            except Exception:
+                pass
+
+        with self._run_lock:
+            is_running = self._is_alive_locked()
+        if not is_running:
+            if normalized != RANDOM_STYLE_ID:
+                self._planned_musical_style = normalized
+                with self._live_lock:
+                    self._live_musical_style = normalized
             self._emit_state()
 
     def _is_alive_locked(self) -> bool:
@@ -644,7 +684,11 @@ class BrassDecisionEngine:
         self._planned_key_signature = "C major"
         self._planned_time_signature = "4/4"
         self._planned_bpm = 0
-        self._planned_musical_style = "classical_lyrical"
+        self._planned_musical_style = (
+            BrassStyleId.CLASSICAL_LYRICAL.value
+            if self._style == RANDOM_STYLE_ID
+            else self._style
+        )
         self._planned_v1_clef = default_clef
         self._planned_opening_dynamic = "mp"
         self._planned_pickup_measure = False
@@ -674,6 +718,7 @@ class BrassDecisionEngine:
         with self._live_lock:
             self._live_instrument = self._instrument
             self._live_key_signature = "C major"
+            self._live_musical_style = self._planned_musical_style
             self._live_time_signature = "4/4"
             self._live_bpm = 0
             self._live_v1_clef = default_clef
@@ -753,6 +798,8 @@ class BrassDecisionEngine:
                 sound_good_verdict=self._live_sound_good_verdict,
                 beats_since_last_breath=round(self._live_beats_since_last_breath, 2),
                 air_remaining=round(self._live_air_remaining, 3),
+                style=self._style,
+                musical_style=self._live_musical_style,
             )
 
     def _emit_state(self) -> BrassStateSnapshot:
@@ -775,6 +822,7 @@ class BrassDecisionEngine:
         with self._live_lock:
             self._live_instrument = self._planned_instrument
             self._live_key_signature = self._planned_key_signature
+            self._live_musical_style = self._planned_musical_style
             self._live_time_signature = self._planned_time_signature
             self._live_bpm = self._planned_bpm
             self._live_v1_clef = self._planned_v1_clef
@@ -1031,6 +1079,8 @@ class BrassDecisionEngine:
             "time_signature": self._planned_time_signature,
             "bpm": self._planned_bpm,
             "musical_style": self._planned_musical_style,
+            "style_guidance": get_style_spec(self._planned_musical_style).guidance,
+            "style_prompt": build_style_prompt(self._planned_musical_style),
             "v1_clef": self._planned_v1_clef,
             "opening_dynamic": self._planned_opening_dynamic,
             "pickup_measure": self._planned_pickup_measure,
@@ -1478,9 +1528,19 @@ class BrassDecisionEngine:
             self._planned_opening_dynamic = chosen
 
     def _run_setup_stage(self) -> None:
-        """Execute 4-layer top-down setup preserving parent->child dependencies."""
+        """Execute setup: resolve style + key signature locally, then ask LLM for meter/tempo/clef/pickup/dynamic."""
         spec = get_instrument_spec(self._planned_instrument)
-        inst_context = f"for {spec.display_name} ({spec.note_min}-{spec.note_max}, ABC {spec.abc_min}..{spec.abc_max})"
+        with self._rng_lock:
+            resolved_style = resolve_concrete_style_id(self._style, rng=self._rng)
+            chosen_key = pick_key_for_style(resolved_style, rng=self._rng)
+        self._planned_musical_style = resolved_style
+        self._planned_key_signature = chosen_key
+        style_spec = get_style_spec(resolved_style)
+
+        inst_context = (
+            f"for {spec.display_name} ({spec.note_min}-{spec.note_max}, ABC {spec.abc_min}..{spec.abc_max}) "
+            f"in {style_spec.display_name} ({chosen_key})"
+        )
         if spec.id == "trumpet":
             clef_criteria = {
                 "Treble": f"Treble clef ({spec.note_min}-{spec.note_max})",
@@ -1495,31 +1555,7 @@ class BrassDecisionEngine:
                 "Bass": f"Bass clef ({spec.note_min}-{spec.note_max})",
             }
         setup_layers: list[list[DecisionQuestion]] = [
-            # Layer 1: Key signature
-            [
-                DecisionQuestion(
-                    key="key_signature",
-                    qtype="choice",
-                    instructions=f"What key should this musical composition use {inst_context}?",
-                    criteria=dict(_KEY_SIGNATURE_CRITERIA),
-                ),
-            ],
-            # Layer 2: Musical style (seeing key)
-            [
-                DecisionQuestion(
-                    key="musical_style",
-                    qtype="choice",
-                    instructions=f"What musical style should this musical composition use {inst_context}?",
-                    criteria={
-                        "classical_lyrical": "Classical lyrical",
-                        "romantic_expressive": "Romantic expressive",
-                        "jazz_solo": "Jazz solo",
-                        "brass_fanfare": "Brass fanfare",
-                        "minimalist_pulse": "Minimalist pulse",
-                    },
-                ),
-            ],
-            # Layer 3: Batched meter + tempo (seeing key + style)
+            # Layer 1: Batched meter + tempo (seeing resolved style + key)
             [
                 DecisionQuestion(
                     key="time_signature",
@@ -1544,7 +1580,7 @@ class BrassDecisionEngine:
                     },
                 ),
             ],
-            # Layer 4: Batched clef (if >= 2 options) + pickup + dynamic (seeing key + style + meter + tempo)
+            # Layer 2: Batched clef (if >= 2 options) + pickup + dynamic (seeing style + key + meter + tempo)
             [
                 *(
                     [
@@ -1581,15 +1617,16 @@ class BrassDecisionEngine:
             ],
         ]
         defaults = {
-            "key_signature": "C major",
-            "musical_style": "classical_lyrical",
             "time_signature": "4/4",
             "tempo_bpm": "96",
             "v1_clef": spec.default_clef,
             "pickup_measure": "beat_1",
             "opening_dynamic": "mp",
         }
-        setup_decisions_so_far: dict[str, Any] = {}
+        setup_decisions_so_far: dict[str, Any] = {
+            "musical_style": resolved_style,
+            "key_signature": chosen_key,
+        }
         if len(clef_criteria) < 2:
             self._planned_v1_clef = spec.default_clef
 
@@ -2441,6 +2478,8 @@ class BrassDecisionEngine:
             "time_signature": self._planned_time_signature,
             "bpm": self._planned_bpm,
             "musical_style": self._planned_musical_style,
+            "style_guidance": get_style_spec(self._planned_musical_style).guidance,
+            "style_prompt": build_style_prompt(self._planned_musical_style),
             "v1_clef": self._planned_v1_clef,
             "opening_dynamic": self._planned_opening_dynamic,
             "pickup_measure": self._planned_pickup_measure,

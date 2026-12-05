@@ -564,6 +564,34 @@ class TestConfig(unittest.TestCase):
         with self.assertRaises(ValueError):
             AppConfig(instrument="baritone_euphonium")
 
+    def test_style_config_defaults_loading_and_prompt(self) -> None:
+        from brass_demo.config import DEFAULT_STYLE
+        from brass_demo.decision_client import build_style_prompt
+
+        self.assertEqual(DEFAULT_STYLE, "random")
+        default_cfg = AppConfig()
+        self.assertEqual(default_cfg.style, "random")
+        self.assertEqual(default_cfg.to_dict()["style"], "random")
+        self.assertIn("style='random'", repr(default_cfg))
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg_path = Path(tmpdir) / ".config"
+            cfg_path.write_text(json.dumps({"style": "Big band"}), encoding="utf-8")
+            loaded = load_config(cfg_path)
+            self.assertEqual(loaded.style, "big_band")
+
+            cfg_path.write_text(json.dumps({"style": "brass-fanfare"}), encoding="utf-8")
+            loaded_fanfare = load_config(cfg_path)
+            self.assertEqual(loaded_fanfare.style, "brass_fanfare")
+
+        big_band_prompt = build_style_prompt("big_band")
+        self.assertIn("Big band", big_band_prompt)
+        self.assertIn("id=big_band", big_band_prompt)
+        self.assertIn("syncopated", big_band_prompt.lower())
+
+        with self.assertRaises(ValueError):
+            AppConfig(style="polka_march")
+
 
 class TestSystemOneDecisionClient(unittest.TestCase):
     def _start_server(self, handler_cls: type[BaseHTTPRequestHandler]) -> ThreadingHTTPServer:

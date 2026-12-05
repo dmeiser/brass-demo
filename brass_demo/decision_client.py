@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from brass_demo.config import AppConfig
-from brass_demo.models import get_instrument_spec, midi_to_note_name
+from brass_demo.models import get_instrument_spec, get_style_spec, midi_to_note_name
 
 
 def build_instrument_prompt(instrument_id: str | None = None) -> str:
@@ -38,6 +38,13 @@ def build_instrument_prompt(instrument_id: str | None = None) -> str:
         f"{guidance} "
         f"Rhythmic palette spans whole down to sixteenth notes on the 16th-note grid."
     )
+
+
+def build_style_prompt(style_id: str | None = None) -> str:
+    """Return a concise model-facing prompt describing the active musical style and phrasing guidance."""
+    spec = get_style_spec(style_id)
+    guidance = f" {spec.guidance}" if spec.guidance else ""
+    return f"Musical style: {spec.display_name} (id={spec.id}).{guidance}"
 
 try:
     import httpx

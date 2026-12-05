@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import StrEnum
+import random
 import re
 
 MIDI_MIN = 21  # A0
@@ -142,6 +143,237 @@ def get_instrument_spec(
 ) -> InstrumentSpec:
     """Return the `InstrumentSpec` for the given instrument (defaults to Tuba)."""
     return BRASS_INSTRUMENTS[normalize_instrument_id(instrument_id)]
+
+
+class BrassStyleId(StrEnum):
+    """Canonical identifiers for supported musical styles."""
+
+    RANDOM = "random"
+    BIG_BAND = "big_band"
+    BRASS_FANFARE = "brass_fanfare"
+    CLASSICAL_LYRICAL = "classical_lyrical"
+    ROMANTIC_EXPRESSIVE = "romantic_expressive"
+    JAZZ_SOLO = "jazz_solo"
+    MINIMALIST_PULSE = "minimalist_pulse"
+
+
+RANDOM_STYLE_ID = BrassStyleId.RANDOM.value
+DEFAULT_STYLE_ID = RANDOM_STYLE_ID
+
+
+@dataclass(frozen=True)
+class StyleSpec:
+    """Immutable specification for a selectable brass musical style."""
+
+    id: str
+    display_name: str
+    guidance: str = ""
+    key_pool: tuple[str, ...] = ()
+
+
+BRASS_STYLES: dict[str, StyleSpec] = {
+    BrassStyleId.BIG_BAND.value: StyleSpec(
+        id=BrassStyleId.BIG_BAND.value,
+        display_name="Big band",
+        guidance=(
+            "Swing-era big band brass solo: punchy syncopated horn kicks, swung eighth-note "
+            "lines, call-and-response riffs, blues inflections, crisp accents/marcato, and "
+            "driving shout-chorus energy."
+        ),
+        key_pool=(
+            "Bb major",
+            "Eb major",
+            "F major",
+            "Ab major",
+            "C minor",
+            "G minor",
+            "F minor",
+            "D minor",
+            "C major",
+        ),
+    ),
+    BrassStyleId.BRASS_FANFARE.value: StyleSpec(
+        id=BrassStyleId.BRASS_FANFARE.value,
+        display_name="Brass fanfare",
+        guidance=(
+            "Bold ceremonial brass fanfare: heroic fourths/fifths, triadic arpeggiations, "
+            "dotted rhythms, crisp marcato/accented attacks, and resonant brass cadence."
+        ),
+        key_pool=(
+            "Bb major",
+            "Eb major",
+            "F major",
+            "C major",
+            "G major",
+            "D major",
+            "Ab major",
+        ),
+    ),
+    BrassStyleId.CLASSICAL_LYRICAL.value: StyleSpec(
+        id=BrassStyleId.CLASSICAL_LYRICAL.value,
+        display_name="Classical lyrical",
+        guidance=(
+            "Balanced classical solo: singable cantabile phrases, clear 4-bar antecedent/"
+            "consequent arcs, diatonic passing motion, and clean legato/tenuto phrasing."
+        ),
+        key_pool=(
+            "C major",
+            "F major",
+            "Bb major",
+            "Eb major",
+            "G major",
+            "D major",
+            "A minor",
+            "D minor",
+            "G minor",
+        ),
+    ),
+    BrassStyleId.ROMANTIC_EXPRESSIVE.value: StyleSpec(
+        id=BrassStyleId.ROMANTIC_EXPRESSIVE.value,
+        display_name="Romantic expressive",
+        guidance=(
+            "Lush romantic brass solo: sweeping lyrical arcs, wide expressive dynamic swells, "
+            "chromatic appoggiaturas, rubato-like rhythmic flexibility, and warm sustained climaxes."
+        ),
+        key_pool=(
+            "Eb major",
+            "Ab major",
+            "Bb major",
+            "F major",
+            "Db major",
+            "C minor",
+            "G minor",
+            "D minor",
+            "F minor",
+        ),
+    ),
+    BrassStyleId.JAZZ_SOLO.value: StyleSpec(
+        id=BrassStyleId.JAZZ_SOLO.value,
+        display_name="Jazz solo",
+        guidance=(
+            "Improvisatory jazz brass solo: syncopated phrasing, chord-tone/guide-tone lines, "
+            "bebop chromatic enclosures, bluesy bends/turns, and dynamic conversational phrasing."
+        ),
+        key_pool=(
+            "Bb major",
+            "Eb major",
+            "F major",
+            "Ab major",
+            "C minor",
+            "G minor",
+            "F minor",
+            "D minor",
+            "C major",
+        ),
+    ),
+    BrassStyleId.MINIMALIST_PULSE.value: StyleSpec(
+        id=BrassStyleId.MINIMALIST_PULSE.value,
+        display_name="Minimalist pulse",
+        guidance=(
+            "Pulse-driven minimalist brass solo: steady rhythmic cells, gradual additive/subtractive "
+            "motif shifts, crisp ostinato patterns, and subtle harmonic phase changes."
+        ),
+        key_pool=(
+            "C major",
+            "F major",
+            "Bb major",
+            "G major",
+            "A minor",
+            "D minor",
+            "E minor",
+            "G minor",
+        ),
+    ),
+}
+
+BRASS_STYLE_LIST: tuple[StyleSpec, ...] = tuple(BRASS_STYLES.values())
+
+RANDOM_STYLE_SPEC = StyleSpec(
+    id=RANDOM_STYLE_ID,
+    display_name="Random",
+    guidance="Randomly select one of the six brass musical styles at composition start.",
+    key_pool=(),
+)
+
+BRASS_STYLE_OPTIONS: tuple[StyleSpec, ...] = (RANDOM_STYLE_SPEC, *BRASS_STYLE_LIST)
+
+_STYLE_ALIASES: dict[str, str] = {
+    "random": RANDOM_STYLE_ID,
+    "big_band": BrassStyleId.BIG_BAND.value,
+    "big band": BrassStyleId.BIG_BAND.value,
+    "big-band": BrassStyleId.BIG_BAND.value,
+    "brass_fanfare": BrassStyleId.BRASS_FANFARE.value,
+    "brass fanfare": BrassStyleId.BRASS_FANFARE.value,
+    "brass-fanfare": BrassStyleId.BRASS_FANFARE.value,
+    "classical_lyrical": BrassStyleId.CLASSICAL_LYRICAL.value,
+    "classical lyrical": BrassStyleId.CLASSICAL_LYRICAL.value,
+    "classical-lyrical": BrassStyleId.CLASSICAL_LYRICAL.value,
+    "romantic_expressive": BrassStyleId.ROMANTIC_EXPRESSIVE.value,
+    "romantic expressive": BrassStyleId.ROMANTIC_EXPRESSIVE.value,
+    "romantic-expressive": BrassStyleId.ROMANTIC_EXPRESSIVE.value,
+    "jazz_solo": BrassStyleId.JAZZ_SOLO.value,
+    "jazz solo": BrassStyleId.JAZZ_SOLO.value,
+    "jazz-solo": BrassStyleId.JAZZ_SOLO.value,
+    "minimalist_pulse": BrassStyleId.MINIMALIST_PULSE.value,
+    "minimalist pulse": BrassStyleId.MINIMALIST_PULSE.value,
+    "minimalist-pulse": BrassStyleId.MINIMALIST_PULSE.value,
+}
+
+
+def normalize_style_id(
+    value: str | BrassStyleId | StyleSpec | None,
+) -> str:
+    """Normalize a style identifier, alias, or spec to a canonical style ID."""
+    if value is None:
+        return DEFAULT_STYLE_ID
+    if isinstance(value, StyleSpec):
+        return value.id
+    if isinstance(value, BrassStyleId):
+        return value.value
+    if not isinstance(value, str):
+        raise ValueError(f"Style must be a str or StyleSpec, got {type(value).__name__}")
+    cleaned = re.sub(r"\s+", " ", value.strip().lower())
+    if not cleaned:
+        return DEFAULT_STYLE_ID
+    canonical = _STYLE_ALIASES.get(cleaned)
+    if canonical is not None:
+        return canonical
+    raise ValueError(
+        f"Unknown brass style {value!r}; expected one of {(RANDOM_STYLE_ID, *BRASS_STYLES)}"
+    )
+
+
+def get_style_spec(
+    style_id: str | BrassStyleId | StyleSpec | None = None,
+) -> StyleSpec:
+    """Return the `StyleSpec` for the given style (defaults to `Random`)."""
+    normalized = normalize_style_id(style_id)
+    if normalized == RANDOM_STYLE_ID:
+        return RANDOM_STYLE_SPEC
+    return BRASS_STYLES[normalized]
+
+
+def resolve_concrete_style_id(
+    style_id: str | BrassStyleId | StyleSpec | None = None,
+    rng: random.Random | None = None,
+) -> str:
+    """Resolve a user style (`'random'` or concrete) to one of the 6 concrete style IDs."""
+    normalized = normalize_style_id(style_id)
+    if normalized == RANDOM_STYLE_ID:
+        chooser = rng.choice if rng is not None else random.choice
+        return chooser(tuple(BRASS_STYLES.keys()))
+    return normalized
+
+
+def pick_key_for_style(
+    style_id: str | BrassStyleId | StyleSpec | None = None,
+    rng: random.Random | None = None,
+) -> str:
+    """Pick a brass-friendly key signature appropriate for the given style."""
+    concrete_id = resolve_concrete_style_id(style_id, rng=rng)
+    pool = BRASS_STYLES[concrete_id].key_pool or ("Bb major", "Eb major", "F major", "C major")
+    chooser = rng.choice if rng is not None else random.choice
+    return chooser(pool)
 
 _NOTE_NAMES_SHARP = (
     "C",
@@ -386,6 +618,8 @@ class BrassStateSnapshot:
     sound_good_verdict: str = ""
     beats_since_last_breath: float = 0.0
     air_remaining: float = 1.0
+    style: str = DEFAULT_STYLE_ID
+    musical_style: str = ""
 
 
 @dataclass
@@ -423,3 +657,5 @@ class ScheduledEvent:
     sound_good_verdict: str = ""
     beats_since_last_breath: float = 0.0
     air_remaining: float = 1.0
+    style: str = DEFAULT_STYLE_ID
+    musical_style: str = ""
