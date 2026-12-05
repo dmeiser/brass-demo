@@ -981,14 +981,14 @@ class PianoDemoWindow(Gtk.ApplicationWindow):
         self.error_banner.set_visible(False)
         root.append(self.error_banner)
 
-        # 3. Live Composition Scroll directly above the 88-Key Piano
+        # 3. Live Composition Scroll directly above the Brass Instrument Canvas
         scroll_frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         scroll_frame.add_css_class("piano-frame")
         self.composition_scroll = CompositionScrollCanvas(self.controller.snapshot)
         scroll_frame.append(self.composition_scroll)
         root.append(scroll_frame)
 
-        # 4. Live 88-Key Piano Canvas
+        # 4. Live Brass Instrument Canvas
         piano_frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         piano_frame.add_css_class("piano-frame")
         self.piano_canvas = PianoCanvas(self.controller.snapshot)

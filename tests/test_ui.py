@@ -1,4 +1,4 @@
-"""Unit tests for Composition Scroll, 88-key Cairo piano rendering, GTK4 UI controller, and CLI preview."""
+"""Unit tests for Composition Scroll, Cairo brass instrument rendering, GTK4 UI controller, and CLI preview."""
 
 from __future__ import annotations
 
@@ -1185,6 +1185,30 @@ class TestHeadlessCliOutput(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertTrue(cli_out.exists())
             self.assertTrue(cli_out.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
+
+    def test_brass_valve_fingering_and_narrow_instrument_rendering(self) -> None:
+        from piano_demo.piano_canvas import get_brass_valve_fingering
+
+        # Tuba open F3 (MIDI 53), 1st valve C4 (MIDI 60), 4th valve C2 (MIDI 36)
+        self.assertEqual(get_brass_valve_fingering("tuba", 53), ((), "Open"))
+        self.assertEqual(get_brass_valve_fingering("tuba", 60), ((1,), "1"))
+        self.assertEqual(get_brass_valve_fingering("tuba", 36), ((4,), "4"))
+
+        # Euphonium open Bb3 (MIDI 58), 1+2 A3 (MIDI 57 -> 2)
+        self.assertEqual(get_brass_valve_fingering("baritone_euphonium", 58), ((), "Open"))
+        self.assertEqual(get_brass_valve_fingering("baritone_euphonium", 57), ((2,), "2"))
+
+        # Trumpet 3-valve max (no 4th valve)
+        self.assertEqual(get_brass_valve_fingering("trumpet", 65), ((), "Open"))
+        valves_tpt, _ = get_brass_valve_fingering("trumpet", 60)
+        self.assertTrue(all(v in {1, 2, 3} for v in valves_tpt))
+
+        # Narrow width (< 540px) still renders all 3 instruments distinctly
+        narrow_surfaces = []
+        for inst_id in ("tuba", "baritone_euphonium", "trumpet"):
+            snap = build_sample_preview_snapshot(instrument=inst_id)
+            narrow_surfaces.append(bytes(render_piano_to_surface(snap, width=480, height=200).get_data()))
+        self.assertEqual(len(set(narrow_surfaces)), 3)
 
     def test_controller_set_instrument_propagates_to_engine_and_audio(self) -> None:
         cfg = AppConfig(

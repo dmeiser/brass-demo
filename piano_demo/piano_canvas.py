@@ -1,10 +1,10 @@
-"""Pure Cairo 88-key pitch reference & brass range renderer and GTK4 DrawingArea widget."""
+"""Pure Cairo brass instrument graphic, valve-fingering & register renderer, and GTK4 DrawingArea."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 import math
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import cairo
 import gi
@@ -15,11 +15,8 @@ from gi.repository import Gtk
 from piano_demo.models import (
     ActiveNote,
     MAX_NOTES_PER_VOICE,
-    MIDI_MAX,
-    MIDI_MIN,
     PedalState,
     PianoStateSnapshot,
-    is_black_key,
     midi_to_note_name,
 )
 
@@ -137,6 +134,7 @@ def format_instrument_range_text(instrument_id: Optional[str] = None) -> str:
     spec = get_brass_instrument_spec(instrument_id)
     return f"{spec.display_name} ({spec.note_min}–{spec.note_max})"
 
+
 # Studio color palette (RGB tuples in 0..1)
 BG_COLOR = (0.067, 0.082, 0.114)
 CHASSIS_COLOR = (0.043, 0.051, 0.075)
@@ -145,13 +143,13 @@ FELT_DARK = (0.35, 0.05, 0.07)
 FELT_MAIN = (0.62, 0.11, 0.14)
 FELT_HIGHLIGHT = (0.85, 0.22, 0.24)
 
-# V1 (Upper / Melody voice): warm amber
+# V1 (Lead voice): warm amber
 V1_LIGHT = (0.984, 0.573, 0.235)   # #fb923c
 V1_DARK = (0.918, 0.345, 0.047)    # #ea580c
 V1_BORDER = (0.996, 0.843, 0.667)  # #fed7aa
 V1_BG = (0.20, 0.11, 0.06)
 
-# V2 (Lower / Harmony-Bass voice): cool blue
+# V2 (Harmony/Bass voice): cool blue
 V2_LIGHT = (0.376, 0.647, 0.980)   # #60a5fa
 V2_DARK = (0.145, 0.388, 0.922)    # #2563eb
 V2_BORDER = (0.576, 0.773, 0.992)  # #93c5fd
@@ -164,13 +162,15 @@ BRASS_GOLD = (0.961, 0.741, 0.259)         # #f5bd42
 BRASS_GOLD_DARK = (0.659, 0.447, 0.094)    # #a87218
 BRASS_BG = (0.19, 0.14, 0.05)
 
-BLACK_KEY_OFFSETS = {
-    1: -0.08,  # C#
-    3: 0.08,   # D#
-    6: -0.10,  # F#
-    8: 0.0,    # G#
-    10: 0.10,  # A#
-}
+# Rich metallic brass tones for vector instrument rendering
+BRASS_SHINE = (0.996, 0.922, 0.635)
+BRASS_LIGHT = (0.953, 0.761, 0.294)
+BRASS_MID = (0.816, 0.565, 0.145)
+BRASS_SHADOW = (0.471, 0.298, 0.059)
+BRASS_DEEP = (0.255, 0.153, 0.027)
+SILVER_LIGHT = (0.910, 0.933, 0.965)
+SILVER_MID = (0.650, 0.695, 0.765)
+SILVER_DARK = (0.340, 0.380, 0.450)
 
 _STYLE_LABELS: Dict[str, Tuple[str, str]] = {
     "single_note": ("Melody", "Note"),
@@ -183,6 +183,66 @@ _STYLE_LABELS: Dict[str, Tuple[str, str]] = {
     "rest": ("Rest", "Rest"),
     "idle": ("Idle", "Idle"),
 }
+
+_SEMITONE_VALVE_COMBOS_3: Dict[int, Tuple[int, ...]] = {
+    0: (),
+    1: (2,),
+    2: (1,),
+    3: (1, 2),
+    4: (2, 3),
+    5: (1, 3),
+    6: (1, 2, 3),
+}
+
+_SEMITONE_VALVE_COMBOS_4: Dict[int, Tuple[int, ...]] = {
+    0: (),
+    1: (2,),
+    2: (1,),
+    3: (1, 2),
+    4: (2, 3),
+    5: (4,),
+    6: (2, 4),
+    7: (1, 4),
+    8: (1, 2, 4),
+    9: (2, 3, 4),
+    10: (1, 3, 4),
+    11: (1, 2, 3, 4),
+}
+
+_OPEN_HARMONICS: Dict[str, Tuple[int, ...]] = {
+    "tuba": (22, 34, 41, 46, 50, 53, 58, 62, 65, 70),
+    "baritone_euphonium": (34, 46, 53, 58, 62, 65, 68, 70, 74),
+    "trumpet": (58, 65, 70, 74, 77, 82, 86),  # Concert pitches for written Bb trumpet C4..E6
+}
+
+
+def get_brass_valve_fingering(
+    instrument_id: Optional[str],
+    midi: int,
+) -> Tuple[Tuple[int, ...], str]:
+    """Return `(pressed_valves, label)` for `midi` on the selected brass instrument."""
+    norm_id = normalize_brass_instrument_id(instrument_id)
+    harmonics = _OPEN_HARMONICS.get(norm_id, _OPEN_HARMONICS["tuba"])
+    use_4_valves = norm_id in {"tuba", "baritone_euphonium"}
+    combo_map = _SEMITONE_VALVE_COMBOS_4 if use_4_valves else _SEMITONE_VALVE_COMBOS_3
+    max_drop = 11 if use_4_valves else 6
+
+    chosen_drop = 0
+    for harmonic in harmonics:
+        if harmonic >= midi:
+            drop = harmonic - midi
+            if drop <= max_drop:
+                chosen_drop = drop
+                break
+            chosen_drop = max_drop
+            break
+    else:
+        chosen_drop = 0
+
+    valves = combo_map.get(chosen_drop, ())
+    if not valves:
+        return (), "Open"
+    return valves, "+".join(str(v) for v in valves)
 
 
 def format_style_label(style: Optional[str], compact: bool = False) -> str:
@@ -209,32 +269,6 @@ def _voice_palette(
     if _normalize_voice(voice) == "V2":
         return V2_LIGHT, V2_DARK, V2_BORDER, V2_BG
     return V1_LIGHT, V1_DARK, V1_BORDER, V1_BG
-
-
-def _rounded_bottom_rect(
-    ctx: cairo.Context,
-    x: float,
-    y: float,
-    w: float,
-    h: float,
-    radius: float,
-) -> None:
-    """Trace a rectangle with rounded bottom corners."""
-    r = max(0.0, min(radius, w / 2.0, h / 2.0))
-    ctx.new_sub_path()
-    ctx.move_to(x, y)
-    ctx.line_to(x + w, y)
-    ctx.line_to(x + w, y + h - r)
-    if r > 0:
-        ctx.arc(x + w - r, y + h - r, r, 0.0, math.pi / 2.0)
-    else:
-        ctx.line_to(x + w, y + h)
-    ctx.line_to(x + r, y + h)
-    if r > 0:
-        ctx.arc(x + r, y + h - r, r, math.pi / 2.0, math.pi)
-    else:
-        ctx.line_to(x, y + h)
-    ctx.close_path()
 
 
 def _rounded_rect(
@@ -282,6 +316,35 @@ def _draw_centered_text(
     ctx.move_to(tx, ty)
     ctx.show_text(text)
     ctx.restore()
+
+
+def _draw_left_text(
+    ctx: cairo.Context,
+    text: str,
+    x: float,
+    cy: float,
+    font_size: float,
+    color: Tuple[float, float, float, float] | Tuple[float, float, float],
+    bold: bool = False,
+) -> float:
+    """Draw text left-aligned at `x`, vertically centered at `cy`. Returns text width."""
+    ctx.save()
+    ctx.select_font_face(
+        "Sans",
+        cairo.FONT_SLANT_NORMAL,
+        cairo.FONT_WEIGHT_BOLD if bold else cairo.FONT_WEIGHT_NORMAL,
+    )
+    ctx.set_font_size(font_size)
+    ext = ctx.text_extents(text)
+    if len(color) == 4:
+        ctx.set_source_rgba(*color)
+    else:
+        ctx.set_source_rgb(*color)
+    ty = cy - (ext.height / 2.0 + ext.y_bearing)
+    ctx.move_to(x, ty)
+    ctx.show_text(text)
+    ctx.restore()
+    return ext.width
 
 
 def _collect_active_notes(snapshot: PianoStateSnapshot) -> Dict[int, ActiveNote]:
@@ -427,7 +490,6 @@ def _draw_subdivision_grid_pill(
     pill_x = left_edge + (avail_w - pill_w) / 2.0
     pill_y = cy - pill_h / 2.0
 
-    # Outer capsule
     _rounded_rect(ctx, pill_x, pill_y, pill_w, pill_h, 5.5)
     if is_playing:
         ctx.set_source_rgb(0.05, 0.12, 0.17)
@@ -462,13 +524,11 @@ def _draw_subdivision_grid_pill(
         if is_active:
             grad = cairo.LinearGradient(0.0, cell_y, 0.0, cell_y + cell_h)
             if idx == 0:
-                # Warm gold highlight for downbeat '1'
                 grad.add_color_stop_rgb(0.0, 0.984, 0.780, 0.180)
                 grad.add_color_stop_rgb(1.0, 0.851, 0.530, 0.035)
                 border_rgb = (1.0, 0.918, 0.600)
                 txt_rgb = (0.05, 0.07, 0.11)
             else:
-                # Bright cyan highlight for 'e', '&', 'a'
                 grad.add_color_stop_rgb(0.0, 0.090, 0.780, 0.900)
                 grad.add_color_stop_rgb(1.0, 0.025, 0.480, 0.620)
                 border_rgb = (0.620, 0.960, 1.0)
@@ -509,7 +569,6 @@ def _draw_top_hud(
     font_sz = max(9.0, min(11.2, header_h * 0.31))
     spec = get_brass_instrument_spec(getattr(snapshot, "instrument", DEFAULT_BRASS_INSTRUMENT_ID))
 
-    # Left side: Active brass instrument range pill + Voice color legend
     x = 14.0
     compact_legend = width < 960.0
     pill_h = min(24.0, max(19.0, header_h - 8.0))
@@ -572,7 +631,6 @@ def _draw_top_hud(
         x += ext.width + (8.0 if compact_legend else 12.0)
     ctx.restore()
 
-    # Right side: Active articulation/hold badges (when active) + V2 / V1 voice polyphony pills
     pedals = snapshot.pedals or PedalState()
     right_x = width - 14.0
     min_left_x = x + 6.0
@@ -643,7 +701,6 @@ def _draw_top_hud(
         max_notes=v1_max,
     )
 
-    # Center 16th-note (1 e & a) subdivision indicator cleanly between legend and voice pills
     _draw_subdivision_grid_pill(
         ctx=ctx,
         left_edge=min_left_x,
@@ -654,20 +711,790 @@ def _draw_top_hud(
     )
 
 
+def _brass_linear_grad(
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+) -> cairo.LinearGradient:
+    grad = cairo.LinearGradient(x0, y0, x1, y1)
+    grad.add_color_stop_rgb(0.0, *BRASS_SHADOW)
+    grad.add_color_stop_rgb(0.25, *BRASS_LIGHT)
+    grad.add_color_stop_rgb(0.45, *BRASS_SHINE)
+    grad.add_color_stop_rgb(0.72, *BRASS_MID)
+    grad.add_color_stop_rgb(1.0, *BRASS_SHADOW)
+    return grad
+
+
+def _draw_bell_sound_waves(
+    ctx: cairo.Context,
+    cx: float,
+    cy: float,
+    base_r: float,
+    angle_start: float,
+    angle_end: float,
+    glow_rgb: Tuple[float, float, float],
+    active: bool,
+) -> None:
+    """Draw subtle acoustic wave arcs and glow around the brass bell when playing."""
+    if not active:
+        return
+    ctx.save()
+    glow = cairo.RadialGradient(cx, cy, base_r * 0.15, cx, cy, base_r * 2.1)
+    glow.add_color_stop_rgba(0.0, glow_rgb[0], glow_rgb[1], glow_rgb[2], 0.28)
+    glow.add_color_stop_rgba(0.55, glow_rgb[0], glow_rgb[1], glow_rgb[2], 0.08)
+    glow.add_color_stop_rgba(1.0, glow_rgb[0], glow_rgb[1], glow_rgb[2], 0.0)
+    ctx.set_source(glow)
+    ctx.new_sub_path()
+    ctx.arc(cx, cy, base_r * 2.1, 0.0, 2.0 * math.pi)
+    ctx.fill()
+
+    for idx, mult in enumerate((1.15, 1.50, 1.85)):
+        alpha = 0.55 - idx * 0.15
+        ctx.set_source_rgba(glow_rgb[0], glow_rgb[1], glow_rgb[2], alpha)
+        ctx.set_line_width(2.0 - idx * 0.35)
+        ctx.set_line_cap(cairo.LINE_CAP_ROUND)
+        ctx.new_sub_path()
+        ctx.arc(cx, cy, base_r * mult, angle_start, angle_end)
+        ctx.stroke()
+    ctx.restore()
+
+
+def _draw_piston_valve(
+    ctx: cairo.Context,
+    cx: float,
+    top_y: float,
+    casing_w: float,
+    casing_h: float,
+    valve_num: int,
+    valve_color: Optional[Tuple[float, float, float]],
+    vertical: bool = True,
+) -> None:
+    """Draw a single brass piston valve casing, stem, and pearl button (depressed when active)."""
+    is_pressed = valve_color is not None
+    depress = (casing_h * 0.14) if is_pressed else 0.0
+
+    ctx.save()
+    # Valve casing body
+    _rounded_rect(ctx, cx - casing_w * 0.5, top_y, casing_w, casing_h, casing_w * 0.28)
+    casing_grad = _brass_linear_grad(cx - casing_w * 0.5, top_y, cx + casing_w * 0.5, top_y)
+    ctx.set_source(casing_grad)
+    ctx.fill_preserve()
+    if is_pressed and valve_color is not None:
+        ctx.set_source_rgba(valve_color[0], valve_color[1], valve_color[2], 0.90)
+        ctx.set_line_width(1.6)
+    else:
+        ctx.set_source_rgb(*BRASS_DEEP)
+        ctx.set_line_width(1.0)
+    ctx.stroke()
+
+    # Bottom cap
+    cap_h = max(3.5, casing_h * 0.12)
+    _rounded_rect(ctx, cx - casing_w * 0.55, top_y + casing_h - cap_h * 0.4, casing_w * 1.1, cap_h, 2.0)
+    ctx.set_source_rgb(*BRASS_SHADOW)
+    ctx.fill_preserve()
+    ctx.set_source_rgb(*BRASS_DEEP)
+    ctx.set_line_width(0.8)
+    ctx.stroke()
+
+    # Top valve cap
+    _rounded_rect(ctx, cx - casing_w * 0.55, top_y - cap_h * 0.5, casing_w * 1.1, cap_h, 2.0)
+    ctx.set_source_rgb(*BRASS_MID)
+    ctx.fill_preserve()
+    ctx.set_source_rgb(*BRASS_DEEP)
+    ctx.set_line_width(0.8)
+    ctx.stroke()
+
+    # Silver piston stem + finger button
+    stem_h = max(6.0, casing_h * 0.24) - depress
+    stem_w = max(2.5, casing_w * 0.30)
+    stem_y = top_y - cap_h * 0.5 - stem_h
+    ctx.set_source_rgb(*SILVER_MID)
+    ctx.rectangle(cx - stem_w * 0.5, stem_y, stem_w, stem_h)
+    ctx.fill()
+
+    btn_w = casing_w * 1.12
+    btn_h = max(4.5, casing_h * 0.14)
+    _rounded_rect(ctx, cx - btn_w * 0.5, stem_y - btn_h, btn_w, btn_h, btn_h * 0.45)
+    if is_pressed and valve_color is not None:
+        ctx.set_source_rgb(*valve_color)
+        ctx.fill_preserve()
+        ctx.set_source_rgb(1.0, 1.0, 1.0)
+        ctx.set_line_width(1.1)
+        ctx.stroke()
+    else:
+        ctx.set_source_rgb(*SILVER_LIGHT)
+        ctx.fill_preserve()
+        ctx.set_source_rgb(*SILVER_DARK)
+        ctx.set_line_width(0.9)
+        ctx.stroke()
+
+    # Valve number badge on casing (high-contrast dark numeral on brass)
+    _draw_centered_text(
+        ctx,
+        str(valve_num),
+        cx,
+        top_y + casing_h * 0.5,
+        max(8.0, min(11.5, casing_w * 0.72)),
+        (0.10, 0.06, 0.01),
+        bold=True,
+    )
+    ctx.restore()
+
+
+def _draw_tuba_graphic(
+    ctx: cairo.Context,
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    valve_colors: Dict[int, Tuple[float, float, float]],
+    glow_rgb: Optional[Tuple[float, float, float]],
+) -> None:
+    """Draw a recognizable upright concert Tuba with wide flared bell, coiled tubing, and 4 valves."""
+    ctx.save()
+    scale = min(w / 320.0, h / 195.0)
+    cx = x + w * 0.50
+    cy = y + h * 0.53
+    ctx.translate(cx, cy)
+    ctx.scale(scale, scale)
+
+    # Acoustic aura from upright bell
+    _draw_bell_sound_waves(
+        ctx,
+        -52.0,
+        -72.0,
+        46.0,
+        -math.pi * 0.85,
+        -math.pi * 0.15,
+        glow_rgb or V1_LIGHT,
+        active=glow_rgb is not None,
+    )
+
+    # Outer main tuba body loop (large oval bugle)
+    ctx.save()
+    ctx.set_line_cap(cairo.LINE_CAP_ROUND)
+    ctx.set_line_join(cairo.LINE_JOIN_ROUND)
+
+    # Outer main bow & body tubing
+    ctx.new_sub_path()
+    ctx.move_to(-46.0, -24.0)
+    ctx.curve_to(-58.0, 35.0, -82.0, 74.0, -18.0, 78.0)
+    ctx.curve_to(62.0, 82.0, 82.0, 48.0, 80.0, -6.0)
+    ctx.curve_to(78.0, -54.0, 40.0, -70.0, -6.0, -56.0)
+    ctx.curve_to(-32.0, -48.0, -34.0, -24.0, -24.0, 4.0)
+
+    # Dark shadow stroke underneath for 3D depth
+    ctx.set_source_rgb(*BRASS_DEEP)
+    ctx.set_line_width(24.0)
+    ctx.stroke_preserve()
+
+    # Main brass tube body
+    body_grad = _brass_linear_grad(-80.0, -70.0, 85.0, 80.0)
+    ctx.set_source(body_grad)
+    ctx.set_line_width(20.0)
+    ctx.stroke_preserve()
+
+    # Specular highlight along outer wrap
+    ctx.set_source_rgba(1.0, 0.97, 0.80, 0.42)
+    ctx.set_line_width(4.5)
+    ctx.stroke()
+
+    # Inner coiled tuning slide loop
+    ctx.new_sub_path()
+    ctx.move_to(-18.0, 46.0)
+    ctx.curve_to(12.0, 58.0, 52.0, 50.0, 52.0, 12.0)
+    ctx.curve_to(52.0, -22.0, 22.0, -38.0, -8.0, -28.0)
+    ctx.set_source_rgb(*BRASS_DEEP)
+    ctx.set_line_width(13.5)
+    ctx.stroke_preserve()
+    ctx.set_source(body_grad)
+    ctx.set_line_width(10.5)
+    ctx.stroke()
+
+    # Leadpipe + silver mouthpiece on the right side
+    ctx.new_sub_path()
+    ctx.move_to(56.0, 4.0)
+    ctx.curve_to(88.0, 4.0, 108.0, -14.0, 118.0, -36.0)
+    ctx.set_source_rgb(*BRASS_DEEP)
+    ctx.set_line_width(8.5)
+    ctx.stroke_preserve()
+    ctx.set_source(body_grad)
+    ctx.set_line_width(6.2)
+    ctx.stroke()
+
+    # Mouthpiece cup
+    ctx.save()
+    ctx.translate(120.0, -40.0)
+    ctx.rotate(-0.95)
+    ctx.move_to(-6.0, -5.0)
+    ctx.line_to(6.0, -5.0)
+    ctx.line_to(3.0, 4.0)
+    ctx.line_to(-3.0, 4.0)
+    ctx.close_path()
+    ctx.set_source_rgb(*SILVER_LIGHT)
+    ctx.fill_preserve()
+    ctx.set_source_rgb(*SILVER_DARK)
+    ctx.set_line_width(1.0)
+    ctx.stroke()
+    ctx.restore()
+
+    # Large upright flared Tuba bell (top-left)
+    ctx.new_sub_path()
+    ctx.move_to(-66.0, -18.0)
+    ctx.curve_to(-72.0, -44.0, -90.0, -64.0, -102.0, -76.0)
+    ctx.line_to(-4.0, -76.0)
+    ctx.curve_to(-16.0, -62.0, -30.0, -42.0, -32.0, -18.0)
+    ctx.close_path()
+    bell_grad = _brass_linear_grad(-102.0, -76.0, -4.0, -76.0)
+    ctx.set_source(bell_grad)
+    ctx.fill_preserve()
+    ctx.set_source_rgb(*BRASS_DEEP)
+    ctx.set_line_width(1.8)
+    ctx.stroke()
+
+    # Bell rim & dark interior throat ellipse
+    ctx.save()
+    ctx.translate(-53.0, -76.0)
+    ctx.scale(1.0, 0.22)
+    ctx.arc(0.0, 0.0, 49.0, 0.0, 2.0 * math.pi)
+    ctx.set_source_rgb(*BRASS_SHINE)
+    ctx.fill_preserve()
+    ctx.set_source_rgb(*BRASS_DEEP)
+    ctx.set_line_width(2.0)
+    ctx.stroke()
+
+    ctx.arc(0.0, 1.0, 41.0, 0.0, 2.0 * math.pi)
+    throat = cairo.RadialGradient(0.0, 2.0, 4.0, 0.0, 0.0, 42.0)
+    throat.add_color_stop_rgb(0.0, 0.07, 0.04, 0.01)
+    throat.add_color_stop_rgb(0.75, 0.24, 0.13, 0.03)
+    throat.add_color_stop_rgb(1.0, *BRASS_SHADOW)
+    ctx.set_source(throat)
+    ctx.fill()
+    ctx.restore()
+
+    # 4-valve cluster in center-right
+    valve_xs = (-6.0, 11.0, 28.0, 45.0)
+    for idx, vx in enumerate(valve_xs, start=1):
+        _draw_piston_valve(
+            ctx,
+            cx=vx,
+            top_y=-14.0,
+            casing_w=13.0,
+            casing_h=44.0,
+            valve_num=idx,
+            valve_color=valve_colors.get(idx),
+        )
+
+    ctx.restore()
+    ctx.restore()
+
+
+def _draw_euphonium_graphic(
+    ctx: cairo.Context,
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    valve_colors: Dict[int, Tuple[float, float, float]],
+    glow_rgb: Optional[Tuple[float, float, float]],
+) -> None:
+    """Draw a recognizable Baritone / Euphonium with medium upright bell, compact wrap, and 4 valves."""
+    ctx.save()
+    scale = min(w / 300.0, h / 190.0)
+    cx = x + w * 0.50
+    cy = y + h * 0.54
+    ctx.translate(cx, cy)
+    ctx.scale(scale, scale)
+
+    _draw_bell_sound_waves(
+        ctx,
+        -38.0,
+        -70.0,
+        36.0,
+        -math.pi * 0.85,
+        -math.pi * 0.15,
+        glow_rgb or V1_LIGHT,
+        active=glow_rgb is not None,
+    )
+
+    ctx.save()
+    ctx.set_line_cap(cairo.LINE_CAP_ROUND)
+    ctx.set_line_join(cairo.LINE_JOIN_ROUND)
+
+    # Compact upright oval body wrap (narrower & taller proportion than Tuba)
+    ctx.new_sub_path()
+    ctx.move_to(-32.0, -20.0)
+    ctx.curve_to(-40.0, 32.0, -48.0, 72.0, -4.0, 74.0)
+    ctx.curve_to(44.0, 76.0, 56.0, 44.0, 54.0, -4.0)
+    ctx.curve_to(52.0, -42.0, 26.0, -56.0, -4.0, -44.0)
+    ctx.curve_to(-22.0, -36.0, -22.0, -14.0, -16.0, 8.0)
+
+    body_grad = _brass_linear_grad(-52.0, -60.0, 60.0, 75.0)
+    ctx.set_source_rgb(*BRASS_DEEP)
+    ctx.set_line_width(17.0)
+    ctx.stroke_preserve()
+    ctx.set_source(body_grad)
+    ctx.set_line_width(14.0)
+    ctx.stroke_preserve()
+    ctx.set_source_rgba(1.0, 0.97, 0.80, 0.40)
+    ctx.set_line_width(3.2)
+    ctx.stroke()
+
+    # Compensating inner tuning loop
+    ctx.new_sub_path()
+    ctx.move_to(-10.0, 44.0)
+    ctx.curve_to(12.0, 52.0, 34.0, 42.0, 34.0, 12.0)
+    ctx.curve_to(34.0, -14.0, 14.0, -26.0, -6.0, -20.0)
+    ctx.set_source_rgb(*BRASS_DEEP)
+    ctx.set_line_width(10.0)
+    ctx.stroke_preserve()
+    ctx.set_source(body_grad)
+    ctx.set_line_width(7.8)
+    ctx.stroke()
+
+    # Curved leadpipe + mouthpiece on the right
+    ctx.new_sub_path()
+    ctx.move_to(38.0, -2.0)
+    ctx.curve_to(68.0, -2.0, 86.0, -18.0, 94.0, -38.0)
+    ctx.set_source_rgb(*BRASS_DEEP)
+    ctx.set_line_width(7.2)
+    ctx.stroke_preserve()
+    ctx.set_source(body_grad)
+    ctx.set_line_width(5.2)
+    ctx.stroke()
+
+    ctx.save()
+    ctx.translate(96.0, -42.0)
+    ctx.rotate(-0.90)
+    ctx.move_to(-5.0, -4.5)
+    ctx.line_to(5.0, -4.5)
+    ctx.line_to(2.5, 3.5)
+    ctx.line_to(-2.5, 3.5)
+    ctx.close_path()
+    ctx.set_source_rgb(*SILVER_LIGHT)
+    ctx.fill_preserve()
+    ctx.set_source_rgb(*SILVER_DARK)
+    ctx.set_line_width(0.9)
+    ctx.stroke()
+    ctx.restore()
+
+    # Medium upright flared bell (distinctly narrower than Tuba)
+    ctx.new_sub_path()
+    ctx.move_to(-46.0, -16.0)
+    ctx.curve_to(-52.0, -40.0, -64.0, -60.0, -72.0, -72.0)
+    ctx.line_to(-4.0, -72.0)
+    ctx.curve_to(-12.0, -58.0, -22.0, -38.0, -22.0, -16.0)
+    ctx.close_path()
+    bell_grad = _brass_linear_grad(-72.0, -72.0, -4.0, -72.0)
+    ctx.set_source(bell_grad)
+    ctx.fill_preserve()
+    ctx.set_source_rgb(*BRASS_DEEP)
+    ctx.set_line_width(1.6)
+    ctx.stroke()
+
+    # Bell rim & throat
+    ctx.save()
+    ctx.translate(-38.0, -72.0)
+    ctx.scale(1.0, 0.22)
+    ctx.arc(0.0, 0.0, 34.0, 0.0, 2.0 * math.pi)
+    ctx.set_source_rgb(*BRASS_SHINE)
+    ctx.fill_preserve()
+    ctx.set_source_rgb(*BRASS_DEEP)
+    ctx.set_line_width(1.8)
+    ctx.stroke()
+
+    ctx.arc(0.0, 1.0, 28.0, 0.0, 2.0 * math.pi)
+    throat = cairo.RadialGradient(0.0, 2.0, 3.0, 0.0, 0.0, 29.0)
+    throat.add_color_stop_rgb(0.0, 0.07, 0.04, 0.01)
+    throat.add_color_stop_rgb(0.75, 0.24, 0.13, 0.03)
+    throat.add_color_stop_rgb(1.0, *BRASS_SHADOW)
+    ctx.set_source(throat)
+    ctx.fill()
+    ctx.restore()
+
+    # 3 top-action valves + 4th compensating valve
+    for idx, vx in enumerate((-6.0, 10.0, 26.0, 42.0), start=1):
+        _draw_piston_valve(
+            ctx,
+            cx=vx,
+            top_y=-14.0,
+            casing_w=12.0,
+            casing_h=40.0,
+            valve_num=idx,
+            valve_color=valve_colors.get(idx),
+        )
+
+    ctx.restore()
+    ctx.restore()
+
+
+def _draw_trumpet_graphic(
+    ctx: cairo.Context,
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    valve_colors: Dict[int, Tuple[float, float, float]],
+    glow_rgb: Optional[Tuple[float, float, float]],
+) -> None:
+    """Draw a recognizable horizontal Bb Trumpet with leadpipe, 3 piston valves, and flared bell."""
+    ctx.save()
+    scale = min(w / 340.0, h / 160.0)
+    cx = x + w * 0.49
+    cy = y + h * 0.54
+    ctx.translate(cx, cy)
+    ctx.scale(scale, scale)
+
+    # Sound waves projecting right from horizontal bell
+    _draw_bell_sound_waves(
+        ctx,
+        134.0,
+        -16.0,
+        36.0,
+        -math.pi * 0.36,
+        math.pi * 0.36,
+        glow_rgb or V1_LIGHT,
+        active=glow_rgb is not None,
+    )
+
+    ctx.save()
+    ctx.set_line_cap(cairo.LINE_CAP_ROUND)
+    ctx.set_line_join(cairo.LINE_JOIN_ROUND)
+
+    body_grad = _brass_linear_grad(-140.0, -40.0, 140.0, 40.0)
+
+    # Lower tuning slide loop (below valve cluster)
+    ctx.new_sub_path()
+    ctx.move_to(-120.0, 4.0)
+    ctx.line_to(36.0, 4.0)
+    ctx.curve_to(60.0, 4.0, 62.0, 26.0, 36.0, 26.0)
+    ctx.line_to(-46.0, 26.0)
+    ctx.curve_to(-64.0, 26.0, -64.0, 4.0, -46.0, 4.0)
+    ctx.set_source_rgb(*BRASS_DEEP)
+    ctx.set_line_width(8.5)
+    ctx.stroke_preserve()
+    ctx.set_source(body_grad)
+    ctx.set_line_width(6.2)
+    ctx.stroke()
+
+    # 3rd valve slide finger ring
+    ctx.new_sub_path()
+    ctx.arc(-50.0, 35.0, 7.5, 0.0, 2.0 * math.pi)
+    ctx.set_source_rgb(*BRASS_MID)
+    ctx.set_line_width(2.4)
+    ctx.stroke()
+
+    # Upper bell pipe extending horizontally to the right
+    ctx.new_sub_path()
+    ctx.move_to(-22.0, -16.0)
+    ctx.line_to(74.0, -16.0)
+    ctx.set_source_rgb(*BRASS_DEEP)
+    ctx.set_line_width(9.0)
+    ctx.stroke_preserve()
+    ctx.set_source(body_grad)
+    ctx.set_line_width(6.8)
+    ctx.stroke()
+
+    # Cross-braces connecting upper & lower tubes
+    for bx in (-36.0, 28.0):
+        ctx.new_sub_path()
+        ctx.move_to(bx, -16.0)
+        ctx.line_to(bx, 4.0)
+        ctx.set_source_rgb(*BRASS_SHADOW)
+        ctx.set_line_width(3.2)
+        ctx.stroke()
+
+    # Flared Trumpet Bell on the right
+    ctx.new_sub_path()
+    ctx.move_to(70.0, -20.0)
+    ctx.curve_to(98.0, -22.0, 120.0, -36.0, 134.0, -48.0)
+    ctx.line_to(134.0, 16.0)
+    ctx.curve_to(120.0, 4.0, 98.0, -10.0, 70.0, -12.0)
+    ctx.close_path()
+    bell_grad = _brass_linear_grad(70.0, -48.0, 70.0, 16.0)
+    ctx.set_source(bell_grad)
+    ctx.fill_preserve()
+    ctx.set_source_rgb(*BRASS_DEEP)
+    ctx.set_line_width(1.6)
+    ctx.stroke()
+
+    # Bell rim & throat ellipse
+    ctx.save()
+    ctx.translate(134.0, -16.0)
+    ctx.scale(0.22, 1.0)
+    ctx.arc(0.0, 0.0, 32.0, 0.0, 2.0 * math.pi)
+    ctx.set_source_rgb(*BRASS_SHINE)
+    ctx.fill_preserve()
+    ctx.set_source_rgb(*BRASS_DEEP)
+    ctx.set_line_width(1.8)
+    ctx.stroke()
+
+    ctx.arc(-1.0, 0.0, 26.0, 0.0, 2.0 * math.pi)
+    throat = cairo.RadialGradient(-2.0, 0.0, 3.0, 0.0, 0.0, 27.0)
+    throat.add_color_stop_rgb(0.0, 0.07, 0.04, 0.01)
+    throat.add_color_stop_rgb(0.75, 0.24, 0.13, 0.03)
+    throat.add_color_stop_rgb(1.0, *BRASS_SHADOW)
+    ctx.set_source(throat)
+    ctx.fill()
+    ctx.restore()
+
+    # Silver mouthpiece on the far left
+    ctx.new_sub_path()
+    ctx.move_to(-144.0, -4.0)
+    ctx.line_to(-134.0, 0.0)
+    ctx.line_to(-120.0, 1.0)
+    ctx.line_to(-120.0, 7.0)
+    ctx.line_to(-134.0, 8.0)
+    ctx.line_to(-144.0, 12.0)
+    ctx.close_path()
+    ctx.set_source_rgb(*SILVER_LIGHT)
+    ctx.fill_preserve()
+    ctx.set_source_rgb(*SILVER_DARK)
+    ctx.set_line_width(1.1)
+    ctx.stroke()
+
+    # 3 Piston Valves in center
+    for idx, vx in enumerate((-18.0, -2.0, 14.0), start=1):
+        _draw_piston_valve(
+            ctx,
+            cx=vx,
+            top_y=-24.0,
+            casing_w=12.5,
+            casing_h=44.0,
+            valve_num=idx,
+            valve_color=valve_colors.get(idx),
+        )
+
+    ctx.restore()
+    ctx.restore()
+
+
+def _draw_telemetry_panel(
+    ctx: cairo.Context,
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    snapshot: PianoStateSnapshot,
+    inst_spec: Any,
+    active_notes: List[ActiveNote],
+) -> None:
+    """Draw valve fingering readout, active V1/V2 note chips, and brass pitch-register bar."""
+    inst_id = normalize_brass_instrument_id(getattr(inst_spec, "id", DEFAULT_BRASS_INSTRUMENT_ID))
+    num_valves = 3 if inst_id == "trumpet" else 4
+
+    # Subtle divider line on the left of telemetry panel
+    ctx.save()
+    ctx.set_source_rgba(CHASSIS_BORDER[0], CHASSIS_BORDER[1], CHASSIS_BORDER[2], 0.75)
+    ctx.set_line_width(1.0)
+    ctx.move_to(x - 8.0, y + 10.0)
+    ctx.line_to(x - 8.0, y + h - 10.0)
+    ctx.stroke()
+    ctx.restore()
+
+    v1_notes = sorted(
+        [n for n in active_notes if _normalize_voice(getattr(n, "voice", "V1")) == "V1"],
+        key=lambda n: n.midi,
+        reverse=True,
+    )
+    v2_notes = sorted(
+        [n for n in active_notes if _normalize_voice(getattr(n, "voice", "V1")) == "V2"],
+        key=lambda n: n.midi,
+        reverse=True,
+    )
+
+    primary_note = v1_notes[0] if v1_notes else (v2_notes[0] if v2_notes else None)
+    if primary_note is not None:
+        primary_valves, primary_combo = get_brass_valve_fingering(inst_id, primary_note.midi)
+        primary_voice = _normalize_voice(getattr(primary_note, "voice", "V1"))
+        primary_color = V2_LIGHT if primary_voice == "V2" else V1_LIGHT
+        primary_name = primary_note.note_name or midi_to_note_name(primary_note.midi)
+    else:
+        primary_valves, primary_combo = (), "Idle"
+        primary_voice = "V1"
+        primary_color = (0.50, 0.56, 0.66)
+        primary_name = "—"
+
+    # Row 1: Valve Fingering Indicator + Primary Pitch
+    row1_h = min(44.0, max(32.0, h * 0.27))
+    row1_y = y + 8.0
+    _rounded_rect(ctx, x, row1_y, w, row1_h, 6.0)
+    ctx.set_source_rgb(0.062, 0.075, 0.108)
+    ctx.fill_preserve()
+    ctx.set_source_rgb(*CHASSIS_BORDER)
+    ctx.set_line_width(1.0)
+    ctx.stroke()
+
+    label_x = x + 10.0
+    _draw_left_text(
+        ctx,
+        "VALVES",
+        label_x,
+        row1_y + row1_h * 0.34,
+        max(7.8, min(9.2, row1_h * 0.22)),
+        (0.56, 0.62, 0.72),
+        bold=True,
+    )
+    _draw_left_text(
+        ctx,
+        f"{primary_name} · {primary_combo}" if primary_note else "Ready",
+        label_x,
+        row1_y + row1_h * 0.68,
+        max(9.0, min(11.5, row1_h * 0.28)),
+        primary_color if primary_note else (0.56, 0.62, 0.72),
+        bold=True,
+    )
+
+    btn_r = min(13.0, max(9.5, row1_h * 0.31))
+    btn_gap = 6.0
+    btns_right = x + w - 10.0
+    for v_idx in range(num_valves, 0, -1):
+        bx = btns_right - btn_r
+        by = row1_y + row1_h * 0.5
+        is_down = v_idx in primary_valves
+        ctx.save()
+        ctx.new_sub_path()
+        ctx.arc(bx, by, btn_r, 0.0, 2.0 * math.pi)
+        if is_down:
+            ctx.set_source_rgb(*primary_color)
+            ctx.fill_preserve()
+            ctx.set_source_rgb(1.0, 1.0, 1.0)
+            ctx.set_line_width(1.2)
+            ctx.stroke()
+            txt_rgb = (0.05, 0.07, 0.11)
+        else:
+            ctx.set_source_rgb(0.10, 0.12, 0.18)
+            ctx.fill_preserve()
+            ctx.set_source_rgb(0.24, 0.29, 0.38)
+            ctx.set_line_width(1.0)
+            ctx.stroke()
+            txt_rgb = (0.52, 0.58, 0.68)
+        ctx.restore()
+        _draw_centered_text(ctx, str(v_idx), bx, by, btn_r * 0.95, txt_rgb, bold=True)
+        btns_right -= (btn_r * 2.0 + btn_gap)
+
+    # Row 2: Active V1 & V2 Note Chips
+    row2_y = row1_y + row1_h + 8.0
+    row2_h = max(44.0, h - (row1_h + 52.0))
+    _rounded_rect(ctx, x, row2_y, w, row2_h, 6.0)
+    ctx.set_source_rgb(0.055, 0.068, 0.098)
+    ctx.fill_preserve()
+    ctx.set_source_rgb(*CHASSIS_BORDER)
+    ctx.set_line_width(1.0)
+    ctx.stroke()
+
+    lane_h = row2_h * 0.5
+    for lane_idx, (voice_tag, notes_list) in enumerate((("V1", v1_notes), ("V2", v2_notes))):
+        ly = row2_y + lane_idx * lane_h + lane_h * 0.5
+        light_rgb, _dark_rgb, border_rgb, bg_rgb = _voice_palette(voice_tag)
+
+        # Voice badge
+        badge_w = 28.0
+        badge_h = min(19.0, lane_h - 6.0)
+        _rounded_rect(ctx, x + 8.0, ly - badge_h * 0.5, badge_w, badge_h, 4.0)
+        ctx.set_source_rgb(*bg_rgb)
+        ctx.fill_preserve()
+        ctx.set_source_rgb(*light_rgb)
+        ctx.set_line_width(1.0)
+        ctx.stroke()
+        _draw_centered_text(ctx, voice_tag, x + 8.0 + badge_w * 0.5, ly, 9.2, border_rgb, bold=True)
+
+        chip_x = x + 42.0
+        if not notes_list:
+            _draw_left_text(
+                ctx,
+                "Rest / Idle",
+                chip_x,
+                ly,
+                9.2,
+                (0.42, 0.48, 0.58),
+                bold=False,
+            )
+            continue
+
+        for note in notes_list[:4]:
+            n_name = note.note_name or midi_to_note_name(note.midi)
+            _, combo = get_brass_valve_fingering(inst_id, note.midi)
+            chip_txt = f"{n_name} ({combo})"
+            chip_font = 8.8 if w >= 420 else 8.0
+            ctx.save()
+            ctx.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+            ctx.set_font_size(chip_font)
+            ext = ctx.text_extents(chip_txt)
+            ctx.restore()
+            chip_w = ext.width + 12.0
+            if chip_x + chip_w > x + w - 8.0:
+                break
+            _rounded_rect(ctx, chip_x, ly - badge_h * 0.5, chip_w, badge_h, 4.0)
+            if note.sustained_by_pedal:
+                ctx.set_source_rgba(SUSTAIN_TEAL[0], SUSTAIN_TEAL[1], SUSTAIN_TEAL[2], 0.16)
+                ctx.fill_preserve()
+                ctx.set_source_rgb(*SUSTAIN_TEAL)
+                ctx.set_line_width(1.2)
+                ctx.stroke()
+                fg = (0.70, 0.98, 0.94)
+            else:
+                ctx.set_source_rgb(*bg_rgb)
+                ctx.fill_preserve()
+                ctx.set_source_rgb(*light_rgb)
+                ctx.set_line_width(1.1)
+                ctx.stroke()
+                fg = (1.0, 1.0, 1.0)
+            _draw_centered_text(ctx, chip_txt, chip_x + chip_w * 0.5, ly, chip_font, fg, bold=True)
+            chip_x += chip_w + 5.0
+
+    # Row 3: Brass Register / Pitch Span Bar
+    bar_y = y + h - 24.0
+    bar_h = 10.0
+    bar_x = x + 32.0
+    bar_w = max(60.0, w - 64.0)
+
+    _draw_centered_text(ctx, inst_spec.note_min, x + 15.0, bar_y + bar_h * 0.5, 8.6, BRASS_GOLD, bold=True)
+    _draw_centered_text(ctx, inst_spec.note_max, x + w - 15.0, bar_y + bar_h * 0.5, 8.6, BRASS_GOLD, bold=True)
+
+    _rounded_rect(ctx, bar_x, bar_y, bar_w, bar_h, 4.5)
+    reg_grad = cairo.LinearGradient(bar_x, bar_y, bar_x + bar_w, bar_y)
+    reg_grad.add_color_stop_rgb(0.0, 0.14, 0.11, 0.05)
+    reg_grad.add_color_stop_rgb(0.5, 0.24, 0.18, 0.07)
+    reg_grad.add_color_stop_rgb(1.0, 0.14, 0.11, 0.05)
+    ctx.set_source(reg_grad)
+    ctx.fill_preserve()
+    ctx.set_source_rgba(BRASS_GOLD[0], BRASS_GOLD[1], BRASS_GOLD[2], 0.55)
+    ctx.set_line_width(1.0)
+    ctx.stroke()
+
+    span = max(1, int(inst_spec.midi_max) - int(inst_spec.midi_min))
+    for note in active_notes:
+        t = max(0.0, min(1.0, (note.midi - int(inst_spec.midi_min)) / float(span)))
+        px = bar_x + t * bar_w
+        py = bar_y + bar_h * 0.5
+        v_norm = _normalize_voice(getattr(note, "voice", "V1"))
+        dot_rgb = SUSTAIN_TEAL if note.sustained_by_pedal else (V2_LIGHT if v_norm == "V2" else V1_LIGHT)
+        ctx.save()
+        ctx.new_sub_path()
+        ctx.arc(px, py, 5.2, 0.0, 2.0 * math.pi)
+        ctx.set_source_rgb(*dot_rgb)
+        ctx.fill_preserve()
+        ctx.set_source_rgb(0.05, 0.07, 0.11)
+        ctx.set_line_width(1.1)
+        ctx.stroke()
+        ctx.restore()
+
+
 def render_piano(
     ctx: cairo.Context,
     width: float,
     height: float,
     snapshot: Optional[PianoStateSnapshot] = None,
 ) -> None:
-    """Render a full 88-key piano (A0..C8), active V1/V2 voices, note names, and pedals."""
+    """Render the selected brass instrument (Tuba, Baritone/Euphonium, or Trumpet) + live valves & pitches."""
     if width <= 0 or height <= 0:
         return
 
     if snapshot is None:
         snapshot = PianoStateSnapshot(status="idle")
 
-    # Background
     ctx.set_source_rgb(*BG_COLOR)
     ctx.rectangle(0.0, 0.0, width, height)
     ctx.fill()
@@ -676,255 +1503,94 @@ def render_piano(
     _draw_top_hud(ctx, width, header_h, snapshot)
 
     pad_x = 12.0
-    pad_bottom = max(16.0, min(22.0, height * 0.085))
-    kb_x = pad_x
-    kb_y = header_h + 2.0
-    kb_w = max(120.0, width - 2.0 * pad_x)
-    kb_h = max(60.0, height - kb_y - pad_bottom)
+    pad_bottom = 10.0
+    stage_x = pad_x
+    stage_y = header_h + 2.0
+    stage_w = max(120.0, width - 2.0 * pad_x)
+    stage_h = max(60.0, height - stage_y - pad_bottom)
 
-    # Outer ebony piano keybed frame
-    _rounded_rect(ctx, kb_x - 3.0, kb_y - 2.0, kb_w + 6.0, kb_h + 4.0, 4.0)
+    # Outer dark studio stage frame
+    _rounded_rect(ctx, stage_x, stage_y, stage_w, stage_h, 6.0)
     ctx.set_source_rgb(*CHASSIS_COLOR)
     ctx.fill_preserve()
     ctx.set_source_rgb(*CHASSIS_BORDER)
     ctx.set_line_width(1.0)
     ctx.stroke()
 
-    # Red felt rail across the top of the keybed
-    felt_h = max(4.0, min(7.0, kb_h * 0.032))
-    felt_grad = cairo.LinearGradient(0.0, kb_y, 0.0, kb_y + felt_h)
-    felt_grad.add_color_stop_rgb(0.0, *FELT_DARK)
-    felt_grad.add_color_stop_rgb(0.45, *FELT_MAIN)
-    felt_grad.add_color_stop_rgb(0.8, *FELT_HIGHLIGHT)
-    felt_grad.add_color_stop_rgb(1.0, *FELT_DARK)
-    ctx.set_source(felt_grad)
-    ctx.rectangle(kb_x, kb_y, kb_w, felt_h)
-    ctx.fill()
-
-    keys_y = kb_y + felt_h
-    keys_h = kb_h - felt_h
-
-    white_midis: List[int] = [m for m in range(MIDI_MIN, MIDI_MAX + 1) if not is_black_key(m)]
-    black_midis: List[int] = [m for m in range(MIDI_MIN, MIDI_MAX + 1) if is_black_key(m)]
-    white_index: Dict[int, int] = {m: idx for idx, m in enumerate(white_midis)}
-
-    white_w = kb_w / float(len(white_midis))
-    black_w = white_w * 0.62
-    black_h = keys_h * 0.60
+    inst_spec = get_brass_instrument_spec(getattr(snapshot, "instrument", DEFAULT_BRASS_INSTRUMENT_ID))
+    inst_id = normalize_brass_instrument_id(getattr(inst_spec, "id", DEFAULT_BRASS_INSTRUMENT_ID))
 
     active_by_midi = _collect_active_notes(snapshot)
-    inst_spec = get_brass_instrument_spec(getattr(snapshot, "instrument", DEFAULT_BRASS_INSTRUMENT_ID))
-    range_lo = int(inst_spec.midi_min)
-    range_hi = int(inst_spec.midi_max)
+    active_notes = list(active_by_midi.values())
 
-    # Highlight playable brass instrument range along the felt rail
-    def _midi_center_x(m: int) -> float:
-        if not is_black_key(m):
-            return kb_x + (white_index[m] + 0.5) * white_w
-        left_w = white_index[m - 1]
-        seam = kb_x + (left_w + 1) * white_w
-        return seam + BLACK_KEY_OFFSETS.get(m % 12, 0.0) * white_w
+    # Determine valve highlights from primary active note (V1 preferred over V2)
+    v1_active = sorted(
+        [n for n in active_notes if _normalize_voice(getattr(n, "voice", "V1")) == "V1"],
+        key=lambda n: n.midi,
+        reverse=True,
+    )
+    v2_active = sorted(
+        [n for n in active_notes if _normalize_voice(getattr(n, "voice", "V1")) == "V2"],
+        key=lambda n: n.midi,
+        reverse=True,
+    )
+    valve_colors: Dict[int, Tuple[float, float, float]] = {}
+    for note in v2_active[:1]:
+        valves, _ = get_brass_valve_fingering(inst_id, note.midi)
+        for v in valves:
+            valve_colors[v] = SUSTAIN_TEAL if note.sustained_by_pedal else V2_LIGHT
+    for note in v1_active[:1]:
+        valves, _ = get_brass_valve_fingering(inst_id, note.midi)
+        for v in valves:
+            valve_colors[v] = SUSTAIN_TEAL if note.sustained_by_pedal else V1_LIGHT
 
-    span_left = max(kb_x, _midi_center_x(range_lo) - white_w * 0.45)
-    span_right = min(kb_x + kb_w, _midi_center_x(range_hi) + white_w * 0.45)
-    if span_right > span_left:
-        ctx.set_source_rgba(BRASS_GOLD[0], BRASS_GOLD[1], BRASS_GOLD[2], 0.85)
-        ctx.rectangle(span_left, kb_y + felt_h - 2.5, span_right - span_left, 2.5)
-        ctx.fill()
+    is_playing = str(getattr(snapshot, "status", "idle") or "idle").strip().lower() == "playing"
+    glow_rgb: Optional[Tuple[float, float, float]] = None
+    if is_playing and active_notes:
+        glow_rgb = V1_LIGHT if v1_active else V2_LIGHT
 
-    # 1. Draw all 52 white keys
-    white_radius = min(3.5, white_w * 0.15)
-    for idx, midi in enumerate(white_midis):
-        kx = kb_x + idx * white_w
-        note = active_by_midi.get(midi)
-        is_struck = note is not None and not note.sustained_by_pedal
-        is_sustained = note is not None and note.sustained_by_pedal
-        in_range = range_lo <= midi <= range_hi
+    # Split stage into Left (Brass Instrument Vector) and Right (Valve & Pitch Telemetry)
+    if stage_w >= 540.0:
+        inst_w = stage_w * 0.46
+        inst_x = stage_x + 8.0
+        tel_x = stage_x + inst_w + 16.0
+        tel_w = stage_w - inst_w - 26.0
 
-        _rounded_bottom_rect(ctx, kx + 0.35, keys_y, white_w - 0.7, keys_h, white_radius)
+        # Instrument badge in top-left of stage
+        _draw_left_text(
+            ctx,
+            inst_spec.display_name.upper(),
+            inst_x + 8.0,
+            stage_y + 16.0,
+            9.5,
+            BRASS_GOLD,
+            bold=True,
+        )
 
-        if is_struck and note is not None:
-            light_rgb, dark_rgb, _border_rgb, _bg_rgb = _voice_palette(getattr(note, "voice", "V1"))
-            grad = cairo.LinearGradient(0.0, keys_y, 0.0, keys_y + keys_h)
-            grad.add_color_stop_rgb(0.0, *dark_rgb)
-            grad.add_color_stop_rgb(0.25, *light_rgb)
-            grad.add_color_stop_rgb(1.0, *dark_rgb)
-            ctx.set_source(grad)
-            ctx.fill_preserve()
-            ctx.set_source_rgb(0.08, 0.10, 0.15)
-            ctx.set_line_width(0.9)
-            ctx.stroke()
+        if inst_id == "trumpet":
+            _draw_trumpet_graphic(ctx, inst_x, stage_y + 14.0, inst_w, stage_h - 18.0, valve_colors, glow_rgb)
+        elif inst_id == "baritone_euphonium":
+            _draw_euphonium_graphic(ctx, inst_x, stage_y + 10.0, inst_w, stage_h - 14.0, valve_colors, glow_rgb)
         else:
-            grad = cairo.LinearGradient(0.0, keys_y, 0.0, keys_y + keys_h)
-            if is_sustained:
-                grad.add_color_stop_rgb(0.0, 0.87, 0.98, 0.96)
-                grad.add_color_stop_rgb(0.92, 0.80, 0.96, 0.93)
-                grad.add_color_stop_rgb(1.0, 0.70, 0.90, 0.87)
-            elif in_range:
-                grad.add_color_stop_rgb(0.0, 0.95, 0.93, 0.88)
-                grad.add_color_stop_rgb(0.08, 0.99, 0.98, 0.94)
-                grad.add_color_stop_rgb(0.92, 0.92, 0.90, 0.84)
-                grad.add_color_stop_rgb(1.0, 0.82, 0.79, 0.72)
-            else:
-                grad.add_color_stop_rgb(0.0, 0.42, 0.44, 0.48)
-                grad.add_color_stop_rgb(0.08, 0.48, 0.50, 0.54)
-                grad.add_color_stop_rgb(0.92, 0.40, 0.42, 0.46)
-                grad.add_color_stop_rgb(1.0, 0.34, 0.36, 0.40)
-            ctx.set_source(grad)
-            ctx.fill_preserve()
-            ctx.set_source_rgb(0.12, 0.14, 0.19)
-            ctx.set_line_width(0.8)
-            ctx.stroke()
+            _draw_tuba_graphic(ctx, inst_x, stage_y + 10.0, inst_w, stage_h - 14.0, valve_colors, glow_rgb)
 
-            if is_sustained:
-                _rounded_bottom_rect(
-                    ctx,
-                    kx + 1.5,
-                    keys_y + 1.0,
-                    white_w - 3.0,
-                    keys_h - 2.2,
-                    max(1.5, white_radius - 1.0),
-                )
-                ctx.set_source_rgba(SUSTAIN_TEAL[0], SUSTAIN_TEAL[1], SUSTAIN_TEAL[2], 0.38)
-                ctx.set_line_width(3.2)
-                ctx.stroke_preserve()
-                ctx.set_source_rgb(*SUSTAIN_TEAL)
-                ctx.set_line_width(1.4)
-                ctx.stroke()
-
-        # Middle C (C4, MIDI 60) marker
-        if midi == 60:
-            marker_cy = keys_y + keys_h - (28.0 if note is not None else 12.0)
-            ctx.save()
-            ctx.arc(kx + white_w * 0.5, marker_cy, min(3.2, white_w * 0.16), 0.0, 2.0 * math.pi)
-            ctx.set_source_rgb(0.96, 0.62, 0.04)
-            ctx.fill()
-            ctx.restore()
-            if note is None and white_w >= 14.0:
-                _draw_centered_text(
-                    ctx,
-                    "C4",
-                    kx + white_w * 0.5,
-                    keys_y + keys_h - 23.0,
-                    max(7.5, min(9.5, white_w * 0.36)),
-                    (0.45, 0.35, 0.18),
-                    bold=True,
-                )
-
-        # Clean note-name label on active white key (no finger numbers)
-        if note is not None:
-            label_name = note.note_name or midi_to_note_name(midi)
-            cx = kx + white_w * 0.5
-            fg = (1.0, 1.0, 1.0) if is_struck else SUSTAIN_TEAL_DARK
-            _draw_centered_text(
-                ctx,
-                label_name,
-                cx,
-                keys_y + keys_h - 12.0,
-                max(7.2, min(9.8, white_w * 0.40)),
-                fg,
-                bold=True,
-            )
-
-        # Bottom octave reference labels along chassis bottom
-        if midi == MIDI_MIN or midi % 12 == 0:
-            lbl = midi_to_note_name(midi)
-            lbl_color = (0.98, 0.75, 0.14) if midi == 60 else (0.58, 0.64, 0.74)
-            _draw_centered_text(
-                ctx,
-                lbl,
-                kx + white_w * 0.5,
-                kb_y + kb_h + pad_bottom * 0.55,
-                max(8.0, min(10.0, pad_bottom * 0.55)),
-                lbl_color,
-                bold=(midi == 60),
-            )
-
-    # 2. Draw all 36 black keys on top
-    black_radius = min(2.6, black_w * 0.18)
-    for midi in black_midis:
-        left_white_idx = white_index[midi - 1]
-        seam_x = kb_x + (left_white_idx + 1) * white_w
-        offset = BLACK_KEY_OFFSETS.get(midi % 12, 0.0) * white_w
-        bx = seam_x - black_w * 0.5 + offset
-
-        note = active_by_midi.get(midi)
-        is_struck = note is not None and not note.sustained_by_pedal
-        is_sustained = note is not None and note.sustained_by_pedal
-        in_range = range_lo <= midi <= range_hi
-
-        _rounded_bottom_rect(ctx, bx, keys_y, black_w, black_h, black_radius)
-
-        if is_struck and note is not None:
-            light_rgb, dark_rgb, border, _bg_rgb = _voice_palette(getattr(note, "voice", "V1"))
-            grad = cairo.LinearGradient(0.0, keys_y, 0.0, keys_y + black_h)
-            grad.add_color_stop_rgb(0.0, *dark_rgb)
-            grad.add_color_stop_rgb(0.75, *light_rgb)
-            grad.add_color_stop_rgb(1.0, *dark_rgb)
-            ctx.set_source(grad)
-            ctx.fill_preserve()
-            ctx.set_source_rgb(*border)
-            ctx.set_line_width(1.1)
-            ctx.stroke()
+        _draw_telemetry_panel(
+            ctx,
+            tel_x,
+            stage_y + 4.0,
+            tel_w,
+            stage_h - 8.0,
+            snapshot,
+            inst_spec,
+            active_notes,
+        )
+    else:
+        if inst_id == "trumpet":
+            _draw_trumpet_graphic(ctx, stage_x + 6.0, stage_y + 6.0, stage_w - 12.0, stage_h - 12.0, valve_colors, glow_rgb)
+        elif inst_id == "baritone_euphonium":
+            _draw_euphonium_graphic(ctx, stage_x + 6.0, stage_y + 6.0, stage_w - 12.0, stage_h - 12.0, valve_colors, glow_rgb)
         else:
-            grad = cairo.LinearGradient(0.0, keys_y, 0.0, keys_y + black_h)
-            if is_sustained:
-                grad.add_color_stop_rgb(0.0, 0.08, 0.20, 0.22)
-                grad.add_color_stop_rgb(0.88, 0.10, 0.27, 0.29)
-                grad.add_color_stop_rgb(1.0, 0.06, 0.16, 0.18)
-            elif in_range:
-                grad.add_color_stop_rgb(0.0, 0.17, 0.19, 0.24)
-                grad.add_color_stop_rgb(0.85, 0.09, 0.10, 0.13)
-                grad.add_color_stop_rgb(1.0, 0.04, 0.05, 0.07)
-            else:
-                grad.add_color_stop_rgb(0.0, 0.22, 0.24, 0.28)
-                grad.add_color_stop_rgb(0.85, 0.16, 0.18, 0.21)
-                grad.add_color_stop_rgb(1.0, 0.12, 0.13, 0.16)
-            ctx.set_source(grad)
-            ctx.fill_preserve()
-            ctx.set_source_rgb(0.03, 0.04, 0.06)
-            ctx.set_line_width(0.9)
-            ctx.stroke()
-
-            if is_sustained:
-                _rounded_bottom_rect(
-                    ctx,
-                    bx + 1.0,
-                    keys_y + 0.8,
-                    black_w - 2.0,
-                    black_h - 1.8,
-                    max(1.2, black_radius - 0.5),
-                )
-                ctx.set_source_rgba(SUSTAIN_TEAL[0], SUSTAIN_TEAL[1], SUSTAIN_TEAL[2], 0.45)
-                ctx.set_line_width(2.6)
-                ctx.stroke_preserve()
-                ctx.set_source_rgb(*SUSTAIN_TEAL)
-                ctx.set_line_width(1.2)
-                ctx.stroke()
-            else:
-                # Subtle specular bevel on unpressed black keys
-                ctx.set_source_rgba(1.0, 1.0, 1.0, 0.10)
-                ctx.set_line_width(0.8)
-                ctx.move_to(bx + 2.0, keys_y + black_h - 4.0)
-                ctx.line_to(bx + black_w - 2.0, keys_y + black_h - 4.0)
-                ctx.stroke()
-
-        # Clean note name ONLY on active black keys (no finger numbers)
-        if note is not None:
-            cx = bx + black_w * 0.5
-            short_name = note.note_name or midi_to_note_name(midi)
-            if len(short_name) > 2 and black_w < 17.0:
-                short_name = short_name[:-1]
-            fg = (1.0, 1.0, 1.0) if is_struck else (0.60, 0.96, 0.89)
-            _draw_centered_text(
-                ctx,
-                short_name,
-                cx,
-                keys_y + black_h - 11.0,
-                max(6.8, min(8.6, black_w * 0.55)),
-                fg,
-                bold=True,
-            )
+            _draw_tuba_graphic(ctx, stage_x + 6.0, stage_y + 6.0, stage_w - 12.0, stage_h - 12.0, valve_colors, glow_rgb)
 
 
 def render_piano_to_surface(
@@ -932,7 +1598,7 @@ def render_piano_to_surface(
     width: int = 1280,
     height: int = 280,
 ) -> cairo.ImageSurface:
-    """Render an 88-key piano snapshot onto an offscreen Cairo ARGB32 surface."""
+    """Render a brass instrument snapshot onto an offscreen Cairo ARGB32 surface."""
     surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, width, height)
     ctx = cairo.Context(surface)
     render_piano(ctx, float(width), float(height), snapshot)
@@ -941,7 +1607,7 @@ def render_piano_to_surface(
 
 
 class PianoCanvas(Gtk.DrawingArea):
-    """GTK4 DrawingArea displaying the live 88-key piano state."""
+    """GTK4 DrawingArea displaying the live brass instrument, valves, and active voices."""
 
     def __init__(self, snapshot: Optional[PianoStateSnapshot] = None) -> None:
         super().__init__()

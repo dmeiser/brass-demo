@@ -35,7 +35,7 @@ After a 4-layer setup phase (`key_signature` → `musical_style` → `[time_sign
 
 - **Instrument Selector & Range Telemetry**: Header dropdown to choose between **Tuba** (default), **Baritone or Euphonium**, and **Trumpet**, updating the active pitch range (`RANGE` pill), default clefs, prompt guidance, and brass synthesis timbre.
 - **Brass Composition Scroll**: Two-lane (`V:1` warm amber / `V:2` cool blue) scrolling timeline tailored to the selected brass instrument's range, showing played history, a glowing cyan playhead, upcoming pre-buffered measures, `16TH [1][e][&][a]` subdivision pips, voice polyphony pills (`V1 N/4`, `V2 N/4`), and a live ABC strip.
-- **88-Key Pitch Reference & Brass Range Highlight**: Highlights the active brass instrument's playable range in brass gold, active `V:1`/`V:2` note names, and phrase-hold badges.
+- **Brass Instrument Graphic, Valve Fingering & Register Display**: Renders an adaptive vector illustration for **Tuba** (upright wide bell, coiled tubing, 4 valves), **Baritone or Euphonium** (compact upright bell, compensating loop, 4 valves), or **Trumpet** (horizontal leadpipe, 3 piston valves, flared bell) with live valve animations, active `V:1`/`V:2` note & fingering chips, and a brass register span bar.
 - **Decision Trace & Polyphonic Audio**: Live System One decision trace panel, Super-Positioning telemetry (`Fit`, `Tension`, `Retries`, queue depth), threaded producer-consumer playback queue backed by a concurrent HTTP/TLS keep-alive pool, and single-threaded continuous PortAudio synthesis (`piano_demo/audio.py`).
 
 ## Running the App & CLI
@@ -50,7 +50,7 @@ python3 main.py
 
 ### Headless Mode, ABC Export, & Preview Rendering
 
-Run a synchronous headless composition loop (`N` 16th-note ticks), optionally export the resulting ABC 2.1 score, or render a combined Composition Scroll + 88-Key Piano preview PNG without opening a GTK window:
+Run a synchronous headless composition loop (`N` 16th-note ticks), optionally export the resulting ABC 2.1 score, or render a combined Composition Scroll + Brass Instrument preview PNG without opening a GTK window:
 
 ```bash
 python3 main.py --headless-steps 16 --instrument tuba
